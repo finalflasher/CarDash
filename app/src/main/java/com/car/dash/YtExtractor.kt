@@ -20,22 +20,23 @@ import java.util.concurrent.TimeUnit
 enum class MediaSourceType { YT_MUSIC, YOUTUBE, KINO }
 
 data class MediaEntry(
-    val title: String,
+    var title: String,
     val subtitle: String,
     val url: String,
-    val sourceType: MediaSourceType
+    val sourceType: MediaSourceType,
+    val thumbUrl: String = ""
 )
 
 object YtExtractor {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    private val pipedInstances = listOf(
-        "https://pipedapi.kavin.rocks",
-        "https://pipedapi.adminforge.de",
-        "https://api.piped.private.coffee"
+    private val invidiousInstances = listOf(
+        "https://inv.nadeko.net",
+        "https://invidious.nerdvpn.de",
+        "https://iv.datura.network"
     )
 
     @Volatile
@@ -84,6 +85,11 @@ object YtExtractor {
         }
     }
 
+    fun extractVideoId(ytUrl: String): String? {
+        val regex = Regex("(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})")
+        return regex.find(ytUrl)?.groupValues?.getOrNull(1)
+    }
+
     suspend fun search(ctx: Context, query: String, isMusic: Boolean): List<MediaEntry> = withContext(Dispatchers.IO) {
         init(ctx)
         val filter = if (isMusic) listOf("music_songs") else listOf("videos")
@@ -93,27 +99,24 @@ object YtExtractor {
             .filterIsInstance<StreamInfoItem>()
             .take(15)
             .map { item ->
+                val vid = extractVideoId(item.url).orEmpty()
                 MediaEntry(
                     title = item.name ?: "Untitled",
                     subtitle = item.uploaderName ?: if (isMusic) "YT Music" else "YouTube",
                     url = item.url,
-                    sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE
+                    sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE,
+                    thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else ""
                 )
             }
     }
 
-    private fun extractVideoId(ytUrl: String): String? {
-        val regex = Regex("(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})")
-        return regex.find(ytUrl)?.groupValues?.getOrNull(1)
-    }
-
     /**
-     * Direct Innertube API (ANDROID_VR / IOS) — bypasses "The page needs to be reloaded"
-     * and works directly from device IP with optional Google login cookies.
+     * Tries TVHTML5_SIMPLY_EMBEDDED_PLAYER (works WITHOUT login & without PO token) + ANDROID_VR + IOS
      */
     private fun fetchViaInnertube(videoId: String, audioOnly: Boolean, cookies: String): String? {
         val clients = listOf(
-            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+            Triple("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36"),
+            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L) gzip"),
             Triple("IOS", "19.45.4", "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)")
         )
         val mediaType = "application/json; charset=utf-8".toMediaType()
@@ -130,6 +133,9 @@ object YtExtractor {
                             put("hl", "en")
                             put("gl", "IN")
                         })
+                        if (cName == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
+                            put("thirdParty", JSONObject().apply { put("embedUrl", "https://www.youtube.com/") })
+                        }
                     })
                 }
                 val reqBuilder = Request.Builder()
@@ -163,17 +169,16 @@ object YtExtractor {
                         }
                     }
 
-                    // Muxed formats (video + audio)
                     val formats = streaming.optJSONArray("formats")
                     if (formats != null && formats.length() > 0) {
                         var bestUrl = ""
-                        var bestHeight = -1
+                        var bestH = -1
                         for (i in 0 until formats.length()) {
                             val f = formats.getJSONObject(i)
                             val u = f.optString("url", "")
                             val h = f.optInt("height", 0)
-                            if (u.isNotBlank() && h >= bestHeight) {
-                                bestHeight = h
+                            if (u.isNotBlank() && h >= bestH) {
+                                bestH = h
                                 bestUrl = u
                             }
                         }
@@ -194,12 +199,42 @@ object YtExtractor {
         val cookies = AppConfig.getGoogleCookies(ctx)
         val videoId = extractVideoId(ytUrl)
 
-        // 1. Innertube ANDROID_VR / IOS (fastest & most reliable)
         if (!videoId.isNullOrBlank()) {
             fetchViaInnertube(videoId, audioOnly, cookies)?.let { return@withContext it }
         }
 
-        // 2. NewPipeExtractor fallback
+        // Invidious API fallback (no login needed)
+        if (!videoId.isNullOrBlank()) {
+            for (base in invidiousInstances) {
+                try {
+                    val req = Request.Builder().url("$base/api/v1/videos/$videoId").build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val json = JSONObject(resp.body?.string().orEmpty())
+                        if (audioOnly) {
+                            val af = json.optJSONArray("adaptiveFormats")
+                            if (af != null) {
+                                for (i in 0 until af.length()) {
+                                    val f = af.getJSONObject(i)
+                                    if (f.optString("type").startsWith("audio/")) {
+                                        val u = f.optString("url")
+                                        if (u.isNotBlank()) return@withContext u
+                                    }
+                                }
+                            }
+                        }
+                        val fs = json.optJSONArray("formatStreams")
+                        if (fs != null && fs.length() > 0) {
+                            val u = fs.getJSONObject(fs.length() - 1).optString("url")
+                            if (u.isNotBlank()) return@withContext u
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        // NewPipeExtractor fallback
         try {
             val info = StreamInfo.getInfo(ServiceList.YouTube, ytUrl)
             val url = if (audioOnly) {
@@ -212,51 +247,6 @@ object YtExtractor {
         } catch (_: Exception) {
         }
 
-        // 3. Piped API fallback
-        if (videoId.isNullOrBlank()) return@withContext null
-        for (base in pipedInstances) {
-            try {
-                val req = Request.Builder()
-                    .url("$base/streams/$videoId")
-                    .header("User-Agent", "CarDash-Android/${AppConfig.APP_VERSION}")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val json = JSONObject(resp.body?.string().orEmpty())
-                    if (audioOnly) {
-                        val audioArr = json.optJSONArray("audioStreams")
-                        if (audioArr != null && audioArr.length() > 0) {
-                            var bestUrl = ""
-                            var bestBr = -1
-                            for (i in 0 until audioArr.length()) {
-                                val s = audioArr.getJSONObject(i)
-                                val br = s.optInt("bitrate", 0)
-                                val u = s.optString("url", "")
-                                if (u.isNotBlank() && br > bestBr) {
-                                    bestBr = br
-                                    bestUrl = u
-                                }
-                            }
-                            if (bestUrl.isNotBlank()) return@withContext bestUrl
-                        }
-                    } else {
-                        val videoArr = json.optJSONArray("videoStreams")
-                        if (videoArr != null && videoArr.length() > 0) {
-                            for (i in 0 until videoArr.length()) {
-                                val s = videoArr.getJSONObject(i)
-                                if (!s.optBoolean("videoOnly", true)) {
-                                    val u = s.optString("url", "")
-                                    if (u.isNotBlank()) return@withContext u
-                                }
-                            }
-                        }
-                        val hls = json.optString("hls", "")
-                        if (hls.isNotBlank()) return@withContext hls
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
         null
     }
 }

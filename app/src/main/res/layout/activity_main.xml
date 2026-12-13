@@ -13,13 +13,14 @@
         android:orientation="horizontal"
         android:padding="10dp">
 
-        <!-- Left Dock (Visible by default; Auto-Hide configurable in Settings) -->
+        <!-- Left Dock -->
         <ScrollView
             android:id="@+id/leftDock"
             android:layout_width="76dp"
             android:layout_height="match_parent"
             android:layout_marginEnd="8dp"
             android:clipToOutline="true"
+            android:elevation="6dp"
             android:fillViewport="true"
             android:scrollbars="none">
 
@@ -121,6 +122,7 @@
                 android:layout_weight="55"
                 android:background="@drawable/bg_card_rounded"
                 android:clipToOutline="true"
+                android:elevation="4dp"
                 android:layoutDirection="ltr" />
 
             <FrameLayout
@@ -145,11 +147,12 @@
                 android:layout_weight="45"
                 android:background="@drawable/bg_card_rounded"
                 android:clipToOutline="true"
+                android:elevation="4dp"
                 android:layoutDirection="ltr" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Easy-Tap Floating Dock Re-Open Button (Avoids Android System Back Gesture) -->
+    <!-- Easy-Tap Floating Dock Re-Open Button -->
     <ImageButton
         android:id="@+id/edgePill"
         android:layout_width="34dp"

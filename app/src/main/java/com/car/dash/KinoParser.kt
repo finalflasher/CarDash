@@ -27,27 +27,8 @@ object KinoParser {
     }
 
     /**
-     * Fetches the real filename from Content-Disposition header (Google Photos returns exact uploaded filename).
+     * Fast initial load (never blocks on HEAD requests so movies appear & play immediately).
      */
-    private fun fetchFilenameViaHead(url: String): String? {
-        return try {
-            val req = Request.Builder()
-                .url(url)
-                .head()
-                .header("User-Agent", "Mozilla/5.0")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val cd = resp.header("Content-Disposition").orEmpty()
-                val m1 = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(cd)
-                val m2 = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(cd)
-                val raw = m1?.groupValues?.getOrNull(1) ?: m2?.groupValues?.getOrNull(1)
-                if (!raw.isNullOrBlank()) cleanMovieTitle(raw) else null
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     suspend fun loadFromLink(inputUrl: String): List<MediaEntry> = withContext(Dispatchers.IO) {
         val clean = inputUrl.trim()
         if (clean.endsWith(".mpd", true) || clean.endsWith(".mp4", true) || clean.endsWith(".mkv", true)) {
@@ -75,7 +56,6 @@ object KinoParser {
         val lh3Regex = Regex("https://lh3\\.googleusercontent\\.com/pw/[A-Za-z0-9_\\-]+")
         val seenUrls = LinkedHashSet<String>()
         val results = mutableListOf<MediaEntry>()
-
         val fileTitleRegex = Regex("\"([^\"\\\\]{2,110}\\.(?:mp4|mkv|mov|webm|avi))\"", RegexOption.IGNORE_CASE)
 
         for (match in lh3Regex.findAll(html)) {
@@ -83,32 +63,48 @@ object KinoParser {
             if (!seenUrls.add(baseUrl)) continue
 
             val start = (match.range.first - 300).coerceAtLeast(0)
-            val end = (match.range.last + 2200).coerceAtMost(html.length)
+            val end = (match.range.last + 2000).coerceAtMost(html.length)
             val window = html.substring(start, end)
 
             val directVideo = Regex("https://video-downloads\\.googleusercontent\\.com/[A-Za-z0-9_\\-=%&?/.]+")
                 .find(window)?.value
 
-            val playUrl = directVideo ?: "$baseUrl=m22"
-
-            // 1. Check inline filename in HTML window
-            var title = fileTitleRegex.find(window)?.groupValues?.getOrNull(1)?.let { cleanMovieTitle(it) }
-
-            // 2. Fallback: HTTP HEAD Content-Disposition on the actual stream/download URL
-            if (title.isNullOrBlank()) {
-                title = fetchFilenameViaHead(directVideo ?: "$baseUrl=dv")
-            }
+            val inlineTitle = fileTitleRegex.find(window)?.groupValues?.getOrNull(1)?.let { cleanMovieTitle(it) }
 
             results.add(
                 MediaEntry(
-                    title = title?.takeIf { it.isNotBlank() } ?: "Kino Movie #${results.size + 1}",
+                    title = inlineTitle?.takeIf { it.isNotBlank() } ?: "Kino Movie #${results.size + 1}",
                     subtitle = "Kino Cinema • Hindi Priority",
-                    url = playUrl,
-                    sourceType = MediaSourceType.KINO
+                    url = directVideo ?: "$baseUrl=m22",
+                    sourceType = MediaSourceType.KINO,
+                    thumbUrl = "$baseUrl=w400-h225-no"
                 )
             )
         }
 
         results
+    }
+
+    /**
+     * Background title resolver via Content-Disposition header (non-blocking).
+     */
+    suspend fun resolveRealTitle(playUrl: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val probeUrl = if (playUrl.endsWith("=m22")) playUrl.removeSuffix("=m22") + "=dv" else playUrl
+            val req = Request.Builder()
+                .url(probeUrl)
+                .head()
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val cd = resp.header("Content-Disposition").orEmpty()
+                val m1 = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(cd)
+                val m2 = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(cd)
+                val raw = m1?.groupValues?.getOrNull(1) ?: m2?.groupValues?.getOrNull(1)
+                if (!raw.isNullOrBlank()) cleanMovieTitle(raw) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 }

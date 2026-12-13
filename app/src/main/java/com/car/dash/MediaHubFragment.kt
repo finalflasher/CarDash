@@ -1,6 +1,8 @@
 package com.car.dash
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
@@ -12,6 +14,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -20,7 +25,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
@@ -29,25 +33,32 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.URL
 
 class MediaHubFragment : Fragment() {
 
     private var currentTab = MediaSourceType.KINO
     private lateinit var player: ExoPlayer
     private lateinit var playerView: PlayerView
+    private lateinit var fallbackWebPlayer: WebView
     private lateinit var videoContainer: FrameLayout
     private lateinit var btnInPlayerFullscreen: ImageButton
 
-    // Compact YT Music Controls Card (shown instead of video window when on YT Music)
+    // YT Music Official-Style Card: Album Art -> Title/Artist -> SeekBar -> Prev/Play/Next
     private lateinit var musicControlCard: LinearLayout
+    private lateinit var musicArt: ImageView
     private lateinit var musicTitle: TextView
+    private lateinit var musicArtist: TextView
     private lateinit var musicSeek: SeekBar
     private lateinit var btnMusicPrev: ImageButton
     private lateinit var btnMusicPlayPause: ImageButton
     private lateinit var btnMusicNext: ImageButton
 
     private lateinit var mediaRoot: LinearLayout
+    private lateinit var searchBar: LinearLayout
     private lateinit var inputBox: EditText
     private lateinit var actionBtn: Button
     private lateinit var micBtn: ImageButton
@@ -77,6 +88,7 @@ class MediaHubFragment : Fragment() {
         }
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -95,7 +107,6 @@ class MediaHubFragment : Fragment() {
             orientation = LinearLayout.VERTICAL
         }
 
-        // Top Tabs (YT Music | YouTube | Kino)
         val tabBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -109,8 +120,8 @@ class MediaHubFragment : Fragment() {
         tabBar.addView(btnYt, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap })
         tabBar.addView(btnKino, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Search Bar + Vector Mic + Go (Auto-hides keyboard on Search)
-        val searchBar = LinearLayout(ctx).apply {
+        // Search Bar (Hidden on Kino tab! Kino URL is managed only in Settings)
+        searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, AppConfig.dp(ctx, 8, false), 0, AppConfig.dp(ctx, 8, false))
@@ -137,7 +148,7 @@ class MediaHubFragment : Fragment() {
                 }
             }
         }
-        actionBtn = makeCompactBtn(ctx, "Go") {
+        actionBtn = makeCompactBtn(ctx, "Search") {
             hideKeyboard(inputBox)
             handleSearchOrLoad()
         }
@@ -146,13 +157,22 @@ class MediaHubFragment : Fragment() {
         searchBar.addView(micBtn, LinearLayout.LayoutParams(AppConfig.dp(ctx, 40), AppConfig.dp(ctx, 38)).apply { marginEnd = gap })
         searchBar.addView(actionBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // Video Window Container with IN-PLAYER Fullscreen Icon (YouTube-style)
+        // Video Window (ExoPlayer + Guaranteed Embedded WebView Fallback + In-Player Fullscreen Icon)
         videoContainer = FrameLayout(ctx).apply { clipToOutline = true }
         playerView = PlayerView(ctx).apply {
             this.player = this@MediaHubFragment.player
             useController = true
             controllerShowTimeoutMs = 3000
             setBackgroundColor(Color.BLACK)
+        }
+        fallbackWebPlayer = WebView(ctx).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.BLACK)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            webViewClient = WebViewClient()
+            webChromeClient = WebChromeClient()
         }
         btnInPlayerFullscreen = ImageButton(ctx).apply {
             setImageResource(R.drawable.ic_fullscreen)
@@ -162,6 +182,7 @@ class MediaHubFragment : Fragment() {
             setOnClickListener { toggleFullscreen() }
         }
         videoContainer.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+        videoContainer.addView(fallbackWebPlayer, FrameLayout.LayoutParams(-1, -1))
         videoContainer.addView(
             btnInPlayerFullscreen,
             FrameLayout.LayoutParams(AppConfig.dp(ctx, 38, false), AppConfig.dp(ctx, 38, false), Gravity.BOTTOM or Gravity.END).apply {
@@ -170,13 +191,26 @@ class MediaHubFragment : Fragment() {
             }
         )
 
-        // YT Music Compact Controls Card (Seek Bar + Prev / Play-Pause / Next)
+        // YT Music Official-Style Layout: Album Art -> Title/Artist -> SeekBar -> Prev/Play/Next
         musicControlCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.GONE
         }
+        musicArt = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(R.drawable.ic_music_note)
+            clipToOutline = true
+        }
         musicTitle = TextView(ctx).apply {
-            text = "Not Playing"
+            text = "Search & Tap a Song"
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        musicArtist = TextView(ctx).apply {
+            text = "YT Music"
+            gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -196,15 +230,18 @@ class MediaHubFragment : Fragment() {
         btnMusicPrev = makeMusicIcon(ctx, R.drawable.ic_prev) { swcPrev() }
         btnMusicPlayPause = makeMusicIcon(ctx, R.drawable.ic_media) { swcPlayPause() }
         btnMusicNext = makeMusicIcon(ctx, R.drawable.ic_next) { swcNext() }
-        val mBtnSz = AppConfig.dp(ctx, 44)
-        btnRow.addView(btnMusicPrev, LinearLayout.LayoutParams(mBtnSz, mBtnSz).apply { marginEnd = AppConfig.dp(ctx, 16) })
-        btnRow.addView(btnMusicPlayPause, LinearLayout.LayoutParams(AppConfig.dp(ctx, 52), AppConfig.dp(ctx, 52)).apply { marginEnd = AppConfig.dp(ctx, 16) })
+        val mBtnSz = AppConfig.dp(ctx, 42)
+        btnRow.addView(btnMusicPrev, LinearLayout.LayoutParams(mBtnSz, mBtnSz).apply { marginEnd = AppConfig.dp(ctx, 18) })
+        btnRow.addView(btnMusicPlayPause, LinearLayout.LayoutParams(AppConfig.dp(ctx, 50), AppConfig.dp(ctx, 50)).apply { marginEnd = AppConfig.dp(ctx, 18) })
         btnRow.addView(btnMusicNext, LinearLayout.LayoutParams(mBtnSz, mBtnSz))
 
-        musicControlCard.addView(musicTitle)
+        val artSz = AppConfig.dp(ctx, 96)
+        musicControlCard.addView(musicArt, LinearLayout.LayoutParams(artSz, artSz).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+        musicControlCard.addView(musicTitle, LinearLayout.LayoutParams(-1, -2))
+        musicControlCard.addView(musicArtist, LinearLayout.LayoutParams(-1, -2))
         musicControlCard.addView(musicSeek, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = AppConfig.dp(ctx, 6, false)
-            bottomMargin = AppConfig.dp(ctx, 6, false)
+            topMargin = AppConfig.dp(ctx, 4, false)
+            bottomMargin = AppConfig.dp(ctx, 4, false)
         })
         musicControlCard.addView(btnRow)
 
@@ -300,16 +337,20 @@ class MediaHubFragment : Fragment() {
 
         videoContainer.background = AppConfig.roundedBg(ctx, Color.BLACK, 18)
 
-        musicControlCard.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 20, if (p.isGlass) p.outline else 0)
+        musicControlCard.background = AppConfig.surfaceBg(ctx, p, 20)
         musicControlCard.setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10))
+        musicArt.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16)
         musicTitle.setTextColor(p.textPrimary)
-        musicTitle.textSize = AppConfig.sp(ctx, 14.5f)
+        musicTitle.textSize = AppConfig.sp(ctx, 15f)
         musicTitle.typeface = tfBold
-        btnMusicPrev.background = AppConfig.roundedBg(ctx, p.surface, 22)
+        musicArtist.setTextColor(p.textSecondary)
+        musicArtist.textSize = AppConfig.sp(ctx, 12.5f)
+        musicArtist.typeface = tf
+        btnMusicPrev.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 22)
         btnMusicPrev.setColorFilter(p.textPrimary)
         btnMusicPlayPause.background = AppConfig.roundedBg(ctx, p.primary, 26)
         btnMusicPlayPause.setColorFilter(p.onPrimary)
-        btnMusicNext.background = AppConfig.roundedBg(ctx, p.surface, 22)
+        btnMusicNext.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 22)
         btnMusicNext.setColorFilter(p.textPrimary)
 
         statusText.setTextColor(p.textSecondary)
@@ -346,8 +387,11 @@ class MediaHubFragment : Fragment() {
         val cached = tabCache[tab].orEmpty()
         listAdapter.submit(cached)
 
-        // Hide video window on YT Music and show Music Controls Card instead
         val isMusic = (tab == MediaSourceType.YT_MUSIC)
+        val isKino = (tab == MediaSourceType.KINO)
+
+        // Hide URL bar on Kino tab (URL is configured in Settings)
+        searchBar.isVisible = !isKino
         videoContainer.isVisible = !isMusic
         musicControlCard.isVisible = isMusic
 
@@ -355,24 +399,49 @@ class MediaHubFragment : Fragment() {
             MediaSourceType.YT_MUSIC -> {
                 inputBox.setText("")
                 inputBox.hint = "Search YT Music (e.g. Arijit Singh)..."
-                actionBtn.text = "Search"
-                statusText.text = "YT Music • Audio Controls Active"
+                statusText.text = "Up Next • YT Music"
             }
             MediaSourceType.YOUTUBE -> {
                 inputBox.setText("")
                 inputBox.hint = "Search YouTube Videos..."
-                actionBtn.text = "Search"
                 statusText.text = "YouTube • Ad-Free Stream"
             }
             MediaSourceType.KINO -> {
-                val savedLink = AppConfig.getKinoAlbumUrl(requireContext())
-                inputBox.setText(savedLink)
-                inputBox.hint = "Kino Google Photos Album URL..."
-                actionBtn.text = "Load"
                 statusText.text = "Kino Cinema • Hindi Priority + Auto-Resume"
                 if (cached.isEmpty()) {
-                    handleSearchOrLoad()
+                    loadKinoLibrary()
                 }
+            }
+        }
+    }
+
+    private fun loadKinoLibrary() {
+        val albumUrl = AppConfig.getKinoAlbumUrl(requireContext())
+        statusText.text = "Loading Kino Library..."
+        lifecycleScope.launch {
+            try {
+                val items = KinoParser.loadFromLink(albumUrl)
+                tabCache[MediaSourceType.KINO] = items
+                if (currentTab == MediaSourceType.KINO) {
+                    listAdapter.submit(items)
+                    statusText.text = if (items.isEmpty()) "No movies found (check album URL in Settings)" else "${items.size} movies ready"
+                }
+                // Resolve real movie filenames asynchronously in background without blocking playback
+                items.forEachIndexed { idx, entry ->
+                    if (entry.title.startsWith("Kino Movie #")) {
+                        launch {
+                            val real = KinoParser.resolveRealTitle(entry.url)
+                            if (!real.isNullOrBlank()) {
+                                entry.title = real
+                                if (currentTab == MediaSourceType.KINO) {
+                                    listAdapter.notifyItemChanged(idx)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                statusText.text = "Kino error: ${e.localizedMessage ?: "Check internet"}"
             }
         }
     }
@@ -382,28 +451,37 @@ class MediaHubFragment : Fragment() {
         if (query.isBlank()) return
 
         val activeTab = currentTab
-        statusText.text = "Loading..."
+        statusText.text = "Searching..."
         lifecycleScope.launch {
             try {
                 val items = when (activeTab) {
                     MediaSourceType.YT_MUSIC -> YtExtractor.search(requireContext(), query, isMusic = true)
                     MediaSourceType.YOUTUBE -> YtExtractor.search(requireContext(), query, isMusic = false)
-                    MediaSourceType.KINO -> {
-                        AppConfig.setKinoAlbumUrl(requireContext(), query)
-                        KinoParser.loadFromLink(query)
-                    }
+                    MediaSourceType.KINO -> KinoParser.loadFromLink(AppConfig.getKinoAlbumUrl(requireContext()))
                 }
                 tabCache[activeTab] = items
                 if (currentTab == activeTab) {
                     listAdapter.submit(items)
-                    statusText.text = if (items.isEmpty()) {
-                        "No items found (check album link / internet)"
-                    } else {
-                        "${items.size} items ready"
-                    }
+                    statusText.text = if (items.isEmpty()) "No results found" else "Up Next (${items.size})"
                 }
             } catch (e: Exception) {
                 statusText.text = "Error: ${e.localizedMessage ?: "Check internet"}"
+            }
+        }
+    }
+
+    private fun loadAlbumArt(thumbUrl: String) {
+        if (thumbUrl.isBlank()) {
+            musicArt.setImageResource(R.drawable.ic_music_note)
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val bmp = URL(thumbUrl).openStream().use { BitmapFactory.decodeStream(it) }
+                if (bmp != null) {
+                    withContext(Dispatchers.Main) { musicArt.setImageBitmap(bmp) }
+                }
+            } catch (_: Exception) {
             }
         }
     }
@@ -412,6 +490,8 @@ class MediaHubFragment : Fragment() {
         saveCurrentResume()
         statusText.text = "Buffering: ${entry.title}"
         musicTitle.text = entry.title
+        musicArtist.text = entry.subtitle
+        loadAlbumArt(entry.thumbUrl)
 
         lifecycleScope.launch {
             try {
@@ -420,20 +500,36 @@ class MediaHubFragment : Fragment() {
                     MediaSourceType.YT_MUSIC -> YtExtractor.getPlayableUrl(requireContext(), entry.url, audioOnly = true)
                     MediaSourceType.YOUTUBE -> YtExtractor.getPlayableUrl(requireContext(), entry.url, audioOnly = false)
                 }
-                if (streamUrl.isNullOrBlank()) {
-                    statusText.text = "Stream unavailable — try logging in via Settings"
-                    Toast.makeText(requireContext(), "Stream unavailable", Toast.LENGTH_SHORT).show()
-                    return@launch
+
+                if (!streamUrl.isNullOrBlank()) {
+                    // Direct ExoPlayer stream
+                    fallbackWebPlayer.loadUrl("about:blank")
+                    fallbackWebPlayer.isVisible = false
+                    playerView.isVisible = true
+
+                    currentPlayingUrl = entry.url
+                    player.setMediaItem(MediaItem.fromUri(streamUrl))
+                    player.prepare()
+                    if (entry.sourceType == MediaSourceType.KINO) {
+                        val resumeMs = AppConfig.getResumePosition(requireContext(), entry.url)
+                        if (resumeMs > 5000L) player.seekTo(resumeMs)
+                    }
+                    player.play()
+                    statusText.text = "Playing: ${entry.title}"
+                } else {
+                    // Guaranteed Fallback: Embedded YouTube WebView Player (works WITHOUT login!)
+                    val vid = YtExtractor.extractVideoId(entry.url)
+                    if (!vid.isNullOrBlank()) {
+                        player.pause()
+                        playerView.isVisible = false
+                        videoContainer.isVisible = true
+                        fallbackWebPlayer.isVisible = true
+                        fallbackWebPlayer.loadUrl("https://www.youtube.com/embed/$vid?autoplay=1&playsinline=1&rel=0")
+                        statusText.text = "Playing (Web Player): ${entry.title}"
+                    } else {
+                        statusText.text = "Stream unavailable"
+                    }
                 }
-                currentPlayingUrl = entry.url
-                player.setMediaItem(MediaItem.fromUri(streamUrl))
-                player.prepare()
-                if (entry.sourceType == MediaSourceType.KINO) {
-                    val resumeMs = AppConfig.getResumePosition(requireContext(), entry.url)
-                    if (resumeMs > 5000L) player.seekTo(resumeMs)
-                }
-                player.play()
-                statusText.text = "Playing: ${entry.title}"
             } catch (e: Exception) {
                 statusText.text = "Playback error: ${e.localizedMessage}"
             }
@@ -492,6 +588,7 @@ class MediaHubFragment : Fragment() {
         uiHandler.removeCallbacksAndMessages(null)
         saveCurrentResume()
         if (::player.isInitialized) player.release()
+        if (::fallbackWebPlayer.isInitialized) fallbackWebPlayer.destroy()
     }
 
     private class SimpleMediaAdapter(

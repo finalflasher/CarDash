@@ -7,6 +7,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.Gravity
@@ -15,7 +16,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.Button
+import android.webkit.GeolocationPermissions
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -23,6 +27,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -37,10 +42,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.cachemanager.CacheManager
-import org.osmdroid.tileprovider.tilesource.ITileSource
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
-import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
@@ -56,7 +60,9 @@ import kotlin.math.roundToInt
 
 class OsmMapFragment : Fragment(), LocationListener {
 
+    private lateinit var mapRoot: FrameLayout
     private lateinit var mapView: MapView
+    private var webMapView: WebView? = null
     private lateinit var speedText: TextView
     private lateinit var unitText: TextView
     private lateinit var speedCard: LinearLayout
@@ -88,7 +94,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             osmdroidTileCache = osmTiles
         }
 
-        val root = FrameLayout(ctx)
+        mapRoot = FrameLayout(ctx)
 
         mapView = MapView(ctx).apply {
             setMultiTouchControls(true)
@@ -103,7 +109,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         mapView.overlays.add(myLocationOverlay)
 
-        // Search Bar with Vector Icons
         searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -140,7 +145,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             marginStart = AppConfig.dp(ctx, 6)
         })
 
-        // Speedometer
         speedCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -152,7 +156,6 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         etaBanner = TextView(ctx).apply { visibility = View.GONE }
 
-        // Bottom Quick Action Row (Minimalistic Vector Icons)
         quickRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -197,15 +200,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             topMargin = AppConfig.dp(ctx, 6)
         })
 
-        root.addView(mapView, FrameLayout.LayoutParams(-1, -1))
-        root.addView(
+        mapRoot.addView(mapView, FrameLayout.LayoutParams(-1, -1))
+        mapRoot.addView(
             topOverlay,
             FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
                 val m = AppConfig.dp(ctx, 10, false)
                 setMargins(m, m, m, m)
             }
         )
-        root.addView(
+        mapRoot.addView(
             quickRow,
             FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
                 val m = AppConfig.dp(ctx, 10, false)
@@ -217,7 +220,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         applyAppearance()
         startGpsUpdates()
         restartHotspotGpsIfEnabled()
-        return root
+        return mapRoot
     }
 
     private fun hideKeyboard(v: View) {
@@ -237,46 +240,92 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     /**
-     * Switches Map Engine cleanly: offloads & clears previous tile cache so old map never lags in background.
+     * On-demand Map Engine switcher:
+     * - Offloads/clears previous map if Auto-Unload is enabled.
+     * - Supports OSM Free, OpenTopo, Google Maps (MicroG/Web), Google Maps Lite, and OpenFreeMap 3D.
      */
+    @SuppressLint("SetJavaScriptEnabled")
     fun applyMapProvider(provider: MapProvider) {
         if (!::mapView.isInitialized || activeProvider == provider) return
+        val ctx = requireContext()
+        val unloadPrev = AppConfig.isAutoUnloadPreviousMap(ctx)
         activeProvider = provider
-        // Offload previous map tiles from memory
-        mapView.tileProvider.clearTileCache()
 
-        val tileSource: ITileSource = when (provider) {
-            MapProvider.OSM_STANDARD -> TileSourceFactory.MAPNIK
-            MapProvider.CARTO_VOYAGER -> XYTileSource(
-                "CartoVoyager", 0, 19, 256, ".png",
-                arrayOf("https://a.basemaps.cartocdn.com/rastertiles/voyager/", "https://b.basemaps.cartocdn.com/rastertiles/voyager/")
-            )
-            MapProvider.ESRI_STREET -> XYTileSource(
-                "EsriStreet", 0, 18, 256, ".png",
-                arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/")
-            )
-            MapProvider.OPEN_TOPO -> TileSourceFactory.OpenTopo
+        if (unloadPrev) {
+            mapView.tileProvider.clearTileCache()
+            webMapView?.let { wv ->
+                wv.loadUrl("about:blank")
+                wv.clearCache(true)
+                mapRoot.removeView(wv)
+                wv.destroy()
+            }
+            webMapView = null
         }
-        mapView.setTileSource(tileSource)
-        mapView.invalidate()
+
+        val isWebMap = provider in listOf(MapProvider.GOOGLE_MAPS, MapProvider.GOOGLE_MAPS_LITE, MapProvider.OPEN_FREE_MAP)
+        if (!isWebMap) {
+            webMapView?.isVisible = false
+            mapView.isVisible = true
+            val ts = if (provider == MapProvider.OPEN_TOPO) TileSourceFactory.OpenTopo else TileSourceFactory.MAPNIK
+            mapView.setTileSource(ts)
+            mapView.invalidate()
+        } else {
+            mapView.isVisible = false
+            if (webMapView == null) {
+                webMapView = WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.setGeolocationEnabled(true)
+                    webViewClient = WebViewClient()
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+                            callback.invoke(origin, true, false)
+                        }
+                    }
+                }
+                mapRoot.addView(webMapView, 1, FrameLayout.LayoutParams(-1, -1))
+            }
+            webMapView?.isVisible = true
+            val loc = myLocationOverlay?.myLocation ?: GeoPoint(28.6096, 77.4290)
+            val url = when (provider) {
+                MapProvider.GOOGLE_MAPS -> "https://www.google.com/maps/@${loc.latitude},${loc.longitude},15z"
+                MapProvider.GOOGLE_MAPS_LITE -> "https://maps.google.com/maps?q=${loc.latitude},${loc.longitude}&z=15&output=embed"
+                MapProvider.OPEN_FREE_MAP -> "https://tiles.openfreemap.org/styles/liberty"
+                else -> "https://www.google.com/maps"
+            }
+            webMapView?.loadUrl(url)
+        }
     }
 
     /**
-     * Hotspot Phone GPS Bridge: connects to phone's NMEA TCP server over hotspot (e.g. ShareGPS / GPS2IP)
-     * to get accurate live coordinates + speed even when tablet/headunit has weak or no GPS.
+     * Auto-detects Hotspot Gateway IP (iPhone = 172.20.10.1, Android = 192.168.43.1)
+     * and connects to phone's NMEA GPS stream over hotspot.
      */
+    private fun detectHotspotGatewayIp(): String {
+        return try {
+            val wm = requireContext().applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val gw = wm?.dhcpInfo?.gateway ?: 0
+            if (gw != 0) {
+                "${gw and 0xff}.${gw shr 8 and 0xff}.${gw shr 16 and 0xff}.${gw shr 24 and 0xff}"
+            } else {
+                "172.20.10.1" // iPhone Personal Hotspot default gateway
+            }
+        } catch (_: Exception) {
+            "172.20.10.1"
+        }
+    }
+
     fun restartHotspotGpsIfEnabled() {
         hotspotGpsJob?.cancel()
         if (!isAdded || !AppConfig.isHotspotGpsEnabled(requireContext())) return
-        val ep = AppConfig.getHotspotGpsEndpoint(requireContext())
-        val host = ep.substringBefore(":").trim()
-        val port = ep.substringAfter(":", "11123").toIntOrNull() ?: 11123
+        val port = AppConfig.getHotspotGpsPort(requireContext())
 
         hotspotGpsJob = lifecycleScope.launch(Dispatchers.IO) {
             while (isActive) {
+                val host = detectHotspotGatewayIp()
                 try {
                     Socket().use { sock ->
-                        sock.connect(InetSocketAddress(host, port), 4000)
+                        sock.connect(InetSocketAddress(host, port), 3500)
                         val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
                         while (isActive) {
                             val line = reader.readLine() ?: break
@@ -284,14 +333,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 parseNmeaRmc(line)?.let { (pt, kmh) ->
                                     withContext(Dispatchers.Main) {
                                         speedText.text = kmh.toString()
-                                        mapView.controller.animateTo(pt)
+                                        if (mapView.isVisible) mapView.controller.animateTo(pt)
                                     }
                                 }
                             }
                         }
                     }
                 } catch (_: Exception) {
-                    delay(5000)
+                    delay(6000)
                 }
             }
         }
@@ -325,6 +374,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         val p = AppConfig.getPalette(ctx)
         val tf = AppConfig.getTypeface(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+
+        // Toggle (+/-) Zoom Buttons visibility (OFF by default)
+        mapView.zoomController.setVisibility(
+            if (AppConfig.isMapZoomButtonsEnabled(ctx))
+                CustomZoomButtonsController.Visibility.SHOW_AND_FADEOUT
+            else
+                CustomZoomButtonsController.Visibility.NEVER
+        )
 
         if (p.isDark) {
             val inverseMatrix = floatArrayOf(
@@ -392,7 +449,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     fun refreshMap() {
-        if (::mapView.isInitialized) {
+        if (::mapView.isInitialized && mapView.isVisible) {
             mapView.onResume()
             mapView.invalidate()
         }
@@ -401,6 +458,13 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun searchAndRoute(rawQuery: String) {
         val query = rawQuery.trim()
         if (query.isBlank()) return
+
+        if (webMapView?.isVisible == true) {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            webMapView?.loadUrl("https://www.google.com/maps/search/$encoded")
+            return
+        }
+
         etaBanner.visibility = View.VISIBLE
         etaBanner.text = "Searching: $query..."
 
@@ -509,7 +573,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     override fun onResume() {
         super.onResume()
-        mapView.onResume()
+        if (mapView.isVisible) mapView.onResume()
     }
 
     override fun onPause() {
@@ -521,5 +585,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         super.onDestroyView()
         hotspotGpsJob?.cancel()
         locationManager?.removeUpdates(this)
+        webMapView?.destroy()
     }
 }

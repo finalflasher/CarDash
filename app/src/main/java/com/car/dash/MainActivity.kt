@@ -121,7 +121,6 @@ class MainActivity : AppCompatActivity() {
         applySplitState()
         applyGlobalAppearance()
 
-        // Easy tap button to re-open dock (never fights system back gesture!)
         edgePill.setOnClickListener { showDock() }
 
         findViewById<View>(R.id.btnSplit).setOnClickListener {
@@ -194,7 +193,6 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
-        // Dock stays open by default unless Auto-Hide is enabled
         dockOpen = true
         edgePill.isVisible = false
         resetDockTimer()
@@ -340,7 +338,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(24, 16, 24, 16)
         }
         val title = TextView(this).apply {
-            text = "Google Login (YouTube / YT Music)"
+            text = "Google Login (YouTube / Maps)"
             setTextColor(Color.WHITE)
             textSize = 16f
         }
@@ -384,7 +382,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(pad, pad, pad, pad)
         }
 
-        // Top Header with Clear Close (X) Button
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -424,7 +421,7 @@ class MainActivity : AppCompatActivity() {
             return tv
         }
 
-        // 1. Visual Style (Material You vs Liquid Glass)
+        // 1. Visual Style
         addLabel("Visual Style")
         val styleRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         VisualStyle.entries.forEach { st ->
@@ -444,7 +441,7 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(styleRow)
 
-        // 2. Theme Mode (Auto / Dark / Light)
+        // 2. Day / Night Mode
         addLabel("Day / Night Mode")
         val themeRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         ThemeMode.entries.forEach { mode ->
@@ -464,8 +461,8 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(themeRow)
 
-        // 3. Switches: Auto-Hide Dock & Smooth Animations
-        val swAutoHide = Switch(ctx).apply {
+        // 3. Toggles: Auto-Hide Dock, Smooth Animations, Map Zoom (+/-) Buttons
+        box.addView(Switch(ctx).apply {
             text = "Auto-Hide Left Dock"
             setTextColor(p.textPrimary)
             isChecked = AppConfig.isDockAutoHide(ctx)
@@ -474,18 +471,26 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.setDockAutoHide(ctx, checked)
                 if (!checked) showDock() else resetDockTimer()
             }
-        }
-        val swAnim = Switch(ctx).apply {
+        })
+        box.addView(Switch(ctx).apply {
             text = "Smooth Animations"
             setTextColor(p.textPrimary)
             isChecked = AppConfig.isSmoothAnimations(ctx)
-            setPadding(0, 6, 0, 10)
+            setPadding(0, 6, 0, 6)
             setOnCheckedChangeListener { _, checked -> AppConfig.setSmoothAnimations(ctx, checked) }
-        }
-        box.addView(swAutoHide)
-        box.addView(swAnim)
+        })
+        box.addView(Switch(ctx).apply {
+            text = "Show Map Zoom (+/-) Buttons"
+            setTextColor(p.textPrimary)
+            isChecked = AppConfig.isMapZoomButtonsEnabled(ctx)
+            setPadding(0, 6, 0, 10)
+            setOnCheckedChangeListener { _, checked ->
+                AppConfig.setMapZoomButtonsEnabled(ctx, checked)
+                applyGlobalAppearance()
+            }
+        })
 
-        // 4. Live Sliders (UI Scale, Font Scale, Font Thickness, Divider Gap)
+        // 4. Live Sliders
         val uiLabel = addLabel("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%")
         box.addView(SeekBar(ctx).apply {
             max = 65
@@ -550,55 +555,48 @@ class MainActivity : AppCompatActivity() {
             })
         })
 
-        // 5. Map Engine Switcher (Offloads old map cleanly)
-        addLabel("Map Engine (Offloads Previous Map)")
-        val mapRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        // 5. Map Engine Selector (Free + Google Maps / Lite + Auto-Unload Toggle)
+        addLabel("Map Engine (On-Demand)")
+        box.addView(Switch(ctx).apply {
+            text = "Auto-Unload Previous Map Cache"
+            setTextColor(p.textPrimary)
+            isChecked = AppConfig.isAutoUnloadPreviousMap(ctx)
+            setPadding(0, 4, 0, 8)
+            setOnCheckedChangeListener { _, checked -> AppConfig.setAutoUnloadPreviousMap(ctx, checked) }
+        })
         MapProvider.entries.forEach { mp ->
             val b = Button(ctx).apply {
                 text = mp.label
                 isAllCaps = false
-                textSize = 11.5f
                 background = AppConfig.roundedBg(ctx, if (AppConfig.getMapProvider(ctx) == mp) p.primary else p.surfaceContainer, 14)
                 setTextColor(if (AppConfig.getMapProvider(ctx) == mp) p.onPrimary else p.textPrimary)
                 setOnClickListener {
                     AppConfig.setMapProvider(ctx, mp)
                     (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyMapProvider(mp)
-                    Toast.makeText(ctx, "Switched Map: ${mp.label}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "Loaded: ${mp.label}", Toast.LENGTH_SHORT).show()
                     dialog.dismiss()
                     showSettingsDialog()
                 }
             }
-            mapRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 4 })
+            box.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 6 })
         }
-        box.addView(mapRow)
 
-        // 6. Phone Hotspot GPS Bridge
-        val swGps = Switch(ctx).apply {
-            text = "Phone Hotspot GPS Bridge (NMEA)"
+        // 6. Phone Hotspot GPS Bridge (Auto-detects iPhone/Android Gateway IP, ON by default)
+        box.addView(Switch(ctx).apply {
+            text = "Auto Phone/iPhone Hotspot GPS Bridge"
             setTextColor(p.textPrimary)
             isChecked = AppConfig.isHotspotGpsEnabled(ctx)
-            setPadding(0, 14, 0, 4)
+            setPadding(0, 12, 0, 6)
             setOnCheckedChangeListener { _, checked ->
                 AppConfig.setHotspotGpsEnabled(ctx, checked)
                 (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.restartHotspotGpsIfEnabled()
             }
-        }
-        val gpsInput = EditText(ctx).apply {
-            setText(AppConfig.getHotspotGpsEndpoint(ctx))
-            hint = "Phone IP:Port (e.g. 192.168.43.1:11123)"
-            setTextColor(p.textPrimary)
-            setHintTextColor(p.textSecondary)
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
-            setPadding(16, 10, 16, 10)
-            isSingleLine = true
-        }
-        box.addView(swGps)
-        box.addView(gpsInput)
+        })
 
-        // 7. Google Account Login (YouTube / YT Music)
-        addLabel("YouTube / YT Music Account")
+        // 7. Google Account Login
+        addLabel("Google Account (YouTube / Maps)")
         val loginStatus = TextView(ctx).apply {
-            text = if (AppConfig.getGoogleCookies(ctx).isNotBlank()) "Status: Logged In" else "Status: Not Logged In"
+            text = if (AppConfig.getGoogleCookies(ctx).isNotBlank()) "Status: Logged In" else "Status: Optional (Works without login too)"
             setTextColor(p.textSecondary)
         }
         val btnGoogleLogin = Button(ctx).apply {
@@ -608,14 +606,14 @@ class MainActivity : AppCompatActivity() {
             setTextColor(p.onPrimary)
             setOnClickListener {
                 showGoogleLoginDialog {
-                    loginStatus.text = if (AppConfig.getGoogleCookies(ctx).isNotBlank()) "Status: Logged In" else "Status: Not Logged In"
+                    loginStatus.text = if (AppConfig.getGoogleCookies(ctx).isNotBlank()) "Status: Logged In" else "Status: Optional"
                 }
             }
         }
         box.addView(loginStatus)
         box.addView(btnGoogleLogin)
 
-        // 8. Kino Album URL
+        // 8. Kino Album URL (Only in Settings!)
         addLabel("Kino Google Photos Album URL")
         val kinoInput = EditText(ctx).apply {
             setText(AppConfig.getKinoAlbumUrl(ctx))
@@ -672,9 +670,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(btnCheckUpdate)
 
         dialog.setOnDismissListener {
-            AppConfig.setHotspotGpsEndpoint(ctx, gpsInput.text.toString())
             AppConfig.setKinoAlbumUrl(ctx, kinoInput.text.toString())
-            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.restartHotspotGpsIfEnabled()
             (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.reloadKinoFromConfig()
         }
 

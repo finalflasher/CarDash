@@ -1,11 +1,10 @@
-# CarDash v1.3.0 (Material You & Liquid Glass)
+# CarDash v1.4.0
 
-## What's New in v1.3.0
-- **Minimalistic Vector Icons:** Replaced all emojis with clean Android Vector Drawables.
-- **Themes:** Material You + realistic **Liquid Glass** theme + **Smooth Animations** toggle.
-- **Left Dock:** Auto-Hide is **OFF by default** (toggle in Settings) + easy-tap reopen button that avoids system back gestures.
-- **Themed Settings Panel:** Full Material You / Liquid Glass styling + top Close (`✕`) button.
-- **YouTube & YT Music Fix:** Innertube (`ANDROID_VR`/`IOS`) extraction + **Google Account Login** in Settings + auto-hide keyboard on Search.
-- **YT Music Controls Card:** Video window hides on YT Music and shows Seek Bar + Prev/Play-Pause/Next; YouTube & Kino have an **in-player Fullscreen icon**.
-- **Kino Movie Titles:** Extracts real filenames via Google Photos `Content-Disposition` headers.
-- **Map Engine Switcher + Phone Hotspot GPS Bridge:** Switch between OSM, Carto Clean, ESRI Street, and OpenTopoMap (offloading previous map cache) + NMEA GPS over phone hotspot.
+## What's New in v1.4.0
+- **Map Zoom (+/-) Toggle:** Hidden by default (pinch-to-zoom active), toggleable in Settings.
+- **Map Engines (On-Demand + Auto-Unload):** Removed API-key maps (Carto/ESRI). Added **OSM Free**, **OpenTopo**, **Google Maps (MicroG/Web)**, **Google Maps Lite**, and **OpenFreeMap 3D** with Auto-Unload Previous Map toggle.
+- **YouTube & YT Music Fixed (No Login Needed):** Added `TVHTML5_SIMPLY_EMBEDDED_PLAYER` + Invidious + guaranteed embedded WebView fallback so playback never fails.
+- **Official-Style YT Music Layout:** Album Art → Title/Artist → Seek Bar → Prev/Play-Pause/Next → Up Next queue.
+- **Kino Fixed & Clean:** Removed URL bar from Kino tab (now Settings-only); movies load instantly with background real-title resolution.
+- **Auto iPhone/Android Hotspot GPS Bridge:** ON by default, auto-detects hotspot gateway IP (`172.20.10.1` for iPhone).
+- **Frosted Liquid Glass:** Multi-layer frosted depth with diagonal specular highlight & glass rim border.

@@ -3,7 +3,9 @@ package com.car.dash
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import java.util.Calendar
 import kotlin.math.roundToInt
 
@@ -19,7 +21,7 @@ enum class ThemeMode(val id: Int, val label: String) {
 
 enum class VisualStyle(val id: Int, val label: String) {
     MATERIAL_YOU(0, "Material You"),
-    LIQUID_GLASS(1, "Liquid Glass");
+    LIQUID_GLASS(1, "Frosted Liquid Glass");
 
     companion object {
         fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: MATERIAL_YOU
@@ -27,10 +29,11 @@ enum class VisualStyle(val id: Int, val label: String) {
 }
 
 enum class MapProvider(val id: Int, val label: String) {
-    OSM_STANDARD(0, "OSM Standard"),
-    CARTO_VOYAGER(1, "Carto Clean"),
-    ESRI_STREET(2, "ESRI Street"),
-    OPEN_TOPO(3, "OpenTopoMap");
+    OSM_STANDARD(0, "OSM Free"),
+    OPEN_TOPO(1, "OpenTopo"),
+    GOOGLE_MAPS(2, "Google Maps (MicroG/Web)"),
+    GOOGLE_MAPS_LITE(3, "Google Maps Lite"),
+    OPEN_FREE_MAP(4, "OpenFreeMap 3D");
 
     companion object {
         fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: OSM_STANDARD
@@ -47,11 +50,12 @@ data class Palette(
     val onPrimary: Int,
     val textPrimary: Int,
     val textSecondary: Int,
-    val outline: Int
+    val outline: Int,
+    val highlight: Int
 )
 
 object AppConfig {
-    const val APP_VERSION = "1.3.0"
+    const val APP_VERSION = "1.4.0"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -71,33 +75,33 @@ object AppConfig {
     fun getDividerWidthDp(ctx: Context): Int = prefs(ctx).getInt("divider_dp", 18).coerceIn(8, 40)
     fun setDividerWidthDp(ctx: Context, dpVal: Int) = prefs(ctx).edit().putInt("divider_dp", dpVal.coerceIn(8, 40)).apply()
 
-    // Auto-hide Left Dock: OFF by default as requested
     fun isDockAutoHide(ctx: Context): Boolean = prefs(ctx).getBoolean("dock_auto_hide", false)
     fun setDockAutoHide(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("dock_auto_hide", enabled).apply()
 
-    // Smooth Animations toggle: ON by default
     fun isSmoothAnimations(ctx: Context): Boolean = prefs(ctx).getBoolean("smooth_anim", true)
     fun setSmoothAnimations(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("smooth_anim", enabled).apply()
 
-    // Visual Style: Material You / Liquid Glass
+    // Map Zoom (+/-) buttons: OFF by default (pinch zoom is active)
+    fun isMapZoomButtonsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_zoom_btns", false)
+    fun setMapZoomButtonsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_zoom_btns", enabled).apply()
+
+    // Auto-unload / uninstall previous map cache when switching maps: ON by default
+    fun isAutoUnloadPreviousMap(ctx: Context): Boolean = prefs(ctx).getBoolean("auto_unload_map", true)
+    fun setAutoUnloadPreviousMap(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("auto_unload_map", enabled).apply()
+
     fun getVisualStyle(ctx: Context): VisualStyle = VisualStyle.fromId(prefs(ctx).getInt("visual_style", 0))
     fun setVisualStyle(ctx: Context, style: VisualStyle) = prefs(ctx).edit().putInt("visual_style", style.id).apply()
 
-    // Map Provider Engine
     fun getMapProvider(ctx: Context): MapProvider = MapProvider.fromId(prefs(ctx).getInt("map_provider", 0))
     fun setMapProvider(ctx: Context, provider: MapProvider) = prefs(ctx).edit().putInt("map_provider", provider.id).apply()
 
-    // Hotspot Phone GPS Bridge
-    fun isHotspotGpsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("hotspot_gps", false)
+    // Phone Hotspot GPS Bridge: ON by default + auto-detects iPhone (172.20.10.1) / Android gateway IP
+    fun isHotspotGpsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("hotspot_gps", true)
     fun setHotspotGpsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("hotspot_gps", enabled).apply()
 
-    fun getHotspotGpsEndpoint(ctx: Context): String =
-        prefs(ctx).getString("hotspot_gps_host", "192.168.43.1:11123").orEmpty().ifBlank { "192.168.43.1:11123" }
+    fun getHotspotGpsPort(ctx: Context): Int = prefs(ctx).getInt("hotspot_gps_port", 11123)
+    fun setHotspotGpsPort(ctx: Context, port: Int) = prefs(ctx).edit().putInt("hotspot_gps_port", port).apply()
 
-    fun setHotspotGpsEndpoint(ctx: Context, ep: String) =
-        prefs(ctx).edit().putString("hotspot_gps_host", ep.trim().ifBlank { "192.168.43.1:11123" }).apply()
-
-    // Google Account Cookies for YouTube / YT Music
     fun getGoogleCookies(ctx: Context): String = prefs(ctx).getString("google_cookies", "").orEmpty()
     fun setGoogleCookies(ctx: Context, cookies: String) = prefs(ctx).edit().putString("google_cookies", cookies).apply()
 
@@ -132,26 +136,28 @@ object AppConfig {
             glass && dark -> Palette(
                 isDark = true,
                 isGlass = true,
-                bgRoot = Color.parseColor("#080D18"),
-                surface = Color.parseColor("#661A263C"),
-                surfaceContainer = Color.parseColor("#55283854"),
+                bgRoot = Color.parseColor("#090E1A"),
+                surface = Color.parseColor("#D91A2438"),
+                surfaceContainer = Color.parseColor("#CC24324B"),
                 primary = Color.parseColor("#8AB4F8"),
                 onPrimary = Color.parseColor("#062E6F"),
-                textPrimary = Color.parseColor("#F1F5F9"),
-                textSecondary = Color.parseColor("#B4C2D6"),
-                outline = Color.parseColor("#55FFFFFF")
+                textPrimary = Color.parseColor("#F4F7FB"),
+                textSecondary = Color.parseColor("#B5C4DA"),
+                outline = Color.parseColor("#44FFFFFF"),
+                highlight = Color.parseColor("#2AFFFFFF")
             )
             glass && !dark -> Palette(
                 isDark = false,
                 isGlass = true,
-                bgRoot = Color.parseColor("#DCE6F5"),
-                surface = Color.parseColor("#B8FFFFFF"),
-                surfaceContainer = Color.parseColor("#99E4ECF8"),
+                bgRoot = Color.parseColor("#D8E3F2"),
+                surface = Color.parseColor("#E6F4F8FF"),
+                surfaceContainer = Color.parseColor("#DCE6EFFC"),
                 primary = Color.parseColor("#1A73E8"),
                 onPrimary = Color.parseColor("#FFFFFF"),
                 textPrimary = Color.parseColor("#0F172A"),
                 textSecondary = Color.parseColor("#475569"),
-                outline = Color.parseColor("#99FFFFFF")
+                outline = Color.parseColor("#CCFFFFFF"),
+                highlight = Color.parseColor("#88FFFFFF")
             )
             dark -> Palette(
                 isDark = true,
@@ -163,7 +169,8 @@ object AppConfig {
                 onPrimary = Color.parseColor("#062E6F"),
                 textPrimary = Color.parseColor("#E3E8F1"),
                 textSecondary = Color.parseColor("#9AA5B8"),
-                outline = Color.parseColor("#3B4558")
+                outline = Color.parseColor("#3B4558"),
+                highlight = Color.TRANSPARENT
             )
             else -> Palette(
                 isDark = false,
@@ -175,7 +182,8 @@ object AppConfig {
                 onPrimary = Color.parseColor("#FFFFFF"),
                 textPrimary = Color.parseColor("#111827"),
                 textSecondary = Color.parseColor("#526075"),
-                outline = Color.parseColor("#CBD5E1")
+                outline = Color.parseColor("#CBD5E1"),
+                highlight = Color.TRANSPARENT
             )
         }
     }
@@ -189,19 +197,32 @@ object AppConfig {
         }
     }
 
-    fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 22): GradientDrawable {
-        return if (p.isGlass) {
-            GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(p.surface, p.surfaceContainer)
-            ).apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(ctx, radiusDp, applyUiScale = false).toFloat()
-                setStroke(dp(ctx, 1, false), p.outline)
-            }
-        } else {
-            roundedBg(ctx, p.surface, radiusDp)
+    /**
+     * Multi-layer Frosted Liquid Glass surface:
+     * Layer 0: Deep frosted gradient base (high opacity so text is always crisp, never flat transparent)
+     * Layer 1: Diagonal specular light reflection + bright glass rim border for realistic depth
+     */
+    fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 22): Drawable {
+        val r = dp(ctx, radiusDp, applyUiScale = false).toFloat()
+        if (!p.isGlass) {
+            return roundedBg(ctx, p.surface, radiusDp)
         }
+        val base = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(p.surface, p.surfaceContainer, p.surface)
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = r
+            setStroke(dp(ctx, 1, false), p.outline)
+        }
+        val specular = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(p.highlight, Color.TRANSPARENT, Color.TRANSPARENT)
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = r
+        }
+        return LayerDrawable(arrayOf(base, specular))
     }
 
     fun getSplitWeight(ctx: Context): Float = prefs(ctx).getFloat("split_weight", 55f).coerceIn(25f, 75f)
