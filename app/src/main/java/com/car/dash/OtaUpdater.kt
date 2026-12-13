@@ -24,7 +24,7 @@ object OtaUpdater {
         val req = Request.Builder()
             .url("https://api.github.com/repos/${AppConfig.GITHUB_REPO}/releases/latest")
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "CarDash-Android")
+            .header("User-Agent", "Vektor-Android")
             .build()
 
         client.newCall(req).execute().use { resp ->
@@ -64,7 +64,7 @@ object OtaUpdater {
         apkUrl: String,
         onProgress: (Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
-        val outFile = File(ctx.cacheDir, "CarDash-update.apk")
+        val outFile = File(ctx.cacheDir, "Vektor-update.apk")
         val req = Request.Builder().url(apkUrl).build()
         client.newCall(req).execute().use { resp ->
             val body = resp.body ?: error("Empty download body")

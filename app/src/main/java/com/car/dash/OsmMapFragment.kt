@@ -37,6 +37,7 @@ import android.webkit.WebView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -107,7 +108,8 @@ private data class ActiveRouteData(
     val points: List<GeoPoint>,
     val totalDistKm: Double,
     val totalDurMin: Int,
-    val steps: List<NavStep>
+    val steps: List<NavStep>,
+    val summaryRoad: String = ""
 )
 
 private class UnifiedMapLocationProvider : IMyLocationProvider {
@@ -151,6 +153,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var navBannerCard: LinearLayout
     private lateinit var navBannerText: TextView
     private lateinit var navSubText: TextView
+    private lateinit var btnRouteOverview: Button
     private lateinit var btnStopNav: Button
     private lateinit var searchBar: LinearLayout
     private lateinit var quickRow: LinearLayout
@@ -163,6 +166,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var previewMeta: TextView
     private lateinit var btnStartNav: Button
     private lateinit var btnClosePreview: Button
+    private lateinit var routeOptionsScroll: HorizontalScrollView
+    private lateinit var routeOptionsRow: LinearLayout
 
     private var locationManager: LocationManager? = null
     private var connectivityManager: ConnectivityManager? = null
@@ -170,6 +175,9 @@ class OsmMapFragment : Fragment(), LocationListener {
     private val unifiedLocationProvider = UnifiedMapLocationProvider()
     private var myLocationOverlay: MyLocationNewOverlay? = null
     private var routeLine: Polyline? = null
+    private val alternateRouteLines = mutableListOf<Polyline>()
+    private var previewRoutes: List<ActiveRouteData> = emptyList()
+    private var selectedRouteIndex = 0
     private var destMarker: Marker? = null
     private var activeProvider: MapProvider? = null
 
@@ -187,6 +195,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var ttsFocusRequest: AudioFocusRequest? = null
     private var pendingRoute: ActiveRouteData? = null
     private var isNavigating = false
+    private var isOverviewMode = false
     private var activeStepIdx = 0
     private var lastSpokenKey = ""
     private var lastRerouteMs = 0L
@@ -231,45 +240,16 @@ class OsmMapFragment : Fragment(), LocationListener {
     private val googleSatTrafficTiles = makeGoogleTileSource("GoogleSatTraffic", "y,traffic", ".jpg")
     private val googleSatCleanTiles = makeGoogleTileSource("GoogleSatClean", "y", ".jpg")
 
-    /**
-     * Renders a crisp 3D-style Google Maps Navigation Arrow Gizmo bitmap (pointing North / Up).
-     */
-    private fun createNavArrowBitmap(ctx: Context): Bitmap {
-        val sz = AppConfig.dp(ctx, 44, applyUiScale = false).coerceAtLeast(64)
-        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val cx = sz / 2f
-        val cy = sz / 2f
-        val r = sz * 0.44f
-
-        // Outer soft blue halo
-        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x442563EB
-            style = Paint.Style.FILL
+    fun reloadCarAvatar() {
+        if (!isAdded || myLocationOverlay == null) return
+        val ctx = requireContext()
+        val avatarBmp = CarAvatarRenderer.render(ctx, AppConfig.getCarAvatarStyle(ctx))
+        myLocationOverlay?.apply {
+            setDirectionArrow(avatarBmp, avatarBmp)
+            setPersonAnchor(0.5f, 0.5f)
+            setDirectionAnchor(0.5f, 0.5f)
         }
-        c.drawCircle(cx, cy, r, haloPaint)
-
-        // Navigation chevron path pointing straight up
-        val arrowPath = Path().apply {
-            moveTo(cx, cy - r * 0.85f)             // Tip
-            lineTo(cx + r * 0.68f, cy + r * 0.62f) // Right wing
-            lineTo(cx, cy + r * 0.28f)             // Inner notch
-            lineTo(cx - r * 0.68f, cy + r * 0.62f) // Left wing
-            close()
-        }
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF1A73E8.toInt()
-            style = Paint.Style.FILL
-        }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = sz * 0.075f
-            strokeJoin = Paint.Join.ROUND
-        }
-        c.drawPath(arrowPath, fillPaint)
-        c.drawPath(arrowPath, borderPaint)
-        return bmp
+        mapView.invalidate()
     }
 
     override fun onCreateView(
@@ -301,7 +281,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val osmBase = File(ctx.cacheDir, "osmdroid").apply { mkdirs() }
         val osmTiles = File(osmBase, "tiles").apply { mkdirs() }
         Configuration.getInstance().apply {
-            userAgentValue = "CarDash/${AppConfig.APP_VERSION} (com.car.dash)"
+            userAgentValue = "Vektor/${AppConfig.APP_VERSION} (com.car.dash)"
             osmdroidBasePath = osmBase
             osmdroidTileCache = osmTiles
         }
@@ -315,7 +295,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             controller.setCenter(GeoPoint(currentLat, currentLon))
         }
 
-        val navArrowBmp = createNavArrowBitmap(ctx)
+        val navArrowBmp = CarAvatarRenderer.render(ctx, AppConfig.getCarAvatarStyle(ctx))
         myLocationOverlay = MyLocationNewOverlay(unifiedLocationProvider, mapView).apply {
             setDirectionArrow(navArrowBmp, navArrowBmp)
             setPersonAnchor(0.5f, 0.5f)
@@ -423,6 +403,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         navTextCol.addView(navBannerText)
         navTextCol.addView(navSubText)
+        btnRouteOverview = Button(ctx).apply {
+            text = "Overview"
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            setTextColor(Color.WHITE)
+            setOnClickListener { toggleRouteOverview() }
+        }
         btnStopNav = Button(ctx).apply {
             text = "Stop"
             isAllCaps = false
@@ -433,6 +421,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnClickListener { stopNavigation() }
         }
         navBannerCard.addView(navTextCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        navBannerCard.addView(btnRouteOverview, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
         navBannerCard.addView(btnStopNav, LinearLayout.LayoutParams(-2, -2))
 
         // Bottom Location Preview Card
@@ -465,8 +454,18 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         previewBtnRow.addView(btnStartNav, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
         previewBtnRow.addView(btnClosePreview, LinearLayout.LayoutParams(-2, -2))
+        routeOptionsRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        routeOptionsScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(routeOptionsRow, ViewGroup.LayoutParams(-2, -2))
+        }
         previewCard.addView(previewTitle)
         previewCard.addView(previewMeta)
+        previewCard.addView(routeOptionsScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
         previewCard.addView(previewBtnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
 
         // Quick Row
@@ -596,7 +595,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val body = FormBody.Builder().add("data", q).build()
             val req = Request.Builder()
                 .url("https://overpass-api.de/api/interpreter")
-                .header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                .header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)")
                 .post(body)
                 .build()
             val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
@@ -740,7 +739,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val url = "https://photon.komoot.io/api/?q=$encoded&lat=$currentLat&lon=$currentLon&limit=6"
-            val req = Request.Builder().url(url).header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)").build()
+            val req = Request.Builder().url(url).header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)").build()
             val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
             respObj.use { resp ->
                 if (resp.isSuccessful) {
@@ -970,7 +969,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     val encoded = URLEncoder.encode(query, "UTF-8")
                     val req = Request.Builder()
                         .url("https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1")
-                        .header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                        .header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)")
                         .build()
                     val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
                     respObj.use { resp ->
@@ -995,23 +994,131 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
+    private fun removeAllRoutePolylines() {
+        routeLine?.let { mapView.overlays.remove(it) }
+        routeLine = null
+        alternateRouteLines.forEach { mapView.overlays.remove(it) }
+        alternateRouteLines.clear()
+    }
+
+    private fun renderPreviewRoutesOnMap(showAlternates: Boolean) {
+        removeAllRoutePolylines()
+        val routes = previewRoutes
+        if (routes.isEmpty()) return
+        val activeIdx = selectedRouteIndex.coerceIn(0, routes.lastIndex)
+
+        // Draw inactive alternate routes FIRST underneath in muted slate-blue (tappable to switch!)
+        if (showAlternates) {
+            routes.forEachIndexed { idx, r ->
+                if (idx == activeIdx) return@forEachIndexed
+                val altLine = Polyline(mapView).apply {
+                    setPoints(r.points)
+                    outlinePaint.color = Color.parseColor("#94A3B8")
+                    outlinePaint.strokeWidth = 9f
+                    setOnClickListener { _, _, _ ->
+                        selectPreviewRoute(idx)
+                        true
+                    }
+                }
+                alternateRouteLines.add(altLine)
+                mapView.overlays.add(altLine)
+            }
+        }
+
+        // Draw active selected route ON TOP in vibrant Google Blue
+        val active = routes[activeIdx]
+        routeLine = Polyline(mapView).apply {
+            setPoints(active.points)
+            outlinePaint.color = Color.parseColor("#1A73E8")
+            outlinePaint.strokeWidth = 13f
+        }
+        mapView.overlays.add(routeLine)
+
+        // Keep vehicle avatar & destination marker cleanly above route polylines
+        myLocationOverlay?.let {
+            mapView.overlays.remove(it)
+            mapView.overlays.add(it)
+        }
+        destMarker?.let {
+            mapView.overlays.remove(it)
+            mapView.overlays.add(it)
+        }
+        mapView.invalidate()
+    }
+
+    private fun rebuildRouteOptionChips() {
+        if (!isAdded || !::routeOptionsRow.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        routeOptionsRow.removeAllViews()
+
+        if (previewRoutes.size <= 1) {
+            routeOptionsScroll.isVisible = false
+            return
+        }
+        val fastestMin = previewRoutes.minOf { it.totalDurMin }
+        previewRoutes.forEachIndexed { idx, r ->
+            val selected = (idx == selectedRouteIndex)
+            val deltaMin = r.totalDurMin - fastestMin
+            val tag = when {
+                idx == 0 -> "Fastest"
+                deltaMin > 0 -> "+${deltaMin}m"
+                else -> "Alt ${idx + 1}"
+            }
+            val via = if (r.summaryRoad.isNotBlank()) " • ${r.summaryRoad.take(18)}" else ""
+            val chip = Button(ctx).apply {
+                text = "${r.totalDurMin} min (${String.format(Locale.US, "%.1f", r.totalDistKm)} km) • $tag$via"
+                isAllCaps = false
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                textSize = AppConfig.sp(ctx, 11.5f)
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 14)
+                setTextColor(if (selected) p.onPrimary else p.textPrimary)
+                setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+                setOnClickListener { selectPreviewRoute(idx) }
+            }
+            routeOptionsRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
+                if (idx > 0) marginStart = AppConfig.dp(ctx, 6, false)
+            })
+        }
+        routeOptionsScroll.isVisible = true
+    }
+
+    private fun selectPreviewRoute(index: Int) {
+        if (previewRoutes.isEmpty()) return
+        selectedRouteIndex = index.coerceIn(0, previewRoutes.lastIndex)
+        val route = previewRoutes[selectedRouteIndex]
+        pendingRoute = route
+        previewTitle.text = route.destName
+        val via = if (route.summaryRoad.isNotBlank()) " • via ${route.summaryRoad}" else ""
+        val subPart = if (route.destSubtitle.isNotBlank()) " • ${route.destSubtitle}" else ""
+        previewMeta.text = "${route.totalDurMin} min (${String.format(Locale.US, "%.1f", route.totalDistKm)} km)$via$subPart"
+        rebuildRouteOptionChips()
+        renderPreviewRoutesOnMap(showAlternates = !isNavigating)
+    }
+
     private fun previewRouteToPoint(destPt: GeoPoint, destName: String, destSubtitle: String, autoResumeNav: Boolean = false) {
         if (!autoResumeNav) {
             previewCard.isVisible = true
+            routeOptionsScroll.isVisible = false
             previewTitle.text = destName
-            previewMeta.text = "Calculating route..."
+            previewMeta.text = "Finding fastest & alternate routes..."
             btnStartNav.isEnabled = false
         }
 
         lifecycleScope.launch {
             val origin = GeoPoint(currentLat, currentLon)
-            val route = fetchOsrmRouteWithSteps(origin, destPt, destName, destSubtitle)
+            val routes = fetchOsrmRoutesWithSteps(origin, destPt, destName, destSubtitle)
 
             if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
                 webMapView?.evaluateJavascript("window.flyToDest && window.flyToDest(${destPt.latitude}, ${destPt.longitude});", null)
             }
 
-            routeLine?.let { mapView.overlays.remove(it) }
+            removeAllRoutePolylines()
             destMarker?.let { mapView.overlays.remove(it) }
 
             destMarker = Marker(mapView).apply {
@@ -1021,27 +1128,23 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             mapView.overlays.add(destMarker)
 
-            if (route != null) {
-                pendingRoute = route
-                routeLine = Polyline(mapView).apply {
-                    setPoints(route.points)
-                    outlinePaint.color = Color.parseColor("#2563EB")
-                    outlinePaint.strokeWidth = 13f
-                }
-                mapView.overlays.add(routeLine)
+            if (routes.isNotEmpty()) {
+                previewRoutes = routes
+                selectedRouteIndex = 0
+                pendingRoute = routes[0]
 
                 if (autoResumeNav && isNavigating) {
+                    renderPreviewRoutesOnMap(showAlternates = false)
                     activeStepIdx = 0
                     lastSpokenKey = ""
                     updateTurnByTurnProgress(GeoPoint(currentLat, currentLon))
                 } else {
-                    previewTitle.text = route.destName
-                    val subPart = if (route.destSubtitle.isNotBlank()) " • ${route.destSubtitle}" else ""
-                    previewMeta.text = "${route.totalDurMin} min (${String.format(Locale.US, "%.1f", route.totalDistKm)} km)$subPart"
                     btnStartNav.isEnabled = true
                     previewCard.isVisible = true
+                    selectPreviewRoute(0)
                     try {
-                        val bb = BoundingBox.fromGeoPointsSafe(route.points)
+                        val allPts = routes.flatMap { it.points } + origin
+                        val bb = BoundingBox.fromGeoPointsSafe(allPts)
                         mapView.zoomToBoundingBox(bb.increaseByScale(1.25f), true)
                     } catch (_: Exception) {
                         mapView.controller.animateTo(destPt)
@@ -1049,65 +1152,76 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             } else {
                 val directKm = haversineKm(origin.latitude, origin.longitude, destPt.latitude, destPt.longitude)
-                pendingRoute = ActiveRouteData(
+                val fallback = ActiveRouteData(
                     destName = destName, destSubtitle = destSubtitle, destPoint = destPt,
                     points = listOf(origin, destPt), totalDistKm = directKm,
                     totalDurMin = (directKm * 2.0).roundToInt().coerceAtLeast(1), steps = emptyList()
                 )
+                previewRoutes = listOf(fallback)
+                selectedRouteIndex = 0
+                pendingRoute = fallback
+                routeOptionsScroll.isVisible = false
                 previewTitle.text = destName
                 previewMeta.text = "${String.format(Locale.US, "%.1f", directKm)} km (direct)"
                 btnStartNav.isEnabled = true
+                renderPreviewRoutesOnMap(showAlternates = false)
                 mapView.controller.animateTo(destPt)
             }
             mapView.invalidate()
         }
     }
 
-    private suspend fun fetchOsrmRouteWithSteps(
+    private suspend fun fetchOsrmRoutesWithSteps(
         origin: GeoPoint, destPt: GeoPoint, destName: String, destSubtitle: String
-    ): ActiveRouteData? = withContext(Dispatchers.IO) {
+    ): List<ActiveRouteData> = withContext(Dispatchers.IO) {
         try {
             val osrmUrl =
-                "https://router.project-osrm.org/route/v1/driving/${origin.longitude},${origin.latitude};${destPt.longitude},${destPt.latitude}?overview=full&geometries=geojson&steps=true"
-            val req = Request.Builder().url(osrmUrl).header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)").build()
+                "https://router.project-osrm.org/route/v1/driving/${origin.longitude},${origin.latitude};${destPt.longitude},${destPt.latitude}?overview=full&geometries=geojson&steps=true&alternatives=3"
+            val req = Request.Builder().url(osrmUrl).header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)").build()
             val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
             respObj.use { resp ->
-                if (!resp.isSuccessful) return@withContext null
+                if (!resp.isSuccessful) return@withContext emptyList()
                 val root = JSONObject(resp.body?.string().orEmpty())
-                val routes = root.optJSONArray("routes") ?: return@withContext null
-                if (routes.length() == 0) return@withContext null
-                val r0 = routes.getJSONObject(0)
-                val distKm = r0.optDouble("distance", 0.0) / 1000.0
-                val durMin = (r0.optDouble("duration", 0.0) / 60.0).roundToInt().coerceAtLeast(1)
-                val coords = r0.getJSONObject("geometry").getJSONArray("coordinates")
-                val pts = ArrayList<GeoPoint>(coords.length())
-                for (i in 0 until coords.length()) {
-                    val c = coords.getJSONArray(i)
-                    pts.add(GeoPoint(c.getDouble(1), c.getDouble(0)))
-                }
-                val steps = ArrayList<NavStep>()
-                val legs = r0.optJSONArray("legs")
-                if (legs != null && legs.length() > 0) {
-                    val rawSteps = legs.getJSONObject(0).optJSONArray("steps")
-                    if (rawSteps != null) {
-                        for (i in 0 until rawSteps.length()) {
-                            val st = rawSteps.getJSONObject(i)
-                            val man = st.optJSONObject("maneuver") ?: continue
-                            val loc = man.optJSONArray("location") ?: continue
-                            val pt = GeoPoint(loc.getDouble(1), loc.getDouble(0))
-                            val (uiText, speech) = formatManeuver(
-                                man.optString("type", "continue"),
-                                man.optString("modifier", ""),
-                                st.optString("name", "").trim()
-                            )
-                            steps.add(NavStep(uiText, speech, pt, st.optDouble("distance", 0.0)))
+                val routesArr = root.optJSONArray("routes") ?: return@withContext emptyList()
+                val out = ArrayList<ActiveRouteData>(minOf(routesArr.length(), 3))
+                for (rIdx in 0 until minOf(routesArr.length(), 3)) {
+                    val rObj = routesArr.getJSONObject(rIdx)
+                    val distKm = rObj.optDouble("distance", 0.0) / 1000.0
+                    val durMin = (rObj.optDouble("duration", 0.0) / 60.0).roundToInt().coerceAtLeast(1)
+                    val coords = rObj.getJSONObject("geometry").getJSONArray("coordinates")
+                    val pts = ArrayList<GeoPoint>(coords.length())
+                    for (i in 0 until coords.length()) {
+                        val c = coords.getJSONArray(i)
+                        pts.add(GeoPoint(c.getDouble(1), c.getDouble(0)))
+                    }
+                    val steps = ArrayList<NavStep>()
+                    var summaryRoad = ""
+                    val legs = rObj.optJSONArray("legs")
+                    if (legs != null && legs.length() > 0) {
+                        val leg0 = legs.getJSONObject(0)
+                        summaryRoad = leg0.optString("summary", "").trim()
+                        val rawSteps = leg0.optJSONArray("steps")
+                        if (rawSteps != null) {
+                            for (i in 0 until rawSteps.length()) {
+                                val st = rawSteps.getJSONObject(i)
+                                val man = st.optJSONObject("maneuver") ?: continue
+                                val loc = man.optJSONArray("location") ?: continue
+                                val pt = GeoPoint(loc.getDouble(1), loc.getDouble(0))
+                                val (uiText, speech) = formatManeuver(
+                                    man.optString("type", "continue"),
+                                    man.optString("modifier", ""),
+                                    st.optString("name", "").trim()
+                                )
+                                steps.add(NavStep(uiText, speech, pt, st.optDouble("distance", 0.0)))
+                            }
                         }
                     }
+                    out.add(ActiveRouteData(destName, destSubtitle, destPt, pts, distKm, durMin, steps, summaryRoad))
                 }
-                ActiveRouteData(destName, destSubtitle, destPt, pts, distKm, durMin, steps)
+                out.sortedBy { it.totalDurMin }
             }
         } catch (_: Exception) {
-            null
+            emptyList()
         }
     }
 
@@ -1144,13 +1258,17 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun startActiveNavigation() {
         val route = pendingRoute ?: return
         isNavigating = true
+        isOverviewMode = false
+        btnRouteOverview.text = "Overview"
         activeStepIdx = 0
         lastSpokenKey = ""
         previewCard.isVisible = false
         navBannerCard.isVisible = true
+        // Hide unselected alternate routes once guidance begins
+        renderPreviewRoutesOnMap(showAlternates = false)
         myLocationOverlay?.enableFollowLocation()
 
-        // Lower-third offset for 2x forward visibility ahead of the arrow gizmo
+        // Lower-third offset for 2x forward visibility ahead of the 3D car avatar
         val offsetY = (mapView.height / 6).coerceAtLeast(0)
         mapView.setMapCenterOffset(0, offsetY)
         mapView.controller.setZoom(18.0)
@@ -1160,8 +1278,46 @@ class OsmMapFragment : Fragment(), LocationListener {
         speakNav("Starting navigation to ${route.destName}. ${route.totalDurMin} minutes.")
     }
 
+    /**
+     * In-Navigation Route Overview Toggle:
+     * 1st tap zooms out North-Up showing the ENTIRE route + live car position.
+     * 2nd tap resumes Heading-Up driving view with lower-third offset & speed auto-zoom.
+     */
+    private fun toggleRouteOverview() {
+        val route = pendingRoute ?: return
+        if (!isNavigating) return
+        if (!isOverviewMode) {
+            isOverviewMode = true
+            btnRouteOverview.text = "Resume"
+            myLocationOverlay?.disableFollowLocation()
+            mapView.setMapCenterOffset(0, 0)
+            mapView.mapOrientation = 0f
+            try {
+                val pts = route.points + GeoPoint(currentLat, currentLon)
+                val bb = BoundingBox.fromGeoPointsSafe(pts)
+                mapView.zoomToBoundingBox(bb.increaseByScale(1.24f), true)
+            } catch (_: Exception) {
+                mapView.controller.setZoom(13.0)
+                mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
+            }
+            mapView.invalidate()
+        } else {
+            isOverviewMode = false
+            btnRouteOverview.text = "Overview"
+            myLocationOverlay?.enableFollowLocation()
+            val offsetY = (mapView.height / 6).coerceAtLeast(0)
+            mapView.setMapCenterOffset(0, offsetY)
+            mapView.controller.setZoom(18.0)
+            mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
+            if (currentSpeedKmh >= 6) mapView.mapOrientation = -currentBearing
+            mapView.invalidate()
+        }
+    }
+
     private fun stopNavigation() {
         isNavigating = false
+        isOverviewMode = false
+        btnRouteOverview.text = "Overview"
         navBannerCard.isVisible = false
         mapView.setMapCenterOffset(0, 0)
         mapView.mapOrientation = 0f
@@ -1172,14 +1328,18 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun clearRouteAndPreview() {
         pendingRoute = null
+        previewRoutes = emptyList()
+        selectedRouteIndex = 0
         previewCard.isVisible = false
+        routeOptionsScroll.isVisible = false
         navBannerCard.isVisible = false
         isNavigating = false
+        isOverviewMode = false
+        btnRouteOverview.text = "Overview"
         mapView.setMapCenterOffset(0, 0)
         mapView.mapOrientation = 0f
-        routeLine?.let { mapView.overlays.remove(it) }
+        removeAllRoutePolylines()
         destMarker?.let { mapView.overlays.remove(it) }
-        routeLine = null
         destMarker = null
         mapView.invalidate()
     }
@@ -1318,19 +1478,21 @@ class OsmMapFragment : Fragment(), LocationListener {
         val pt = GeoPoint(lat, lon)
         if (mapView.isVisible) {
             if (isNavigating) {
-                mapView.controller.animateTo(pt)
-                if (currentSpeedKmh >= 6) {
-                    mapView.mapOrientation = -effectiveBearing
-                }
-                // Ideal 4-tier Dynamic Speed Auto-Zoom (18.2 city -> 15.4 expressway)
-                val targetZoom = when {
-                    currentSpeedKmh >= 85 -> 15.4
-                    currentSpeedKmh >= 55 -> 16.2
-                    currentSpeedKmh >= 25 -> 17.2
-                    else -> 18.2
-                }
-                if (abs(mapView.zoomLevelDouble - targetZoom) > 0.5) {
-                    mapView.controller.setZoom(targetZoom)
+                if (!isOverviewMode) {
+                    mapView.controller.animateTo(pt)
+                    if (currentSpeedKmh >= 6) {
+                        mapView.mapOrientation = -effectiveBearing
+                    }
+                    // Ideal 4-tier Dynamic Speed Auto-Zoom (18.2 city -> 15.4 expressway)
+                    val targetZoom = when {
+                        currentSpeedKmh >= 85 -> 15.4
+                        currentSpeedKmh >= 55 -> 16.2
+                        currentSpeedKmh >= 25 -> 17.2
+                        else -> 18.2
+                    }
+                    if (abs(mapView.zoomLevelDouble - targetZoom) > 0.5) {
+                        mapView.controller.setZoom(targetZoom)
+                    }
                 }
                 updateTurnByTurnProgress(pt)
             } else if (!hasCenteredOnLiveFix || priority >= 2) {
@@ -1345,6 +1507,12 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun recenterOnActiveLocation(showSourceToast: Boolean) {
         val pt = GeoPoint(currentLat, currentLon)
         if (mapView.isVisible) {
+            if (isNavigating && isOverviewMode) {
+                isOverviewMode = false
+                btnRouteOverview.text = "Overview"
+                val offsetY = (mapView.height / 6).coerceAtLeast(0)
+                mapView.setMapCenterOffset(0, offsetY)
+            }
             mapView.controller.animateTo(pt)
             mapView.controller.setZoom(if (isNavigating) 18.0 else 16.0)
             myLocationOverlay?.enableFollowLocation()
@@ -1604,6 +1772,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         navBannerText.typeface = tfBold
         navSubText.setTextColor(0xFFDCFCE7.toInt())
         navSubText.textSize = AppConfig.sp(ctx, 11.5f)
+        btnRouteOverview.background = AppConfig.roundedBg(ctx, 0xFF1E3A8A.toInt(), 12)
+        btnRouteOverview.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+        btnRouteOverview.textSize = AppConfig.sp(ctx, 12.5f)
+        btnRouteOverview.typeface = tfBold
         btnStopNav.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 12)
         btnStopNav.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
 

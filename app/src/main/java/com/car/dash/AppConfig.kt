@@ -42,6 +42,18 @@ enum class MapProvider(val id: Int, val label: String) {
     }
 }
 
+enum class CarAvatarStyle(val id: Int, val label: String) {
+    HATCHBACK(0, "Hatchback (3D)"),
+    SPORTS_COUPE(1, "Sports Coupe (3D)"),
+    SEDAN(2, "Sedan (3D)"),
+    SUV(3, "SUV (3D)"),
+    ARROW(4, "Classic Arrow");
+
+    companion object {
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: HATCHBACK
+    }
+}
+
 data class RecentPlace(
     val name: String,
     val subtitle: String,
@@ -64,7 +76,8 @@ data class Palette(
 )
 
 object AppConfig {
-    const val APP_VERSION = "1.6.1"
+    const val APP_NAME = "Vektor"
+    const val APP_VERSION = "2.0.0"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -101,6 +114,12 @@ object AppConfig {
 
     fun getMapProvider(ctx: Context): MapProvider = MapProvider.fromId(prefs(ctx).getInt("map_provider", MapProvider.GOOGLE_TRAFFIC.id))
     fun setMapProvider(ctx: Context, provider: MapProvider) = prefs(ctx).edit().putInt("map_provider", provider.id).apply()
+
+    fun getCarAvatarStyle(ctx: Context): CarAvatarStyle =
+        CarAvatarStyle.fromId(prefs(ctx).getInt("car_avatar_style", CarAvatarStyle.HATCHBACK.id))
+
+    fun setCarAvatarStyle(ctx: Context, style: CarAvatarStyle) =
+        prefs(ctx).edit().putInt("car_avatar_style", style.id).apply()
 
     fun isTrafficLayerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_traffic_layer", true)
     fun setTrafficLayerEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_traffic_layer", enabled).apply()

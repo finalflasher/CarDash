@@ -1,4 +1,4 @@
-name: Build & Publish CarDash
+name: Build & Publish Vektor
 on:
   push:
     tags: ['v*']
@@ -22,8 +22,8 @@ jobs:
           KEYSTORE_B64: ${{ secrets.CARDASH_KEYSTORE_B64 }}
         run: echo "$KEYSTORE_B64" | base64 -d > app/cardash.p12
       - run: gradle assembleDebug
-      - run: cp app/build/outputs/apk/debug/app-debug.apk CarDash-${{ github.ref_name }}.apk
+      - run: cp app/build/outputs/apk/debug/app-debug.apk Vektor-${{ github.ref_name }}.apk
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: CarDash-${{ github.ref_name }}.apk
+          files: Vektor-${{ github.ref_name }}.apk

@@ -10,6 +10,9 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.transition.AutoTransition
+import android.transition.TransitionManager
+import android.util.Log
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -106,6 +109,9 @@ class MediaHubFragment : Fragment() {
     private var suggestJob: Job? = null
     private var suppressSuggest = false
     private var isFullscreen = false
+    private var playerPanelExpanded = false
+    private lateinit var btnCollapseVideo: ImageButton
+    private lateinit var btnCollapseMusic: ImageButton
     private var kinoProgressiveFallbackAttempted = false
     private var radioFetching = false
 
@@ -207,18 +213,20 @@ class MediaHubFragment : Fragment() {
                             player.prepare()
                             player.play()
                             statusText.text = "Playing (Direct Fallback): ${entry.title}"
-                        } else if ((entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) && ytAutoRetryCount < 2) {
+                        } else if ((entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) && ytAutoRetryCount < 3) {
                             ytAutoRetryCount++
+                            Log.w("VektorYT", "ExoPlayer error=${error.errorCodeName} src=${lastLoadedStream?.sourceLabel} retry=${ytAutoRetryCount}/3")
                             lastLoadedStream?.let { s ->
                                 failedStreamUrls.add(s.videoUrl)
                                 s.audioUrl?.let { failedStreamUrls.add(it) }
                             }
-                            statusText.text = "Switching backup stream (${ytAutoRetryCount}/2)..."
+                            statusText.text = "Switching backup stream (${ytAutoRetryCount}/3)..."
                             activePlayJob?.cancel()
                             activePlayJob = lifecycleScope.launch {
                                 playYouTubeOrMusicNative(entry, audioOnly = entry.sourceType == MediaSourceType.YT_MUSIC)
                             }
                         } else {
+                            Log.e("VektorYT", "Final ExoPlayer failure: ${error.errorCodeName} msg=${error.message}")
                             statusText.text = "Stream unavailable (${error.errorCodeName}) — tap retry or next"
                         }
                     }
@@ -299,7 +307,10 @@ class MediaHubFragment : Fragment() {
             visibility = View.GONE
         }
 
-        videoContainer = FrameLayout(ctx).apply { clipToOutline = true }
+        videoContainer = FrameLayout(ctx).apply {
+            clipToOutline = true
+            visibility = View.GONE
+        }
         playerView = PlayerView(ctx).apply {
             this.player = this@MediaHubFragment.player
             useController = true
@@ -347,6 +358,20 @@ class MediaHubFragment : Fragment() {
         videoContainer.addView(
             btnAudioTrack,
             FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                val m = AppConfig.dp(ctx, 10, false)
+                setMargins(m, m, m, m)
+            }
+        )
+        btnCollapseVideo = ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_close)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = AppConfig.roundedBg(ctx, 0x88000000.toInt(), 12)
+            setColorFilter(Color.WHITE)
+            setOnClickListener { collapsePlayerPanel(stopVideo = true) }
+        }
+        videoContainer.addView(
+            btnCollapseVideo,
+            FrameLayout.LayoutParams(AppConfig.dp(ctx, 34, false), AppConfig.dp(ctx, 34, false), Gravity.TOP or Gravity.START).apply {
                 val m = AppConfig.dp(ctx, 10, false)
                 setMargins(m, m, m, m)
             }
@@ -413,8 +438,19 @@ class MediaHubFragment : Fragment() {
         btnRow.addView(btnMusicPlayPause, LinearLayout.LayoutParams(AppConfig.dp(ctx, 56), AppConfig.dp(ctx, 56)).apply { marginEnd = AppConfig.dp(ctx, 22) })
         btnRow.addView(btnMusicNext, LinearLayout.LayoutParams(mBtnSz, mBtnSz))
 
+        val musicTopHeader = FrameLayout(ctx)
         val artSz = AppConfig.dp(ctx, 152)
-        musicControlCard.addView(musicArt, LinearLayout.LayoutParams(artSz, artSz).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+        musicTopHeader.addView(musicArt, FrameLayout.LayoutParams(artSz, artSz, Gravity.CENTER_HORIZONTAL))
+        btnCollapseMusic = ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_close)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setOnClickListener { collapsePlayerPanel(stopVideo = false) }
+        }
+        musicTopHeader.addView(
+            btnCollapseMusic,
+            FrameLayout.LayoutParams(AppConfig.dp(ctx, 32, false), AppConfig.dp(ctx, 32, false), Gravity.TOP or Gravity.END)
+        )
+        musicControlCard.addView(musicTopHeader, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
         musicControlCard.addView(musicTitle, LinearLayout.LayoutParams(-1, -2))
         musicControlCard.addView(musicArtist, LinearLayout.LayoutParams(-1, -2))
         musicControlCard.addView(seekRow, LinearLayout.LayoutParams(-1, -2).apply {
@@ -651,10 +687,14 @@ class MediaHubFragment : Fragment() {
         musicControlCard.setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 12))
         musicArt.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 20)
         val artSz = AppConfig.dp(ctx, 152)
-        (musicArt.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+        (musicArt.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.width = artSz
             lp.height = artSz
             musicArt.layoutParams = lp
+        }
+        if (::btnCollapseMusic.isInitialized) {
+            btnCollapseMusic.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16)
+            btnCollapseMusic.setColorFilter(p.textPrimary)
         }
         musicTitle.setTextColor(p.textPrimary)
         musicTitle.textSize = AppConfig.sp(ctx, 16f)
@@ -710,9 +750,8 @@ class MediaHubFragment : Fragment() {
         val isKino = (tab == MediaSourceType.KINO)
 
         searchBar.isVisible = !isKino
-        videoContainer.isVisible = !isMusic
-        musicControlCard.isVisible = isMusic
         btnAudioTrack.isVisible = isKino
+        updatePlayerPanelVisibility(animate = true)
 
         suppressSuggest = true
         when (tab) {
@@ -813,16 +852,40 @@ class MediaHubFragment : Fragment() {
         }
     }
 
+    private fun updatePlayerPanelVisibility(animate: Boolean) {
+        if (!isAdded || !::mediaRoot.isInitialized) return
+        if (animate && AppConfig.isSmoothAnimations(requireContext())) {
+            TransitionManager.beginDelayedTransition(mediaRoot, AutoTransition().apply { duration = 260L })
+        }
+        val activeEntry = currentPlayingEntry
+        val isMusicTab = (currentTab == MediaSourceType.YT_MUSIC)
+        val showVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
+        val showMusic = playerPanelExpanded && activeEntry != null && activeEntry.sourceType == MediaSourceType.YT_MUSIC && isMusicTab
+        videoContainer.isVisible = showVideo
+        musicControlCard.isVisible = showMusic
+    }
+
+    private fun collapsePlayerPanel(stopVideo: Boolean) {
+        if (isFullscreen) toggleFullscreen()
+        playerPanelExpanded = false
+        if (stopVideo && ::player.isInitialized && currentPlayingEntry?.sourceType != MediaSourceType.YT_MUSIC) {
+            player.pause()
+        }
+        updatePlayerPanelVisibility(animate = true)
+    }
+
     private fun buildDataSourceFactory(headers: Map<String, String>, userAgent: String): OkHttpDataSource.Factory {
-        return OkHttpDataSource.Factory(TurboNetwork.mediaClient)
-            .setUserAgent(userAgent)
-            .setDefaultRequestProperties(headers)
+        val cleanHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+        val factory = OkHttpDataSource.Factory(TurboNetwork.mediaClient).setUserAgent(userAgent)
+        if (cleanHeaders.isNotEmpty()) factory.setDefaultRequestProperties(cleanHeaders)
+        return factory
     }
 
     private fun playEntry(entry: MediaEntry) {
         activePlayJob?.cancel()
         saveCurrentResume()
         currentPlayingEntry = entry
+        playerPanelExpanded = true
         failedStreamUrls.clear()
         lastLoadedStream = null
         ytAutoRetryCount = 0
@@ -831,6 +894,7 @@ class MediaHubFragment : Fragment() {
         musicTitle.text = entry.title
         musicArtist.text = entry.subtitle
         if (entry.sourceType == MediaSourceType.YT_MUSIC) loadSquareAlbumArt(entry.thumbUrl)
+        updatePlayerPanelVisibility(animate = true)
         notifyMiniPlayerState()
 
         activePlayJob = lifecycleScope.launch {
@@ -851,8 +915,8 @@ class MediaHubFragment : Fragment() {
         val ctx = requireContext()
         val resolved = KinoParser.resolveFastStream(entry, "")
 
-        videoContainer.isVisible = true
-        musicControlCard.isVisible = false
+        playerPanelExpanded = true
+        updatePlayerPanelVisibility(animate = true)
         btnAudioTrack.isVisible = true
         btnAudioTrack.text = "Audio"
 
@@ -894,8 +958,8 @@ class MediaHubFragment : Fragment() {
         val stream = YtExtractor.getPlayableStream(ctx, entry.url, audioOnly = audioOnly, skipUrls = failedStreamUrls)
         if (stream != null) {
             lastLoadedStream = stream
-            videoContainer.isVisible = !audioOnly
-            musicControlCard.isVisible = audioOnly
+            playerPanelExpanded = true
+            updatePlayerPanelVisibility(animate = true)
             btnAudioTrack.isVisible = false
 
             val dsf = buildDataSourceFactory(stream.headers, stream.userAgent)
@@ -913,7 +977,8 @@ class MediaHubFragment : Fragment() {
             player.setMediaSource(mediaSource)
             player.prepare()
             player.play()
-            statusText.text = "Playing: ${entry.title}"
+            val srcTag = if (stream.sourceLabel.isNotBlank()) " (${stream.sourceLabel})" else ""
+            statusText.text = "Playing$srcTag: ${entry.title}"
             notifyMiniPlayerState()
         } else {
             statusText.text = "Stream restricted — sign in via microG in Settings or try another result"

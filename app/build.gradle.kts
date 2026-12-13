@@ -11,8 +11,8 @@ android {
         applicationId = "com.car.dash"
         minSdk = 28
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.6.1"
+        versionCode = 11
+        versionName = "2.0.0"
     }
 
     signingConfigs {
@@ -71,7 +71,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
 
-    // NewPipeExtractor v0.26.1 + OkHttp
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.1")
+    // NewPipeExtractor v0.26.4 + OkHttp
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.4")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

@@ -376,7 +376,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, AppConfig.dp(ctx, 10, false))
         }
         val titleTv = TextView(ctx).apply {
-            text = "CarDash Settings"
+            text = "Vektor Settings"
             textSize = AppConfig.sp(ctx, 18f)
             setTextColor(p.textPrimary)
             typeface = AppConfig.getTypeface(ctx, extraBold = true)
@@ -580,6 +580,42 @@ class MainActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         })
+
+        // 4b. 3D Low-Poly Vehicle Avatar Preset
+        addLabel("Navigation Vehicle Avatar (3D Low-Poly)")
+        val avatarButtons = mutableListOf<Pair<CarAvatarStyle, Button>>()
+        val avatarRow1 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val avatarRow2 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        fun refreshAvatarButtons() {
+            val cur = AppConfig.getCarAvatarStyle(ctx)
+            avatarButtons.forEach { (st, btn) ->
+                val sel = (st == cur)
+                btn.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surfaceContainer, 14)
+                btn.setTextColor(if (sel) p.onPrimary else p.textPrimary)
+            }
+        }
+        CarAvatarStyle.entries.forEachIndexed { idx, st ->
+            val btn = Button(ctx).apply {
+                text = st.label
+                isAllCaps = false
+                minWidth = 0
+                minimumWidth = 0
+                textSize = 12f
+                setPadding(12, 10, 12, 10)
+                setOnClickListener {
+                    AppConfig.setCarAvatarStyle(ctx, st)
+                    refreshAvatarButtons()
+                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.reloadCarAvatar()
+                    Toast.makeText(ctx, "Avatar: ${st.label}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            avatarButtons.add(st to btn)
+            val targetRow = if (idx < 3) avatarRow1 else avatarRow2
+            targetRow.addView(btn, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+        }
+        refreshAvatarButtons()
+        box.addView(avatarRow1, LinearLayout.LayoutParams(-1, -2))
+        box.addView(avatarRow2, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 })
 
         // 5. Map Engine Selector
         addLabel("Map Engine (Lightweight Native)")
