@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootFrame"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_root"
+    android:keepScreenOn="true">
+
+    <!-- Main Split-Screen Container -->
+    <LinearLayout
+        android:id="@+id/splitRoot"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:padding="10dp">
+
+        <androidx.fragment.app.FragmentContainerView
+            android:id="@+id/panelA"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="55"
+            android:background="@drawable/bg_card_rounded"
+            android:clipToOutline="true" />
+
+        <!-- Draggable Divider (Drag to Resize | Double-Tap to Swap) -->
+        <FrameLayout
+            android:id="@+id/splitDivider"
+            android:layout_width="26dp"
+            android:layout_height="match_parent"
+            android:clickable="true"
+            android:focusable="true">
+
+            <View
+                android:layout_width="8dp"
+                android:layout_height="96dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_pill_handle" />
+        </FrameLayout>
+
+        <androidx.fragment.app.FragmentContainerView
+            android:id="@+id/panelB"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="45"
+            android:background="@drawable/bg_card_rounded"
+            android:clipToOutline="true" />
+    </LinearLayout>
+
+    <!-- Left-Edge Pill (Tap or Swipe Right to reveal Dock) -->
+    <View
+        android:id="@+id/edgePill"
+        android:layout_width="14dp"
+        android:layout_height="120dp"
+        android:layout_gravity="start|center_vertical"
+        android:background="@drawable/bg_edge_pill"
+        android:clickable="true"
+        android:focusable="true" />
+
+    <!-- Auto-Hiding Android Auto Style Left Dock -->
+    <LinearLayout
+        android:id="@+id/leftDock"
+        android:layout_width="96dp"
+        android:layout_height="match_parent"
+        android:background="#F2141822"
+        android:elevation="12dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingVertical="18dp"
+        android:visibility="gone">
+
+        <TextClock
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:format12Hour="hh:mm"
+            android:textColor="@color/text_primary"
+            android:textSize="26sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnSplit"
+            android:layout_width="72dp"
+            android:layout_height="68dp"
+            android:layout_marginTop="20dp"
+            android:backgroundTint="@color/accent_blue"
+            android:text="◫"
+            android:textColor="@color/text_primary"
+            android:textSize="26sp" />
+
+        <Button
+            android:id="@+id/btnMapOnly"
+            android:layout_width="72dp"
+            android:layout_height="68dp"
+            android:layout_marginTop="14dp"
+            android:backgroundTint="@color/bg_card_elevated"
+            android:text="🗺"
+            android:textSize="24sp" />
+
+        <Button
+            android:id="@+id/btnMediaOnly"
+            android:layout_width="72dp"
+            android:layout_height="68dp"
+            android:layout_marginTop="14dp"
+            android:backgroundTint="@color/bg_card_elevated"
+            android:text="▶"
+            android:textColor="@color/text_primary"
+            android:textSize="24sp" />
+
+        <Button
+            android:id="@+id/btnSwap"
+            android:layout_width="72dp"
+            android:layout_height="68dp"
+            android:layout_marginTop="14dp"
+            android:backgroundTint="@color/bg_card_elevated"
+            android:text="⇄"
+            android:textColor="@color/text_primary"
+            android:textSize="26sp" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <Button
+            android:id="@+id/btnHideDock"
+            android:layout_width="72dp"
+            android:layout_height="56dp"
+            android:backgroundTint="@color/bg_card_elevated"
+            android:text="◀"
+            android:textColor="@color/text_secondary"
+            android:textSize="20sp" />
+    </LinearLayout>
+
+    <!-- Fullscreen Video Overlay -->
+    <FrameLayout
+        android:id="@+id/fullscreenContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:elevation="20dp"
+        android:visibility="gone" />
+
+</FrameLayout>
