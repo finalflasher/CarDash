@@ -444,11 +444,9 @@ class MainActivity : AppCompatActivity() {
             }
             previewCard.addView(preview3D, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 132, false)))
 
-            // Model Selector
-            val modelCard = addCard(rightPane, "3D Car Model")
+            // 3D Garage Model Selector (18 Sketchfab 3D Models + 3D Arrow in clean 3-column grid)
+            val modelCard = addCard(rightPane, "3D Car Garage (${CarAvatarStyle.entries.size} Models)")
             val modelButtons = mutableListOf<Pair<CarAvatarStyle, Button>>()
-            val mRow1 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-            val mRow2 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             fun refreshModelBtns() {
                 val cur = AppConfig.getCarAvatarStyle(ctx)
                 modelButtons.forEach { (st, btn) ->
@@ -457,33 +455,39 @@ class MainActivity : AppCompatActivity() {
                     btn.setTextColor(if (sel) p.onPrimary else p.textPrimary)
                 }
             }
-            CarAvatarStyle.entries.forEachIndexed { idx, st ->
-                val btn = Button(ctx).apply {
-                    text = st.label
-                    isAllCaps = false
-                    minWidth = 0
-                    minimumWidth = 0
-                    textSize = 12f
-                    typeface = tfBold
-                    setPadding(8, 8, 8, 8)
-                    setOnClickListener {
-                        AppConfig.setCarAvatarStyle(ctx, st)
-                        refreshModelBtns()
-                        preview3D.updateVehicle(st, AppConfig.getCarPaintColor(ctx))
-                        mapFragment()?.reloadCarAvatar()
+            val btnH = AppConfig.dp(ctx, 36, false)
+            CarAvatarStyle.entries.chunked(3).forEach { rowItems ->
+                val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                rowItems.forEach { st ->
+                    val btn = Button(ctx).apply {
+                        text = st.label
+                        isAllCaps = false
+                        minWidth = 0
+                        minimumWidth = 0
+                        minHeight = 0
+                        minimumHeight = 0
+                        textSize = 11.5f
+                        maxLines = 1
+                        typeface = tfBold
+                        setPadding(6, 4, 6, 4)
+                        setOnClickListener {
+                            AppConfig.setCarAvatarStyle(ctx, st)
+                            refreshModelBtns()
+                            preview3D.updateVehicle(st, AppConfig.getCarPaintColor(ctx))
+                            mapFragment()?.reloadCarAvatar()
+                        }
                     }
+                    modelButtons.add(st to btn)
+                    row.addView(btn, LinearLayout.LayoutParams(0, btnH, 1f).apply { setMargins(3, 3, 3, 3) })
                 }
-                modelButtons.add(st to btn)
-                (if (idx < 3) mRow1 else mRow2).addView(
-                    btn,
-                    LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) }
-                )
+                repeat(3 - rowItems.size) {
+                    row.addView(View(ctx), LinearLayout.LayoutParams(0, btnH, 1f).apply { setMargins(3, 3, 3, 3) })
+                }
+                modelCard.addView(row)
             }
             refreshModelBtns()
-            modelCard.addView(mRow1)
-            modelCard.addView(mRow2)
 
-            // Preset Paint Color Swatches
+            // Preset Paint Color Swatches (Original Livery + 8 Custom Paint Colors)
             val colorCard = addCard(rightPane)
             val colorTitle = TextView(ctx).apply {
                 text = "Paint Color: ${AppConfig.getCarPaintColor(ctx).label}"
@@ -494,10 +498,12 @@ class MainActivity : AppCompatActivity() {
             }
             colorCard.addView(colorTitle)
 
-            val swatchViews = mutableListOf<Pair<CarPaintColor, View>>()
+            val swatchViews = mutableListOf<Pair<CarPaintColor, TextView>>()
+            val swatchScroll = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
             val swatchRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                setPadding(4, 4, 4, 4)
             }
             fun refreshSwatches() {
                 val cur = AppConfig.getCarPaintColor(ctx)
@@ -505,21 +511,32 @@ class MainActivity : AppCompatActivity() {
                 swatchViews.forEach { (c, v) ->
                     val sel = c == cur
                     v.background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(c.hex)
+                        shape = if (c.isStock) GradientDrawable.RECTANGLE else GradientDrawable.OVAL
+                        if (c.isStock) cornerRadius = AppConfig.dp(ctx, 17, false).toFloat()
+                        setColor(if (c.isStock) (if (sel) p.primary else p.surface) else c.hex)
                         setStroke(
                             AppConfig.dp(ctx, if (sel) 3 else 1, false),
                             if (sel) Color.WHITE else p.outline
                         )
                     }
-                    v.scaleX = if (sel) 1.15f else 1.0f
-                    v.scaleY = if (sel) 1.15f else 1.0f
+                    if (c.isStock) {
+                        v.setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                    }
+                    v.scaleX = if (sel) 1.12f else 1.0f
+                    v.scaleY = if (sel) 1.12f else 1.0f
                 }
             }
             val swSz = AppConfig.dp(ctx, 34, false)
             CarPaintColor.entries.forEach { paint ->
-                val sw = View(ctx).apply {
+                val sw = TextView(ctx).apply {
                     contentDescription = paint.label
+                    gravity = Gravity.CENTER
+                    if (paint.isStock) {
+                        text = "Stock"
+                        textSize = 11f
+                        typeface = tfBold
+                        setPadding(AppConfig.dp(ctx, 11, false), 0, AppConfig.dp(ctx, 11, false), 0)
+                    }
                     setOnClickListener {
                         AppConfig.setCarPaintColor(ctx, paint)
                         refreshSwatches()
@@ -528,12 +545,16 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 swatchViews.add(paint to sw)
-                swatchRow.addView(sw, LinearLayout.LayoutParams(swSz, swSz).apply {
-                    marginEnd = AppConfig.dp(ctx, 8, false)
-                })
+                swatchRow.addView(
+                    sw,
+                    LinearLayout.LayoutParams(if (paint.isStock) -2 else swSz, swSz).apply {
+                        marginEnd = AppConfig.dp(ctx, 8, false)
+                    }
+                )
             }
             refreshSwatches()
-            colorCard.addView(swatchRow)
+            swatchScroll.addView(swatchRow)
+            colorCard.addView(swatchScroll)
 
             // Driving Effects Card
             val fxCard = addCard(rightPane, "3D Driving Effects")

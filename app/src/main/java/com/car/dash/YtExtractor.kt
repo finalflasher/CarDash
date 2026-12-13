@@ -25,13 +25,26 @@ import java.security.MessageDigest
 
 enum class MediaSourceType { YT_MUSIC, YOUTUBE, KINO }
 
+data class KinoVersion(
+    var rawTitle: String,
+    val url: String,
+    val baseMediaUrl: String,
+    var qualityLabel: String = "HD",
+    var qualityRank: Int = 200,
+    var fileSizeLabel: String = ""
+)
+
 data class MediaEntry(
     var title: String,
     val subtitle: String,
     val url: String,
     val sourceType: MediaSourceType,
     var thumbUrl: String = "",
-    val baseMediaUrl: String = ""
+    val baseMediaUrl: String = "",
+    var groupKey: String = "",
+    var qualityBadge: String = "",
+    var versions: List<KinoVersion> = emptyList(),
+    var activeVersionIdx: Int = 0
 )
 
 data class MediaPlaylist(

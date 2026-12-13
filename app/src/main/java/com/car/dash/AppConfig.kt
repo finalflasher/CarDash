@@ -52,19 +52,34 @@ enum class MapProvider(val id: Int, val label: String) {
     }
 }
 
-enum class CarAvatarStyle(val id: Int, val label: String) {
-    HATCHBACK(0, "Hatchback"),
-    SPORTS_COUPE(1, "Sports Coupe"),
-    SEDAN(2, "Sedan"),
-    SUV(3, "SUV"),
-    ARROW(4, "3D Arrow");
+enum class CarAvatarStyle(val id: Int, val label: String, val assetFile: String?) {
+    SUPER_CAR(1, "Super Car", "super_car.vmesh"),
+    GTR_R35(5, "GT-R R35", "gtr_r35.vmesh"),
+    PORSCHE_TAYCAN(6, "Sports EV", "porsche_taycan.vmesh"),
+    G_WAGON(3, "G-Wagon SUV", "g_wagon.vmesh"),
+    CYBERTRUCK(7, "Cybertruck", "cybertruck.vmesh"),
+    HATCHBACK(0, "Hatchback", "hatchback.vmesh"),
+    SEDAN(2, "Sedan", "sedan.vmesh"),
+    LUXURY_SUV(8, "Luxury SUV", "luxury_suv.vmesh"),
+    JDM_COUPE(9, "JDM Coupe", "jdm_coupe.vmesh"),
+    POLICE_INTERCEPTOR(10, "Police Car", "police_modern.vmesh"),
+    TAXI(11, "Yellow Taxi", "taxi.vmesh"),
+    RETRO_POLICE(12, "Retro Police", "police_retro.vmesh"),
+    STEALTH_VAN(13, "Stealth Van", "van.vmesh"),
+    AMBULANCE(14, "Ambulance", "ambulance.vmesh"),
+    CITY_BUS(15, "City Bus", "bus.vmesh"),
+    DELIVERY_TRUCK(16, "Cargo Truck", "delivery_truck.vmesh"),
+    TOW_TRUCK(17, "Tow Truck", "tow_truck.vmesh"),
+    GARBAGE_TRUCK(18, "Garbage Truck", "garbage_truck.vmesh"),
+    ARROW(4, "3D Arrow", null);
 
     companion object {
-        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: HATCHBACK
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: SUPER_CAR
     }
 }
 
-enum class CarPaintColor(val id: Int, val label: String, val hex: Int, val accentHex: Int) {
+enum class CarPaintColor(val id: Int, val label: String, val hex: Int, val accentHex: Int, val isStock: Boolean = false) {
+    STOCK_ORIGINAL(8, "Original Livery", 0xFF64748B.toInt(), 0xFF38BDF8.toInt(), isStock = true),
     CRIMSON_RED(0, "Crimson Red", 0xFFE53935.toInt(), 0xFFFF8A80.toInt()),
     ELECTRIC_CYAN(1, "Electric Cyan", 0xFF06B6D4.toInt(), 0xFF67E8F9.toInt()),
     COBALT_BLUE(2, "Cobalt Blue", 0xFF2563EB.toInt(), 0xFF60A5FA.toInt()),
@@ -75,7 +90,7 @@ enum class CarPaintColor(val id: Int, val label: String, val hex: Int, val accen
     SUNSET_ORANGE(7, "Sunset Orange", 0xFFF97316.toInt(), 0xFFFDBA74.toInt());
 
     companion object {
-        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: PEARL_WHITE
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: STOCK_ORIGINAL
     }
 }
 
@@ -176,7 +191,7 @@ class FrostedGlassDrawable(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "2.3.1"
+    const val APP_VERSION = "2.5.0"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -220,13 +235,13 @@ object AppConfig {
 
     // 3D Vehicle Model + Paint Color + Tilt & Particle FX
     fun getCarAvatarStyle(ctx: Context): CarAvatarStyle =
-        CarAvatarStyle.fromId(prefs(ctx).getInt("car_avatar_style", CarAvatarStyle.HATCHBACK.id))
+        CarAvatarStyle.fromId(prefs(ctx).getInt("car_avatar_style", CarAvatarStyle.SUPER_CAR.id))
 
     fun setCarAvatarStyle(ctx: Context, style: CarAvatarStyle) =
         prefs(ctx).edit().putInt("car_avatar_style", style.id).apply()
 
     fun getCarPaintColor(ctx: Context): CarPaintColor =
-        CarPaintColor.fromId(prefs(ctx).getInt("car_paint_color", CarPaintColor.PEARL_WHITE.id))
+        CarPaintColor.fromId(prefs(ctx).getInt("car_paint_color", CarPaintColor.STOCK_ORIGINAL.id))
 
     fun setCarPaintColor(ctx: Context, color: CarPaintColor) =
         prefs(ctx).edit().putInt("car_paint_color", color.id).apply()
@@ -376,6 +391,16 @@ object AppConfig {
         }
     }
 
+    fun getKinoCachedSize(ctx: Context, baseUrl: String): String {
+        return prefs(ctx).getString("kino_size_${baseUrl.hashCode()}", "").orEmpty()
+    }
+
+    fun saveKinoCachedSize(ctx: Context, baseUrl: String, sizeLabel: String) {
+        if (baseUrl.isNotBlank() && sizeLabel.isNotBlank()) {
+            prefs(ctx).edit().putString("kino_size_${baseUrl.hashCode()}", sizeLabel).apply()
+        }
+    }
+
     fun getKinoCachedLibraryJson(ctx: Context, albumUrl: String): String {
         return prefs(ctx).getString("kino_lib_${albumUrl.hashCode()}", "").orEmpty()
     }
@@ -388,7 +413,7 @@ object AppConfig {
         val p = prefs(ctx)
         val ed = p.edit()
         p.all.keys.filter {
-            it.startsWith("kino_lib_") || it.startsWith("kino_title_") || it.startsWith("kino_poster_")
+            it.startsWith("kino_lib_") || it.startsWith("kino_title_") || it.startsWith("kino_poster_") || it.startsWith("kino_size_")
         }.forEach { ed.remove(it) }
         ed.apply()
     }
@@ -695,6 +720,44 @@ object AppConfig {
             if (durMs > 10_000L) ed.putLong("resume_dur_${url.hashCode()}", durMs)
             ed.apply()
         }
+    }
+
+    // Shared Multi-Version Kino Resume Progress (syncs exact timestamp across all formats/copies of a movie!)
+    fun getSharedResumePosition(ctx: Context, groupKey: String, urls: List<String>): Long {
+        val p = prefs(ctx)
+        var best = if (groupKey.isNotBlank()) p.getLong("resume_grp_${groupKey.hashCode()}", 0L) else 0L
+        for (u in urls) {
+            if (u.isBlank()) continue
+            val v = p.getLong("resume_${u.hashCode()}", 0L)
+            if (v > best) best = v
+        }
+        return best
+    }
+
+    fun getSharedResumeDuration(ctx: Context, groupKey: String, urls: List<String>): Long {
+        val p = prefs(ctx)
+        var best = if (groupKey.isNotBlank()) p.getLong("resume_grp_dur_${groupKey.hashCode()}", 0L) else 0L
+        for (u in urls) {
+            if (u.isBlank()) continue
+            val v = p.getLong("resume_dur_${u.hashCode()}", 0L)
+            if (v > best) best = v
+        }
+        return best
+    }
+
+    fun saveSharedResumePosition(ctx: Context, groupKey: String, urls: List<String>, posMs: Long, durMs: Long = 0L) {
+        if (posMs <= 5000L) return
+        val ed = prefs(ctx).edit()
+        if (groupKey.isNotBlank()) {
+            ed.putLong("resume_grp_${groupKey.hashCode()}", posMs)
+            if (durMs > 10_000L) ed.putLong("resume_grp_dur_${groupKey.hashCode()}", durMs)
+        }
+        for (u in urls) {
+            if (u.isBlank()) continue
+            ed.putLong("resume_${u.hashCode()}", posMs)
+            if (durMs > 10_000L) ed.putLong("resume_dur_${u.hashCode()}", durMs)
+        }
+        ed.apply()
     }
 
     fun dp(ctx: Context, dpVal: Int, applyUiScale: Boolean = true): Int {

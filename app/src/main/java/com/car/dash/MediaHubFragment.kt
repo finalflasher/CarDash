@@ -1,6 +1,7 @@
 package com.car.dash
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -85,6 +86,7 @@ class MediaHubFragment : Fragment() {
     private lateinit var playerView: PlayerView
     private lateinit var videoContainer: FrameLayout
     private lateinit var btnInPlayerFullscreen: ImageButton
+    private lateinit var btnVersionSwitch: Button
     private lateinit var btnAudioTrack: Button
     private lateinit var btnAspectMode: Button
     private lateinit var gestureHudText: TextView
@@ -190,13 +192,13 @@ class MediaHubFragment : Fragment() {
                 musicTimeTotal.text = if (player.duration > 0) formatTimeMs(dur) else "--:--"
                 btnMusicPlayPause.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
             }
-            // Periodic 15-second auto-save for Kino resume position & duration
+            // Periodic 15-second shared auto-save across all formats of the active Kino movie
             if (isAdded && ::player.isInitialized && player.isPlaying && currentPlayingEntry?.sourceType == MediaSourceType.KINO) {
                 val now = System.currentTimeMillis()
-                val url = currentPlayingUrl
-                if (url != null && player.currentPosition > 5000L && now - lastPeriodicResumeSaveMs >= 15_000L) {
+                val activeEntry = currentPlayingEntry
+                if (activeEntry != null && player.currentPosition > 5000L && now - lastPeriodicResumeSaveMs >= 15_000L) {
                     lastPeriodicResumeSaveMs = now
-                    AppConfig.saveResumePosition(requireContext(), url, player.currentPosition, player.duration.coerceAtLeast(0L))
+                    saveEntryResume(activeEntry, player.currentPosition, player.duration.coerceAtLeast(0L))
                 }
             }
             notifyMiniPlayerState()
@@ -467,6 +469,27 @@ class MediaHubFragment : Fragment() {
             false
         }
 
+        btnVersionSwitch = Button(ctx).apply {
+            text = "4K ▾"
+            isAllCaps = false
+            textSize = 11.5f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            background = AppConfig.roundedBg(ctx, 0xCC1D4ED8.toInt(), 12)
+            setTextColor(Color.WHITE)
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 5, false))
+            visibility = View.GONE
+            setOnClickListener {
+                val active = currentPlayingEntry
+                if (active != null && active.sourceType == MediaSourceType.KINO && active.versions.size >= 2) {
+                    val curPos = if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L
+                    showKinoVersionPicker(active, switchAtPosMs = curPos)
+                }
+            }
+        }
+
         btnAspectMode = Button(ctx).apply {
             text = "Fit"
             isAllCaps = false
@@ -499,6 +522,7 @@ class MediaHubFragment : Fragment() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        videoTopRightRow.addView(btnVersionSwitch, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
         videoTopRightRow.addView(btnAspectMode, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
         videoTopRightRow.addView(btnAudioTrack, LinearLayout.LayoutParams(-2, -2))
 
@@ -643,7 +667,12 @@ class MediaHubFragment : Fragment() {
         listAdapter = SimpleMediaAdapter(ctx, lifecycleScope, thumbCache) { list, index ->
             currentPlayingList = list
             currentPlayingIndex = index
-            playEntry(list[index])
+            val chosen = list[index]
+            if (chosen.sourceType == MediaSourceType.KINO) {
+                openKinoEntry(chosen)
+            } else {
+                playEntry(chosen)
+            }
         }
         recycler = RecyclerView(ctx).apply {
             layoutManager = LinearLayoutManager(ctx)
@@ -1057,6 +1086,7 @@ class MediaHubFragment : Fragment() {
 
         searchBar.isVisible = !isKino
         btnAudioTrack.isVisible = isKino
+        if (!isKino) btnVersionSwitch.isVisible = false
         renderPlaylistChips(tab)
         updatePlayerPanelVisibility(animate = true)
 
@@ -1223,12 +1253,79 @@ class MediaHubFragment : Fragment() {
         }
     }
 
+    private fun getAllVersionUrls(entry: MediaEntry): List<String> {
+        if (entry.versions.isEmpty()) return listOf(entry.url)
+        val out = ArrayList<String>(entry.versions.size + 1)
+        out.add(entry.url)
+        entry.versions.forEach { v -> if (v.url !in out) out.add(v.url) }
+        return out
+    }
+
+    private fun getEntryResumePosition(ctx: Context, entry: MediaEntry): Long {
+        return AppConfig.getSharedResumePosition(ctx, entry.groupKey, getAllVersionUrls(entry))
+    }
+
+    private fun getEntryResumeDuration(ctx: Context, entry: MediaEntry): Long {
+        return AppConfig.getSharedResumeDuration(ctx, entry.groupKey, getAllVersionUrls(entry))
+    }
+
+    private fun saveEntryResume(entry: MediaEntry, posMs: Long, durMs: Long) {
+        if (!isAdded || posMs <= 5000L) return
+        val ctx = requireContext()
+        if (entry.sourceType == MediaSourceType.KINO) {
+            AppConfig.saveSharedResumePosition(ctx, entry.groupKey, getAllVersionUrls(entry), posMs, durMs)
+        } else {
+            AppConfig.saveResumePosition(ctx, entry.url, posMs, durMs)
+        }
+    }
+
+    private fun openKinoEntry(entry: MediaEntry) {
+        if (entry.versions.size >= 2) {
+            showKinoVersionPicker(entry, switchAtPosMs = null)
+        } else {
+            playEntry(entry)
+        }
+    }
+
+    private fun showKinoVersionPicker(entry: MediaEntry, switchAtPosMs: Long?) {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val versions = entry.versions
+        if (versions.size < 2) {
+            playEntry(entry, forcedSeekMs = switchAtPosMs)
+            return
+        }
+        val resumeMs = switchAtPosMs ?: getEntryResumePosition(ctx, entry)
+        val header = if (resumeMs > 5000L) {
+            "${entry.title}  •  ▶ ${formatTimeMs(resumeMs)}"
+        } else {
+            "${entry.title}  •  Select Format"
+        }
+        val labels = versions.mapIndexed { idx, v ->
+            val activeMark = if (switchAtPosMs != null && idx == entry.activeVersionIdx) "✓ " else ""
+            val sz = if (v.fileSizeLabel.isNotBlank()) " • ${v.fileSizeLabel}" else ""
+            val rawHint = v.rawTitle.takeIf { it.length <= 42 }?.let { "" } ?: ""
+            "$activeMark${v.qualityLabel}$sz$rawHint"
+        }.toTypedArray()
+
+        val dlg = AlertDialog.Builder(ctx)
+            .setTitle(header)
+            .setItems(labels) { _, which ->
+                entry.activeVersionIdx = which.coerceIn(0, versions.lastIndex)
+                playEntry(entry, forcedSeekMs = switchAtPosMs)
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+        AppConfig.applyDialogGlassBlur(dlg.window, ctx)
+        dlg.show()
+    }
+
     private fun refreshKinoContinueWatching(movies: List<MediaEntry>) {
         if (!isAdded || !::continueWatchingBox.isInitialized) return
         val ctx = requireContext()
         val resumed = movies.mapNotNull { m ->
-            val pos = AppConfig.getResumePosition(ctx, m.url)
-            if (pos > 5000L) Triple(m, pos, AppConfig.getResumeDuration(ctx, m.url)) else null
+            val pos = getEntryResumePosition(ctx, m)
+            if (pos > 5000L) Triple(m, pos, getEntryResumeDuration(ctx, m)) else null
         }.sortedByDescending { it.second }.take(8)
 
         if (currentTab != MediaSourceType.KINO || resumed.isEmpty()) {
@@ -1240,8 +1337,8 @@ class MediaHubFragment : Fragment() {
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
         continueWatchingLabel.text = "Continue Watching"
         continueWatchingRow.removeAllViews()
-        val cardW = AppConfig.dp(ctx, 162, false)
-        val thumbH = AppConfig.dp(ctx, 90, false)
+        val cardW = AppConfig.dp(ctx, 154, false)
+        val thumbH = AppConfig.dp(ctx, 102, false)
 
         resumed.forEach { (entry, posMs, durMs) ->
             val card = LinearLayout(ctx).apply {
@@ -1249,10 +1346,10 @@ class MediaHubFragment : Fragment() {
                 background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
                 setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false))
                 setOnClickListener {
-                    val idx = movies.indexOfFirst { it.url == entry.url }.coerceAtLeast(0)
+                    val idx = movies.indexOfFirst { it.groupKey == entry.groupKey || it.url == entry.url }.coerceAtLeast(0)
                     currentPlayingList = movies
                     currentPlayingIndex = idx
-                    playEntry(entry)
+                    openKinoEntry(entry)
                 }
             }
             val thumbWrap = FrameLayout(ctx).apply {
@@ -1277,6 +1374,24 @@ class MediaHubFragment : Fragment() {
             val progFill = View(ctx).apply { setBackgroundColor(p.primary) }
 
             thumbWrap.addView(iv, FrameLayout.LayoutParams(-1, -1))
+            if (entry.qualityBadge.isNotBlank()) {
+                val verPill = TextView(ctx).apply {
+                    text = entry.qualityBadge
+                    setTextColor(Color.WHITE)
+                    textSize = 9.5f
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(
+                        ctx,
+                        if (entry.versions.size >= 2) 0xDD1D4ED8.toInt() else 0xBB0F172A.toInt(),
+                        7
+                    )
+                    setPadding(AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 2, false))
+                }
+                thumbWrap.addView(verPill, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                    val m = AppConfig.dp(ctx, 5, false)
+                    setMargins(m, m, m, m)
+                })
+            }
             thumbWrap.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
                 val m = AppConfig.dp(ctx, 5, false)
                 setMargins(m, m, m, AppConfig.dp(ctx, 7, false))
@@ -1305,39 +1420,78 @@ class MediaHubFragment : Fragment() {
     private fun launchKinoPostersAndTitles(ctx: Context, items: List<MediaEntry>) {
         kinoBgJob?.cancel()
         kinoBgJob = lifecycleScope.launch {
-            // Priority 1: Pre-warm top 12 streams so any tap starts instantaneously
+            // Priority 1: Pre-warm top 12 streams so any movie tap starts instantaneously
             launch { KinoParser.prewarmTopMovies(items, "", limit = 12) }
 
-            // Priority 2: Resolve real titles + HD iTunes movie posters (replaces black 00:00 Google Photos frames)
-            items.forEachIndexed { idx, entry ->
-                launch {
-                    try {
-                        var title = entry.title
-                        if (title.startsWith("Kino Movie #")) {
-                            val real = KinoParser.resolveRealTitle(ctx, entry)
-                            if (!real.isNullOrBlank() && isAdded) {
-                                entry.title = real
-                                title = real
-                                if (currentTab == MediaSourceType.KINO) listAdapter.notifyItemChanged(idx)
+            // Priority 2: Resolve missing real filenames & file sizes via HEAD =dv, then live re-group duplicates!
+            val titleJobs = mutableListOf<Job>()
+            var anyTitleOrSizeUpdated = false
+            items.forEach { entry ->
+                val vers = if (entry.versions.isNotEmpty()) entry.versions else listOf(KinoVersion(entry.title, entry.url, entry.baseMediaUrl))
+                vers.forEach { v ->
+                    val needsMeta = v.rawTitle.startsWith("Kino Movie #") ||
+                        v.fileSizeLabel.isBlank() ||
+                        KinoParser.parseKinoMeta(v.rawTitle, v.baseMediaUrl).isUnresolvedNoise
+                    if (needsMeta) {
+                        titleJobs.add(
+                            launch {
+                                try {
+                                    val (realTitle, sizeLbl) = KinoParser.resolveRealTitleAndSize(ctx, v.baseMediaUrl, v.url)
+                                    if (!realTitle.isNullOrBlank() && realTitle != v.rawTitle) {
+                                        v.rawTitle = realTitle
+                                        anyTitleOrSizeUpdated = true
+                                    }
+                                    if (sizeLbl.isNotBlank() && sizeLbl != v.fileSizeLabel) {
+                                        v.fileSizeLabel = sizeLbl
+                                        anyTitleOrSizeUpdated = true
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                }
                             }
-                        }
-                        if (!title.startsWith("Kino Movie #") && !entry.thumbUrl.contains("mzstatic.com")) {
-                            val hdPoster = KinoParser.resolveHdPoster(ctx, title)
+                        )
+                    }
+                }
+            }
+
+            // Priority 3: Immediately resolve HD posters for already-known titles in parallel (IMDb -> TVMaze -> iTunes -> Wiki)
+            fun fetchPostersForList(targetList: List<MediaEntry>) {
+                targetList.forEach { entry ->
+                    if (KinoParser.isHdPosterUrl(entry.thumbUrl)) return@forEach
+                    launch {
+                        try {
+                            val hdPoster = KinoParser.resolveHdPoster(ctx, entry)
                             if (!hdPoster.isNullOrBlank() && isAdded) {
                                 entry.thumbUrl = hdPoster
                                 if (currentTab == MediaSourceType.KINO) {
-                                    listAdapter.notifyItemChanged(idx)
-                                    if (AppConfig.getResumePosition(ctx, entry.url) > 5000L) {
-                                        refreshKinoContinueWatching(items)
+                                    listAdapter.updateThumbByGroup(entry.groupKey, entry.url, hdPoster)
+                                    if (getEntryResumePosition(ctx, entry) > 5000L) {
+                                        tabCache[MediaSourceType.KINO]?.let { refreshKinoContinueWatching(it) }
                                     }
                                 }
                             }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
                     }
                 }
+            }
+
+            fetchPostersForList(items)
+
+            // Wait for any HEAD title/size resolutions, then re-group multi-versions cleanly & fetch any newly-named posters!
+            titleJobs.forEach { it.join() }
+            if (anyTitleOrSizeUpdated && isAdded) {
+                val regrouped = KinoParser.groupMultiVersions(ctx, items)
+                tabCache[MediaSourceType.KINO] = regrouped
+                if (currentTab == MediaSourceType.KINO) {
+                    listAdapter.submit(regrouped)
+                    refreshKinoContinueWatching(regrouped)
+                    statusText.text = "${regrouped.size} titles ready (Multi-Version)"
+                }
+                fetchPostersForList(regrouped)
             }
         }
     }
@@ -1472,7 +1626,7 @@ class MediaHubFragment : Fragment() {
         return factory
     }
 
-    private fun playEntry(entry: MediaEntry) {
+    private fun playEntry(entry: MediaEntry, forcedSeekMs: Long? = null) {
         activePlayJob?.cancel()
         saveCurrentResume()
         currentPlayingEntry = entry
@@ -1481,7 +1635,8 @@ class MediaHubFragment : Fragment() {
         lastLoadedStream = null
         ytAutoRetryCount = 0
 
-        statusText.text = "Starting: ${entry.title}..."
+        val verTag = entry.versions.getOrNull(entry.activeVersionIdx)?.qualityLabel?.let { " [$it]" }.orEmpty()
+        statusText.text = "Starting: ${entry.title}$verTag..."
         musicTitle.text = entry.title
         musicArtist.text = entry.subtitle
         if (entry.sourceType == MediaSourceType.YT_MUSIC) loadSquareAlbumArt(entry.thumbUrl)
@@ -1496,7 +1651,7 @@ class MediaHubFragment : Fragment() {
             try {
                 requestMediaAudioFocus()
                 when (entry.sourceType) {
-                    MediaSourceType.KINO -> playKinoFast(entry)
+                    MediaSourceType.KINO -> playKinoFast(entry, forcedSeekMs)
                     MediaSourceType.YT_MUSIC -> playYouTubeOrMusicNative(entry, audioOnly = true)
                     MediaSourceType.YOUTUBE -> playYouTubeOrMusicNative(entry, audioOnly = false)
                 }
@@ -1509,14 +1664,23 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    private suspend fun playKinoFast(entry: MediaEntry) {
+    private suspend fun playKinoFast(entry: MediaEntry, forcedSeekMs: Long? = null) {
         val ctx = requireContext()
-        val resolved = KinoParser.resolveFastStream(entry, "")
+        val activeVer = entry.versions.getOrNull(entry.activeVersionIdx) ?: entry.versions.firstOrNull()
+        val playUrl = activeVer?.url ?: entry.url
+        val playBase = activeVer?.baseMediaUrl ?: entry.baseMediaUrl
+        val resolved = KinoParser.resolveFastStream(playUrl, playBase, "")
 
         playerPanelExpanded = true
         updatePlayerPanelVisibility(animate = true)
         btnAudioTrack.isVisible = true
         btnAudioTrack.text = "Audio"
+        if (entry.versions.size >= 2 && activeVer != null) {
+            btnVersionSwitch.text = "${activeVer.qualityLabel} ▾"
+            btnVersionSwitch.isVisible = true
+        } else {
+            btnVersionSwitch.isVisible = false
+        }
 
         val dsf = buildDataSourceFactory(resolved.headers, TurboNetwork.CHROME_DESKTOP_UA)
         kinoProgressiveFallbackAttempted = !resolved.isDash
@@ -1540,14 +1704,15 @@ class MediaHubFragment : Fragment() {
             ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(resolved.url))
         }
 
-        currentPlayingUrl = entry.url
+        currentPlayingUrl = playUrl
         player.setMediaSource(mediaSource)
         player.prepare()
-        val resumeMs = AppConfig.getResumePosition(ctx, entry.url)
+        val resumeMs = forcedSeekMs ?: getEntryResumePosition(ctx, entry)
         if (resumeMs > 5000L) player.seekTo(resumeMs)
         player.play()
-        val tag = if (resolved.isDash) "DASH Instant" else "Turbo Direct"
-        statusText.text = "Playing ($tag): ${entry.title}"
+        val tag = if (resolved.isDash) "DASH" else "Direct"
+        val qTag = activeVer?.qualityLabel?.ifBlank { null } ?: "HD"
+        statusText.text = "Playing ($qTag • $tag): ${entry.title}"
         notifyMiniPlayerState()
     }
 
@@ -1559,6 +1724,7 @@ class MediaHubFragment : Fragment() {
             playerPanelExpanded = true
             updatePlayerPanelVisibility(animate = true)
             btnAudioTrack.isVisible = false
+            btnVersionSwitch.isVisible = false
 
             val dsf = buildDataSourceFactory(stream.headers, stream.userAgent)
             val mediaSource = when {
@@ -1607,9 +1773,16 @@ class MediaHubFragment : Fragment() {
     }
 
     private fun saveCurrentResume() {
-        val url = currentPlayingUrl ?: return
+        val active = currentPlayingEntry
         if (isAdded && ::player.isInitialized && player.currentPosition > 5000L) {
-            AppConfig.saveResumePosition(requireContext(), url, player.currentPosition, player.duration.coerceAtLeast(0L))
+            val dur = player.duration.coerceAtLeast(0L)
+            if (active != null) {
+                saveEntryResume(active, player.currentPosition, dur)
+            } else {
+                currentPlayingUrl?.let { url ->
+                    AppConfig.saveResumePosition(requireContext(), url, player.currentPosition, dur)
+                }
+            }
             if (currentTab == MediaSourceType.KINO) {
                 tabCache[MediaSourceType.KINO]?.let { refreshKinoContinueWatching(it) }
             }
@@ -1670,17 +1843,25 @@ class MediaHubFragment : Fragment() {
             notifyDataSetChanged()
         }
 
+        fun updateThumbByGroup(groupKey: String, url: String, newThumb: String) {
+            val idx = items.indexOfFirst { (groupKey.isNotBlank() && it.groupKey == groupKey) || it.url == url }
+            if (idx >= 0) {
+                items[idx].thumbUrl = newThumb
+                notifyItemChanged(idx)
+            }
+        }
+
         override fun getItemViewType(position: Int): Int {
             return if (items[position].sourceType == MediaSourceType.KINO) 1 else 0
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             if (viewType == 1) {
-                // Kino-App Style 16:9 Cinematic Poster Card (2-column Grid)
+                // Kino v4.6.0 Style Cinematic Poster Card (2-column Grid) with Multi-Version Badge
                 val m = AppConfig.dp(ctx, 5, false)
                 val card = FrameLayout(parent.context).apply {
                     clipToOutline = true
-                    layoutParams = RecyclerView.LayoutParams(-1, AppConfig.dp(ctx, 134, false)).apply {
+                    layoutParams = RecyclerView.LayoutParams(-1, AppConfig.dp(ctx, 174, false)).apply {
                         setMargins(m, m, m, m)
                     }
                 }
@@ -1690,8 +1871,15 @@ class MediaHubFragment : Fragment() {
                 val scrim = View(parent.context).apply {
                     background = GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
-                        intArrayOf(0x11000000, 0x33000000, 0xDD070B14.toInt())
+                        intArrayOf(0x18000000, 0x22000000, 0xE6070B14.toInt())
                     )
+                }
+                val badgeTv = TextView(parent.context).apply {
+                    setTextColor(Color.WHITE)
+                    textSize = 10f
+                    maxLines = 1
+                    visibility = View.GONE
+                    setPadding(AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 3, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 3, false))
                 }
                 val textCol = LinearLayout(parent.context).apply {
                     orientation = LinearLayout.VERTICAL
@@ -1710,9 +1898,13 @@ class MediaHubFragment : Fragment() {
                 textCol.addView(sub)
                 card.addView(thumb, FrameLayout.LayoutParams(-1, -1))
                 card.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+                card.addView(badgeTv, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                    val bm = AppConfig.dp(ctx, 7, false)
+                    setMargins(bm, bm, bm, bm)
+                })
                 card.addView(textCol, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
                 card.addView(progBar, FrameLayout.LayoutParams(-1, AppConfig.dp(ctx, 3, false), Gravity.BOTTOM or Gravity.START))
-                return VH(card, thumb, title, sub, progBar, isKinoGrid = true)
+                return VH(card, thumb, title, sub, progBar, badgeTv, isKinoGrid = true)
             }
 
             // YouTube / Music Row with Thumbnail
@@ -1744,7 +1936,7 @@ class MediaHubFragment : Fragment() {
                 marginEnd = AppConfig.dp(ctx, 10, false)
             })
             row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
-            return VH(row, thumb, title, sub, null, isKinoGrid = false)
+            return VH(row, thumb, title, sub, null, null, isKinoGrid = false)
         }
 
         override fun onBindViewHolder(holder: VH, position: Int) {
@@ -1761,12 +1953,29 @@ class MediaHubFragment : Fragment() {
                 holder.title.setTextColor(Color.WHITE)
                 holder.title.typeface = AppConfig.getTypeface(ctx, extraBold = true)
 
-                val resumeMs = AppConfig.getResumePosition(ctx, item.url)
-                val durMs = AppConfig.getResumeDuration(ctx, item.url)
+                holder.badgeTv?.apply {
+                    if (item.qualityBadge.isNotBlank()) {
+                        text = item.qualityBadge
+                        typeface = AppConfig.getTypeface(ctx, extraBold = true)
+                        background = AppConfig.roundedBg(
+                            ctx,
+                            if (item.versions.size >= 2) 0xE61D4ED8.toInt() else 0xBB0F172A.toInt(),
+                            8
+                        )
+                        visibility = View.VISIBLE
+                    } else {
+                        visibility = View.GONE
+                    }
+                }
+
+                val allUrls = if (item.versions.isEmpty()) listOf(item.url) else (listOf(item.url) + item.versions.map { it.url }).distinct()
+                val resumeMs = AppConfig.getSharedResumePosition(ctx, item.groupKey, allUrls)
+                val durMs = AppConfig.getSharedResumeDuration(ctx, item.groupKey, allUrls)
                 if (resumeMs > 5000L) {
                     val sec = (resumeMs / 1000L).coerceAtLeast(0L)
                     val ts = String.format(Locale.US, "%d:%02d", sec / 60L, sec % 60L)
-                    holder.sub.text = "▶ Resume $ts"
+                    val verSuffix = if (item.versions.size >= 2) " • ${item.versions.size} Formats" else ""
+                    holder.sub.text = "▶ Resume $ts$verSuffix"
                     holder.sub.setTextColor(0xFF38BDF8.toInt())
                     holder.progBar?.apply {
                         visibility = View.VISIBLE
@@ -1778,7 +1987,7 @@ class MediaHubFragment : Fragment() {
                         }
                     }
                 } else {
-                    holder.sub.text = "Hindi • DASH"
+                    holder.sub.text = item.subtitle.ifBlank { "Hindi • DASH" }
                     holder.sub.setTextColor(0xFFCBD5E1.toInt())
                     holder.progBar?.visibility = View.GONE
                 }
@@ -1828,6 +2037,7 @@ class MediaHubFragment : Fragment() {
             val title: TextView,
             val sub: TextView,
             val progBar: View?,
+            val badgeTv: TextView?,
             val isKinoGrid: Boolean
         ) : RecyclerView.ViewHolder(v)
     }

@@ -13,6 +13,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -22,18 +24,23 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
- * Vektor v2.3.0 Zero-Z-Fighting 3D Automotive Mesh Engine + Dynamic Speed Chase Cam.
+ * Vektor v2.5.0 Real 3D Sketchfab Mesh Engine (.vmesh binary loader) + Telephoto Same-Plane Road Renderer.
  *
  * Key upgrades:
- * - Mathematically non-intersecting segmented lower chassis (front bumper overhang, center sill,
- *   rear bumper overhang, narrow inboard axle spine) + upper fender beltline strictly above wheel tops
- *   -> ZERO body/tire Z-fighting at any 360° camera angle!
- * - Cleaner modern styling: 10-segment wheels with alloy rim & center hubcap, sculpted hood deck,
- *   front grille/splitter, recessed taillight cluster, side wing mirrors, and model-specific spoilers/rails.
- * - Pre-allocated reusable Path/List buffers for zero per-frame GC stalls.
- * - Speed-dynamic chase camera distance (close at low speeds, pulling back at high speeds) + idle power sleep.
+ * - Loads all 18 real low-poly 3D Sketchfab vehicles from compact binary `assets/cars/<id>.vmesh`
+ *   (replacing old procedural box cars, keeping `3D Arrow` as lightweight nav fallback).
+ * - Zero-allocation flat-array vertex transform/projection + in-place primitive depth sort
+ *   -> transforms each unique vertex ONCE per frame and draws with single-pass FILL_AND_STROKE
+ *   anti-seam triangles at buttery 60 FPS on Android 9 headunits and tablets.
+ * - Supports authentic Stock/Original Sketchfab textures & liveries OR live custom repainting
+ *   across Vektor's 8 paint colors while preserving glass, tires, rims, grilles, headlights & taillights.
  */
 object CarAvatarRenderer {
+
+    private const val FLAG_EMISSIVE: Int = 0x01
+    private const val FLAG_PAINTABLE: Int = 0x02
+    private const val FLAG_GLASS: Int = 0x04
+    private const val FLAG_DOUBLE_SIDED: Int = 0x08
 
     data class Vec3(val x: Float, val y: Float, val z: Float) {
         operator fun plus(o: Vec3) = Vec3(x + o.x, y + o.y, z + o.z)
@@ -52,543 +59,31 @@ object CarAvatarRenderer {
         }
     }
 
-    enum class Mat {
-        BODY, BODY_DARK, TRIM, GLASS, TIRE, RIM, HEADLIGHT, TAILLIGHT, EXHAUST, ACCENT, SPOILER, CHROME
-    }
-
-    data class Face3D(
-        val verts: List<Vec3>,
-        val mat: Mat,
-        val depthBias: Float = 0f,
-        val doubleSided: Boolean = false
-    )
-
-    data class CarMesh(
-        val faces: List<Face3D>,
+    /**
+     * Compact flat-array triangle mesh decoded from `assets/cars/<name>.vmesh` (or built for 3D Arrow).
+     */
+    class BinaryCarMesh(
+        val vx: FloatArray,
+        val vy: FloatArray,
+        val vz: FloatArray,
+        val i0: IntArray,
+        val i1: IntArray,
+        val i2: IntArray,
+        val r: IntArray,
+        val g: IntArray,
+        val b: IntArray,
+        val flags: ByteArray,
+        val shadowHalfW: Float,
+        val shadowHalfL: Float,
         val rearLeftWheel: Vec3,
         val rearRightWheel: Vec3,
         val exhaustTips: List<Vec3>,
         val headlightPositions: List<Vec3>,
-        val shadowHalfW: Float,
-        val shadowHalfL: Float
-    )
-
-    private val meshCache = HashMap<CarAvatarStyle, CarMesh>()
-
-    fun getMesh(style: CarAvatarStyle): CarMesh = meshCache.getOrPut(style) { buildMesh(style) }
-
-    private fun addFrustum(
-        out: MutableList<Face3D>,
-        bX0: Float, bX1: Float, bZ0: Float, bZ1: Float, y0: Float,
-        tX0: Float, tX1: Float, tZ0: Float, tZ1: Float, y1: Float,
-        matTop: Mat,
-        matSides: Mat = matTop,
-        matFront: Mat = matSides,
-        matRear: Mat = matSides,
-        depthBias: Float = 0f,
-        includeBottom: Boolean = false
+        val isArrow: Boolean = false
     ) {
-        val bFL = Vec3(bX0, y0, bZ1)
-        val bFR = Vec3(bX1, y0, bZ1)
-        val bRR = Vec3(bX1, y0, bZ0)
-        val bRL = Vec3(bX0, y0, bZ0)
-
-        val tFL = Vec3(tX0, y1, tZ1)
-        val tFR = Vec3(tX1, y1, tZ1)
-        val tRR = Vec3(tX1, y1, tZ0)
-        val tRL = Vec3(tX0, y1, tZ0)
-
-        // Top (+Y)
-        out.add(Face3D(listOf(tRL, tFL, tFR, tRR), matTop, depthBias))
-        // Front (+Z)
-        out.add(Face3D(listOf(bFL, bFR, tFR, tFL), matFront, depthBias))
-        // Rear (-Z)
-        out.add(Face3D(listOf(bRR, bRL, tRL, tRR), matRear, depthBias))
-        // Right (+X)
-        out.add(Face3D(listOf(bFR, bRR, tRR, tFR), matSides, depthBias))
-        // Left (-X)
-        out.add(Face3D(listOf(bRL, bFL, tFL, tRL), matSides, depthBias))
-        if (includeBottom) {
-            out.add(Face3D(listOf(bFL, bRL, bRR, bFR), Mat.TRIM, depthBias))
-        }
+        val vertCount: Int get() = vx.size
+        val triCount: Int get() = i0.size
     }
-
-    /**
-     * Clean 10-segment 3D wheel with inner tire wall, rubber tread, recessed alloy rim, and chrome center hub.
-     * Sits completely inside its own clear wheel well box so body polygons NEVER intersect it!
-     */
-    private fun addWheel(out: MutableList<Face3D>, cx: Float, cy: Float, cz: Float, radius: Float, width: Float) {
-        val segs = 10
-        val halfW = width * 0.5f
-        val isRight = cx >= 0f
-        val outerX = if (isRight) cx + halfW else cx - halfW
-        val innerX = if (isRight) cx - halfW else cx + halfW
-        val outSign = if (isRight) 1f else -1f
-
-        val ringOuter = ArrayList<Vec3>(segs)
-        val ringInner = ArrayList<Vec3>(segs)
-        val rimRing = ArrayList<Vec3>(segs)
-        val hubRing = ArrayList<Vec3>(segs)
-
-        for (i in 0 until segs) {
-            val a = (i.toFloat() / segs) * (Math.PI * 2.0)
-            val dy = sin(a).toFloat() * radius
-            val dz = cos(a).toFloat() * radius
-            ringOuter.add(Vec3(outerX, cy + dy, cz + dz))
-            ringInner.add(Vec3(innerX, cy + dy, cz + dz))
-            rimRing.add(Vec3(outerX + outSign * 0.010f, cy + dy * 0.62f, cz + dz * 0.62f))
-            hubRing.add(Vec3(outerX + outSign * 0.018f, cy + dy * 0.24f, cz + dz * 0.24f))
-        }
-
-        // Outer sidewall + Alloy rim + Center cap (strictly ordered with slight X offset + tiny depthBias)
-        if (isRight) {
-            out.add(Face3D(ringOuter.reversed(), Mat.TIRE, depthBias = 0.015f))
-            out.add(Face3D(rimRing.reversed(), Mat.RIM, depthBias = 0.032f))
-            out.add(Face3D(hubRing.reversed(), Mat.CHROME, depthBias = 0.048f))
-            out.add(Face3D(ringInner, Mat.TIRE, depthBias = 0.0f))
-        } else {
-            out.add(Face3D(ringOuter, Mat.TIRE, depthBias = 0.015f))
-            out.add(Face3D(rimRing, Mat.RIM, depthBias = 0.032f))
-            out.add(Face3D(hubRing, Mat.CHROME, depthBias = 0.048f))
-            out.add(Face3D(ringInner.reversed(), Mat.TIRE, depthBias = 0.0f))
-        }
-
-        // Circumference tread quads
-        for (i in 0 until segs) {
-            val n = (i + 1) % segs
-            val q = if (isRight) {
-                listOf(ringOuter[i], ringOuter[n], ringInner[n], ringInner[i])
-            } else {
-                listOf(ringInner[i], ringInner[n], ringOuter[n], ringOuter[i])
-            }
-            out.add(Face3D(q, Mat.TIRE, depthBias = 0.008f))
-        }
-    }
-
-    private fun buildMesh(style: CarAvatarStyle): CarMesh {
-        val f = ArrayList<Face3D>(180)
-        return when (style) {
-            CarAvatarStyle.ARROW -> build3DArrowMesh(f)
-            CarAvatarStyle.SPORTS_COUPE -> buildCarBodyMesh(
-                f,
-                halfW = 0.96f, halfL = 2.08f, groundClear = 0.14f, beltY = 0.74f, roofY = 1.16f,
-                hoodZ = 0.44f, roofFrontZ = -0.06f, roofRearZ = -0.94f, rearGlassZ = -1.66f,
-                cabinW = 0.72f, wheelR = 0.27f, wheelW = 0.25f,
-                hasGtWing = true, hasRoofLip = false, hasRoofRails = false, hasCladding = false, hasDualExhaust = true
-            )
-            CarAvatarStyle.HATCHBACK -> buildCarBodyMesh(
-                f,
-                halfW = 0.89f, halfL = 1.82f, groundClear = 0.17f, beltY = 0.78f, roofY = 1.34f,
-                hoodZ = 0.56f, roofFrontZ = 0.10f, roofRearZ = -1.24f, rearGlassZ = -1.68f,
-                cabinW = 0.74f, wheelR = 0.27f, wheelW = 0.23f,
-                hasGtWing = false, hasRoofLip = true, hasRoofRails = false, hasCladding = false, hasDualExhaust = true
-            )
-            CarAvatarStyle.SEDAN -> buildCarBodyMesh(
-                f,
-                halfW = 0.91f, halfL = 2.06f, groundClear = 0.16f, beltY = 0.76f, roofY = 1.26f,
-                hoodZ = 0.56f, roofFrontZ = 0.06f, roofRearZ = -0.88f, rearGlassZ = -1.44f,
-                cabinW = 0.73f, wheelR = 0.27f, wheelW = 0.23f,
-                hasGtWing = false, hasRoofLip = false, hasRoofRails = false, hasCladding = false, hasDualExhaust = true
-            )
-            CarAvatarStyle.SUV -> buildCarBodyMesh(
-                f,
-                halfW = 0.98f, halfL = 2.02f, groundClear = 0.26f, beltY = 0.96f, roofY = 1.60f,
-                hoodZ = 0.60f, roofFrontZ = 0.18f, roofRearZ = -1.46f, rearGlassZ = -1.86f,
-                cabinW = 0.82f, wheelR = 0.32f, wheelW = 0.27f,
-                hasGtWing = false, hasRoofLip = false, hasRoofRails = true, hasCladding = true, hasDualExhaust = false
-            )
-        }
-    }
-
-    /**
-     * Builds a clean, zero-Z-fighting 3D car body where NO chassis polygon overlaps ANY of the 4 wheel volumes:
-     * - Wheel wells are strictly carved out along Z (rWellZ0..rWellZ1 and fWellZ0..fWellZ1) and X (|x| >= spineHalfW).
-     * - Upper fender deck starts strictly ABOVE the wheel tops (`wellTopY = wheelR * 2 + 0.055f`).
-     */
-    private fun buildCarBodyMesh(
-        f: MutableList<Face3D>,
-        halfW: Float,
-        halfL: Float,
-        groundClear: Float,
-        beltY: Float,
-        roofY: Float,
-        hoodZ: Float,
-        roofFrontZ: Float,
-        roofRearZ: Float,
-        rearGlassZ: Float,
-        cabinW: Float,
-        wheelR: Float,
-        wheelW: Float,
-        hasGtWing: Boolean,
-        hasRoofLip: Boolean,
-        hasRoofRails: Boolean,
-        hasCladding: Boolean,
-        hasDualExhaust: Boolean
-    ): CarMesh {
-        val wheelZFront = halfL * 0.60f
-        val wheelZRear = -halfL * 0.61f
-        // Place outer tire flush with body edge so wheels sit cleanly in wheel wells
-        val wheelX = halfW - wheelW * 0.46f
-        val wheelInnerX = wheelX - wheelW * 0.5f
-
-        val archPadZ = 0.065f
-        val fWellZ0 = wheelZFront - wheelR - archPadZ
-        val fWellZ1 = wheelZFront + wheelR + archPadZ
-        val rWellZ0 = wheelZRear - wheelR - archPadZ
-        val rWellZ1 = wheelZRear + wheelR + archPadZ
-
-        val wellTopY = (wheelR * 2.0f + 0.055f).coerceAtMost(beltY - 0.14f)
-        val skirtY = (groundClear + if (hasCladding) 0.16f else 0.11f).coerceAtMost(wellTopY - 0.05f)
-        val spineHalfW = (wheelInnerX - 0.045f).coerceAtLeast(halfW * 0.42f)
-
-        // 1. 4 Real 3D Wheels (completely clear of chassis boxes)
-        addWheel(f, -wheelX, wheelR, wheelZFront, wheelR, wheelW)
-        addWheel(f, wheelX, wheelR, wheelZFront, wheelR, wheelW)
-        addWheel(f, -wheelX, wheelR, wheelZRear, wheelR, wheelW)
-        addWheel(f, wheelX, wheelR, wheelZRear, wheelR, wheelW)
-
-        // 2. Dark Inboard Underbody Spine + Wheel-Well Backing (strictly inboard of all 4 wheels!)
-        addFrustum(
-            f,
-            -spineHalfW, spineHalfW, -halfL * 0.90f, halfL * 0.90f, groundClear,
-            -spineHalfW, spineHalfW, -halfL * 0.90f, halfL * 0.90f, wellTopY,
-            matTop = Mat.TRIM, matSides = Mat.TRIM, matFront = Mat.TRIM, matRear = Mat.TRIM
-        )
-
-        // 3. Lower Chassis Segments strictly OUTSIDE wheel Z-ranges (Front Overhang / Center Sill / Rear Overhang)
-        val sideLowerMat = if (hasCladding) Mat.TRIM else Mat.BODY_DARK
-
-        // 3a. Center Rocker Sill + Lower Door Section (strictly between front & rear wheels: rWellZ1 .. fWellZ0)
-        addFrustum(
-            f,
-            -halfW * 0.97f, halfW * 0.97f, rWellZ1, fWellZ0, groundClear,
-            -halfW, halfW, rWellZ1, fWellZ0, skirtY,
-            matTop = sideLowerMat, matSides = sideLowerMat, matFront = Mat.TRIM, matRear = Mat.TRIM
-        )
-        addFrustum(
-            f,
-            -halfW, halfW, rWellZ1, fWellZ0, skirtY,
-            -halfW, halfW, rWellZ1, fWellZ0, wellTopY,
-            matTop = Mat.BODY, matSides = Mat.BODY, matFront = Mat.TRIM, matRear = Mat.TRIM
-        )
-
-        // 3b. Front Bumper & Lower Air Dam (strictly ahead of front wheels: fWellZ1 .. halfL * 0.98f)
-        val frontLipZ = halfL * 0.99f
-        if (frontLipZ > fWellZ1 + 0.06f) {
-            addFrustum(
-                f,
-                -halfW * 0.93f, halfW * 0.93f, fWellZ1, frontLipZ, groundClear,
-                -halfW * 0.96f, halfW * 0.96f, fWellZ1, frontLipZ, skirtY,
-                matTop = Mat.TRIM, matSides = sideLowerMat, matFront = Mat.TRIM, matRear = Mat.TRIM
-            )
-            addFrustum(
-                f,
-                -halfW * 0.96f, halfW * 0.96f, fWellZ1, frontLipZ, skirtY,
-                -halfW * 0.95f, halfW * 0.95f, fWellZ1, halfL * 0.97f, wellTopY,
-                matTop = Mat.BODY, matSides = Mat.BODY, matFront = Mat.BODY_DARK, matRear = Mat.TRIM
-            )
-        }
-
-        // 3c. Rear Bumper & Lower Diffuser (strictly behind rear wheels: -halfL * 0.98f .. rWellZ0)
-        val rearEndZ = -halfL * 0.98f
-        if (rWellZ0 > rearEndZ + 0.06f) {
-            addFrustum(
-                f,
-                -halfW * 0.93f, halfW * 0.93f, rearEndZ, rWellZ0, groundClear,
-                -halfW * 0.96f, halfW * 0.96f, rearEndZ, rWellZ0, skirtY,
-                matTop = Mat.TRIM, matSides = sideLowerMat, matFront = Mat.TRIM, matRear = Mat.TRIM
-            )
-            addFrustum(
-                f,
-                -halfW * 0.96f, halfW * 0.96f, rearEndZ, rWellZ0, skirtY,
-                -halfW * 0.96f, halfW * 0.96f, -halfL * 0.97f, rWellZ0, wellTopY,
-                matTop = Mat.BODY, matSides = Mat.BODY, matFront = Mat.TRIM, matRear = Mat.BODY_DARK
-            )
-        }
-
-        // 4. Upper Sculpted Fender Beltline Deck (strictly ABOVE wheelTopY -> zero overlap with tires!)
-        addFrustum(
-            f,
-            -halfW, halfW, -halfL * 0.97f, halfL * 0.96f, wellTopY,
-            -halfW * 0.92f, halfW * 0.92f, -halfL * 0.93f, halfL * 0.87f, beltY,
-            matTop = Mat.BODY, matSides = Mat.BODY, matFront = Mat.BODY_DARK, matRear = Mat.BODY
-        )
-
-        // Subtle sculpted hood power-dome crease
-        addFrustum(
-            f,
-            -halfW * 0.56f, halfW * 0.56f, hoodZ, halfL * 0.85f, beltY,
-            -halfW * 0.44f, halfW * 0.44f, hoodZ + 0.06f, halfL * 0.78f, beltY + 0.045f,
-            matTop = Mat.BODY, matSides = Mat.BODY_DARK, matFront = Mat.BODY, matRear = Mat.BODY,
-            depthBias = 0.01f
-        )
-
-        // Front Dark Sport Grille
-        val frontZ = halfL * 0.97f
-        addFrustum(
-            f,
-            -halfW * 0.48f, halfW * 0.48f, frontZ - 0.02f, frontZ + 0.035f, skirtY + 0.02f,
-            -halfW * 0.44f, halfW * 0.44f, frontZ - 0.02f, frontZ + 0.025f, wellTopY + 0.05f,
-            matTop = Mat.TRIM, matSides = Mat.TRIM, matFront = Mat.TRIM, matRear = Mat.TRIM,
-            depthBias = 0.05f
-        )
-
-        // 5. 3D Greenhouse Cabin (Smoked Panoramic Glass + Sculpted Roof Crown)
-        val glassTop = roofY - 0.07f
-        addFrustum(
-            f,
-            -halfW * 0.85f, halfW * 0.85f, rearGlassZ, hoodZ, beltY,
-            -cabinW, cabinW, roofRearZ, roofFrontZ, glassTop,
-            matTop = Mat.BODY, matSides = Mat.GLASS, matFront = Mat.GLASS, matRear = Mat.GLASS,
-            depthBias = 0.02f
-        )
-        addFrustum(
-            f,
-            -cabinW, cabinW, roofRearZ, roofFrontZ, glassTop,
-            -cabinW * 0.90f, cabinW * 0.90f, roofRearZ + 0.06f, roofFrontZ - 0.06f, roofY,
-            matTop = Mat.BODY, matSides = Mat.BODY, matFront = Mat.BODY, matRear = Mat.BODY,
-            depthBias = 0.03f
-        )
-
-        // 6. Rear Fascia: Dark Trim Bar + Glowing LED Taillights + Chrome Exhausts
-        val rearZ = -halfL * 0.97f
-        val tailY0 = wellTopY + 0.02f
-        val tailY1 = beltY - 0.03f
-        addFrustum(
-            f,
-            -halfW * 0.78f, halfW * 0.78f, rearZ - 0.038f, rearZ + 0.01f, tailY0 + 0.02f,
-            -halfW * 0.78f, halfW * 0.78f, rearZ - 0.034f, rearZ + 0.01f, tailY1 - 0.02f,
-            matTop = Mat.TRIM, matSides = Mat.TRIM, matFront = Mat.TRIM, matRear = Mat.TRIM,
-            depthBias = 0.05f
-        )
-        addFrustum(
-            f,
-            -halfW * 0.89f, -halfW * 0.34f, rearZ - 0.055f, rearZ + 0.005f, tailY0,
-            -halfW * 0.86f, -halfW * 0.34f, rearZ - 0.048f, rearZ + 0.005f, tailY1,
-            matTop = Mat.TAILLIGHT, matSides = Mat.TAILLIGHT, matFront = Mat.TAILLIGHT, matRear = Mat.TAILLIGHT,
-            depthBias = 0.08f
-        )
-        addFrustum(
-            f,
-            halfW * 0.34f, halfW * 0.89f, rearZ - 0.055f, rearZ + 0.005f, tailY0,
-            halfW * 0.34f, halfW * 0.86f, rearZ - 0.048f, rearZ + 0.005f, tailY1,
-            matTop = Mat.TAILLIGHT, matSides = Mat.TAILLIGHT, matFront = Mat.TAILLIGHT, matRear = Mat.TAILLIGHT,
-            depthBias = 0.08f
-        )
-
-        // Front LED Headlights
-        addFrustum(
-            f,
-            -halfW * 0.85f, -halfW * 0.42f, frontZ - 0.04f, frontZ + 0.02f, wellTopY + 0.01f,
-            -halfW * 0.81f, -halfW * 0.42f, frontZ - 0.04f, frontZ + 0.01f, beltY - 0.04f,
-            matTop = Mat.HEADLIGHT, matSides = Mat.HEADLIGHT, matFront = Mat.HEADLIGHT, matRear = Mat.HEADLIGHT,
-            depthBias = 0.07f
-        )
-        addFrustum(
-            f,
-            halfW * 0.42f, halfW * 0.85f, frontZ - 0.04f, frontZ + 0.02f, wellTopY + 0.01f,
-            halfW * 0.42f, halfW * 0.81f, frontZ - 0.04f, frontZ + 0.01f, beltY - 0.04f,
-            matTop = Mat.HEADLIGHT, matSides = Mat.HEADLIGHT, matFront = Mat.HEADLIGHT, matRear = Mat.HEADLIGHT,
-            depthBias = 0.07f
-        )
-
-        // Exhaust Tips
-        val exhausts = mutableListOf<Vec3>()
-        val exhY = groundClear + 0.07f
-        if (hasDualExhaust) {
-            for (ex in listOf(-halfW * 0.56f, halfW * 0.56f)) {
-                addFrustum(
-                    f,
-                    ex - 0.08f, ex + 0.08f, rearZ - 0.10f, rearZ + 0.01f, exhY - 0.048f,
-                    ex - 0.08f, ex + 0.08f, rearZ - 0.10f, rearZ + 0.01f, exhY + 0.048f,
-                    matTop = Mat.CHROME, matSides = Mat.CHROME, matFront = Mat.CHROME, matRear = Mat.EXHAUST,
-                    depthBias = 0.07f
-                )
-                exhausts.add(Vec3(ex, exhY, rearZ - 0.12f))
-            }
-        } else {
-            val ex = halfW * 0.52f
-            addFrustum(
-                f,
-                ex - 0.08f, ex + 0.08f, rearZ - 0.10f, rearZ + 0.01f, exhY - 0.048f,
-                ex - 0.08f, ex + 0.08f, rearZ - 0.10f, rearZ + 0.01f, exhY + 0.048f,
-                matTop = Mat.CHROME, matSides = Mat.CHROME, matFront = Mat.CHROME, matRear = Mat.EXHAUST,
-                depthBias = 0.07f
-            )
-            exhausts.add(Vec3(ex, exhY, rearZ - 0.12f))
-        }
-
-        // 7. Side Wing Mirrors
-        val mZ = hoodZ - 0.16f
-        val mY = beltY + 0.04f
-        addFrustum(
-            f,
-            -halfW - 0.17f, -halfW + 0.02f, mZ - 0.07f, mZ + 0.06f, mY,
-            -halfW - 0.15f, -halfW + 0.02f, mZ - 0.05f, mZ + 0.04f, mY + 0.10f,
-            matTop = Mat.BODY_DARK, matSides = Mat.BODY_DARK, matFront = Mat.BODY, matRear = Mat.TRIM,
-            depthBias = 0.05f
-        )
-        addFrustum(
-            f,
-            halfW - 0.02f, halfW + 0.17f, mZ - 0.07f, mZ + 0.06f, mY,
-            halfW - 0.02f, halfW + 0.15f, mZ - 0.05f, mZ + 0.04f, mY + 0.10f,
-            matTop = Mat.BODY_DARK, matSides = Mat.BODY_DARK, matFront = Mat.BODY, matRear = Mat.TRIM,
-            depthBias = 0.05f
-        )
-
-        // 8. Model-Specific 3D Signature Features
-        if (hasGtWing) {
-            val wingZ0 = -halfL * 0.99f
-            val wingZ1 = -halfL * 0.78f
-            val wingBaseY = beltY
-            val wingTopY = beltY + 0.28f
-            for (px in listOf(-halfW * 0.56f, halfW * 0.56f)) {
-                addFrustum(
-                    f,
-                    px - 0.04f, px + 0.04f, wingZ0 + 0.03f, wingZ1 - 0.03f, wingBaseY,
-                    px - 0.04f, px + 0.04f, wingZ0 + 0.02f, wingZ1 - 0.02f, wingTopY,
-                    matTop = Mat.SPOILER, matSides = Mat.SPOILER, matFront = Mat.SPOILER, matRear = Mat.SPOILER,
-                    depthBias = 0.06f
-                )
-            }
-            addFrustum(
-                f,
-                -halfW * 1.01f, halfW * 1.01f, wingZ0 - 0.04f, wingZ1, wingTopY - 0.02f,
-                -halfW * 1.03f, halfW * 1.03f, wingZ0 - 0.06f, wingZ1 - 0.01f, wingTopY + 0.055f,
-                matTop = Mat.SPOILER, matSides = Mat.ACCENT, matFront = Mat.SPOILER, matRear = Mat.SPOILER,
-                depthBias = 0.09f
-            )
-        }
-
-        if (hasRoofLip) {
-            addFrustum(
-                f,
-                -cabinW * 0.94f, cabinW * 0.94f, roofRearZ - 0.17f, roofRearZ + 0.04f, roofY - 0.055f,
-                -cabinW * 0.96f, cabinW * 0.96f, roofRearZ - 0.20f, roofRearZ + 0.04f, roofY + 0.03f,
-                matTop = Mat.SPOILER, matSides = Mat.SPOILER, matFront = Mat.SPOILER, matRear = Mat.SPOILER,
-                depthBias = 0.07f
-            )
-        }
-
-        if (hasRoofRails) {
-            for (rx in listOf(-cabinW * 0.78f, cabinW * 0.78f)) {
-                addFrustum(
-                    f,
-                    rx - 0.038f, rx + 0.038f, roofRearZ + 0.10f, roofFrontZ - 0.08f, roofY,
-                    rx - 0.038f, rx + 0.038f, roofRearZ + 0.12f, roofFrontZ - 0.10f, roofY + 0.085f,
-                    matTop = Mat.CHROME, matSides = Mat.CHROME, matFront = Mat.CHROME, matRear = Mat.CHROME,
-                    depthBias = 0.07f
-                )
-            }
-            addFrustum(
-                f,
-                -halfW * 0.50f, halfW * 0.50f, rearZ - 0.04f, rearZ + 0.01f, groundClear + 0.02f,
-                -halfW * 0.45f, halfW * 0.45f, rearZ - 0.035f, rearZ + 0.01f, skirtY + 0.02f,
-                matTop = Mat.CHROME, matSides = Mat.CHROME, matFront = Mat.CHROME, matRear = Mat.CHROME,
-                depthBias = 0.07f
-            )
-        }
-
-        return CarMesh(
-            faces = f,
-            rearLeftWheel = Vec3(-wheelX, 0.07f, wheelZRear - wheelR * 0.65f),
-            rearRightWheel = Vec3(wheelX, 0.07f, wheelZRear - wheelR * 0.65f),
-            exhaustTips = exhausts,
-            headlightPositions = listOf(
-                Vec3(-halfW * 0.62f, beltY - 0.10f, frontZ + 0.03f),
-                Vec3(halfW * 0.62f, beltY - 0.10f, frontZ + 0.03f)
-            ),
-            shadowHalfW = halfW * 1.16f,
-            shadowHalfL = halfL * 1.08f
-        )
-    }
-
-    private fun build3DArrowMesh(f: MutableList<Face3D>): CarMesh {
-        val tip = Vec3(0f, 0.25f, 1.55f)
-        val left = Vec3(-1.10f, 0.25f, -1.15f)
-        val right = Vec3(1.10f, 0.25f, -1.15f)
-        val notch = Vec3(0f, 0.25f, -0.50f)
-        val ridge = Vec3(0f, 0.72f, -0.05f)
-
-        val tipB = Vec3(0f, 0.12f, 1.55f)
-        val leftB = Vec3(-1.10f, 0.12f, -1.15f)
-        val rightB = Vec3(1.10f, 0.12f, -1.15f)
-        val notchB = Vec3(0f, 0.12f, -0.50f)
-
-        f.add(Face3D(listOf(left, tip, ridge), Mat.BODY, 0.02f, doubleSided = true))
-        f.add(Face3D(listOf(tip, right, ridge), Mat.BODY_DARK, 0.02f, doubleSided = true))
-        f.add(Face3D(listOf(notch, left, ridge), Mat.ACCENT, 0.02f, doubleSided = true))
-        f.add(Face3D(listOf(right, notch, ridge), Mat.ACCENT, 0.02f, doubleSided = true))
-        f.add(Face3D(listOf(leftB, notchB, notch, left), Mat.TRIM, 0.01f, doubleSided = true))
-        f.add(Face3D(listOf(notchB, rightB, right, notch), Mat.TRIM, 0.01f, doubleSided = true))
-        f.add(Face3D(listOf(leftB, tipB, tip, left), Mat.CHROME, 0.01f, doubleSided = true))
-        f.add(Face3D(listOf(tipB, rightB, right, tip), Mat.CHROME, 0.01f, doubleSided = true))
-
-        return CarMesh(
-            faces = f,
-            rearLeftWheel = Vec3(-0.65f, 0.15f, -1.0f),
-            rearRightWheel = Vec3(0.65f, 0.15f, -1.0f),
-            exhaustTips = listOf(Vec3(0f, 0.22f, -0.62f)),
-            headlightPositions = listOf(Vec3(0f, 0.25f, 1.55f)),
-            shadowHalfW = 1.15f,
-            shadowHalfL = 1.45f
-        )
-    }
-
-    private fun transformVertex(v: Vec3, yawRad: Float, pitchRad: Float, rollRad: Float): Vec3 {
-        val cr = cos(rollRad)
-        val sr = sin(rollRad)
-        val x1 = v.x * cr - v.y * sr
-        val y1 = v.x * sr + v.y * cr
-        val z1 = v.z
-
-        val cp = cos(pitchRad)
-        val sp = sin(pitchRad)
-        val y2 = y1 * cp - z1 * sp
-        val z2 = y1 * sp + z1 * cp
-
-        val cy = cos(yawRad)
-        val sy = sin(yawRad)
-        val x3 = x1 * cy + z2 * sy
-        val z3 = -x1 * sy + z2 * cy
-        return Vec3(x3, y2, z3)
-    }
-
-    private fun shadeColor(baseColor: Int, lightFactor: Float): Int {
-        val f = lightFactor.coerceIn(0.28f, 1.30f)
-        val r = (Color.red(baseColor) * f).toInt().coerceIn(0, 255)
-        val g = (Color.green(baseColor) * f).toInt().coerceIn(0, 255)
-        val b = (Color.blue(baseColor) * f).toInt().coerceIn(0, 255)
-        return Color.rgb(r, g, b)
-    }
-
-    private fun mixColor(c1: Int, c2: Int, t: Float): Int {
-        val k = t.coerceIn(0f, 1f)
-        val r = (Color.red(c1) * (1f - k) + Color.red(c2) * k).toInt().coerceIn(0, 255)
-        val g = (Color.green(c1) * (1f - k) + Color.green(c2) * k).toInt().coerceIn(0, 255)
-        val b = (Color.blue(c1) * (1f - k) + Color.blue(c2) * k).toInt().coerceIn(0, 255)
-        return Color.rgb(r, g, b)
-    }
-
-    private val sunDir = Vec3(-0.48f, 0.82f, 0.34f).normalized()
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeJoin = Paint.Join.ROUND
-    }
-    // Pre-allocated zero-GC working buffers (UI thread only)
-    private val reusableShadowPath = Path()
-    private val reusableBeamPath = Path()
-    private val reusablePolyPath = Path()
-    private val reusableProjected = ArrayList<ProjectedFace>(220)
-
-    private data class ProjectedFace(
-        val sx: FloatArray,
-        val sy: FloatArray,
-        val depth: Float,
-        val color: Int,
-        val strokeColor: Int
-    )
 
     data class ProjectedAnchor(
         val rearLeftX: Float, val rearLeftY: Float,
@@ -597,9 +92,233 @@ object CarAvatarRenderer {
         val headlightPts: List<Pair<Float, Float>>
     )
 
+    @Volatile
+    private var appContext: Context? = null
+    private val meshCache = HashMap<CarAvatarStyle, BinaryCarMesh>(24)
+
+    // Pre-allocated zero-GC scratch buffers (shared on main/UI render thread)
+    private var bufWx = FloatArray(2048)
+    private var bufWy = FloatArray(2048)
+    private var bufWz = FloatArray(2048)
+    private var bufSx = FloatArray(2048)
+    private var bufSy = FloatArray(2048)
+    private var bufSz = FloatArray(2048)
+
+    private var visIdx = IntArray(3200)
+    private var visDepth = FloatArray(3200)
+    private var visColor = IntArray(3200)
+
+    private val triPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL_AND_STROKE
+        strokeJoin = Paint.Join.BEVEL
+        strokeWidth = 0.65f
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val reusableShadowPath = Path()
+    private val reusableBeamPath = Path()
+    private val reusableTriPath = Path()
+
+    // Warm overhead-rear sun direction for crisp low-poly facet contrast
+    private val sunDir = Vec3(0.38f, 0.85f, -0.36f).normalized()
+
+    fun init(ctx: Context) {
+        if (appContext == null) {
+            appContext = ctx.applicationContext
+        }
+    }
+
+    fun getMesh(ctx: Context?, style: CarAvatarStyle): BinaryCarMesh {
+        if (ctx != null && appContext == null) {
+            appContext = ctx.applicationContext
+        }
+        synchronized(meshCache) {
+            meshCache[style]?.let { return it }
+            val loaded = if (style.assetFile != null) {
+                loadBinaryVmesh(appContext ?: ctx, style.assetFile) ?: build3DArrowMesh()
+            } else {
+                build3DArrowMesh()
+            }
+            meshCache[style] = loaded
+            return loaded
+        }
+    }
+
+    private fun loadBinaryVmesh(ctx: Context?, fileName: String): BinaryCarMesh? {
+        if (ctx == null) return null
+        return try {
+            val bytes = ctx.assets.open("cars/$fileName").use { it.readBytes() }
+            if (bytes.size < 48) return null
+            if (bytes[0] != 'V'.code.toByte() || bytes[1] != 'M'.code.toByte() ||
+                bytes[2] != '0'.code.toByte() || bytes[3] != '1'.code.toByte()
+            ) return null
+
+            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            bb.position(4)
+            val vc = bb.short.toInt() and 0xFFFF
+            val tc = bb.short.toInt() and 0xFFFF
+
+            val halfW = bb.float
+            val halfL = bb.float
+            val rearWx = bb.float
+            val rearWy = bb.float
+            val rearWz = bb.float
+            val exY = bb.float
+            val exZ = bb.float
+            val hlX = bb.float
+            val hlY = bb.float
+            val hlZ = bb.float
+
+            val vx = FloatArray(vc)
+            val vy = FloatArray(vc)
+            val vz = FloatArray(vc)
+            val invScale = 3.2f / 32767.0f
+            for (i in 0 until vc) {
+                vx[i] = bb.short.toInt() * invScale
+                vy[i] = bb.short.toInt() * invScale
+                vz[i] = bb.short.toInt() * invScale
+            }
+
+            val i0 = IntArray(tc)
+            val i1 = IntArray(tc)
+            val i2 = IntArray(tc)
+            val r = IntArray(tc)
+            val g = IntArray(tc)
+            val b = IntArray(tc)
+            val flags = ByteArray(tc)
+            for (t in 0 until tc) {
+                i0[t] = bb.short.toInt() and 0xFFFF
+                i1[t] = bb.short.toInt() and 0xFFFF
+                i2[t] = bb.short.toInt() and 0xFFFF
+                r[t] = bb.get().toInt() and 0xFF
+                g[t] = bb.get().toInt() and 0xFF
+                b[t] = bb.get().toInt() and 0xFF
+                flags[t] = bb.get()
+            }
+
+            BinaryCarMesh(
+                vx = vx, vy = vy, vz = vz,
+                i0 = i0, i1 = i1, i2 = i2,
+                r = r, g = g, b = b, flags = flags,
+                shadowHalfW = halfW * 1.04f,
+                shadowHalfL = halfL * 1.03f,
+                rearLeftWheel = Vec3(-rearWx, rearWy, rearWz),
+                rearRightWheel = Vec3(rearWx, rearWy, rearWz),
+                exhaustTips = listOf(Vec3(-halfW * 0.36f, exY, exZ), Vec3(halfW * 0.36f, exY, exZ)),
+                headlightPositions = listOf(Vec3(-hlX, hlY, hlZ), Vec3(hlX, hlY, hlZ)),
+                isArrow = false
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Sleek 3D floating navigation chevron (kept as optional minimal pointer).
+     */
+    private fun build3DArrowMesh(): BinaryCarMesh {
+        val pts = listOf(
+            // Bottom ring (0..3)
+            Vec3(0f, 0.24f, 1.85f),
+            Vec3(1.18f, 0.24f, -1.25f),
+            Vec3(0f, 0.24f, -0.58f),
+            Vec3(-1.18f, 0.24f, -1.25f),
+            // Top ring (4..7) + raised center ridge (8)
+            Vec3(0f, 0.56f, 1.55f),
+            Vec3(0.96f, 0.52f, -1.12f),
+            Vec3(0f, 0.58f, -0.45f),
+            Vec3(-0.96f, 0.52f, -1.12f),
+            Vec3(0f, 0.72f, 0.15f)
+        )
+        val tris = listOf(
+            // Top bevels (paintable electric cyan/accent)
+            intArrayOf(4, 8, 5, 6, 182, 212, FLAG_PAINTABLE),
+            intArrayOf(4, 7, 8, 6, 182, 212, FLAG_PAINTABLE),
+            intArrayOf(8, 6, 5, 37, 99, 235, FLAG_PAINTABLE),
+            intArrayOf(8, 7, 6, 37, 99, 235, FLAG_PAINTABLE),
+            // Sides
+            intArrayOf(0, 1, 5, 15, 23, 42, 0),
+            intArrayOf(0, 5, 4, 15, 23, 42, 0),
+            intArrayOf(0, 4, 7, 15, 23, 42, 0),
+            intArrayOf(0, 7, 3, 15, 23, 42, 0),
+            intArrayOf(1, 2, 6, 239, 68, 68, FLAG_EMISSIVE),
+            intArrayOf(1, 6, 5, 239, 68, 68, FLAG_EMISSIVE),
+            intArrayOf(2, 3, 7, 239, 68, 68, FLAG_EMISSIVE),
+            intArrayOf(2, 7, 6, 239, 68, 68, FLAG_EMISSIVE)
+        )
+        val vc = pts.size
+        val tc = tris.size
+        val vx = FloatArray(vc) { pts[it].x }
+        val vy = FloatArray(vc) { pts[it].y }
+        val vz = FloatArray(vc) { pts[it].z }
+        val i0 = IntArray(tc) { tris[it][0] }
+        val i1 = IntArray(tc) { tris[it][1] }
+        val i2 = IntArray(tc) { tris[it][2] }
+        val r = IntArray(tc) { tris[it][3] }
+        val g = IntArray(tc) { tris[it][4] }
+        val b = IntArray(tc) { tris[it][5] }
+        val fl = ByteArray(tc) { (tris[it][6] or FLAG_DOUBLE_SIDED).toByte() }
+        return BinaryCarMesh(
+            vx = vx, vy = vy, vz = vz,
+            i0 = i0, i1 = i1, i2 = i2,
+            r = r, g = g, b = b, flags = fl,
+            shadowHalfW = 1.05f,
+            shadowHalfL = 1.65f,
+            rearLeftWheel = Vec3(-0.65f, 0.1f, -0.95f),
+            rearRightWheel = Vec3(0.65f, 0.1f, -0.95f),
+            exhaustTips = emptyList(),
+            headlightPositions = emptyList(),
+            isArrow = true
+        )
+    }
+
+    private fun ensureVertexCapacity(n: Int) {
+        if (bufWx.size < n) {
+            val cap = max(n, bufWx.size * 2)
+            bufWx = FloatArray(cap)
+            bufWy = FloatArray(cap)
+            bufWz = FloatArray(cap)
+            bufSx = FloatArray(cap)
+            bufSy = FloatArray(cap)
+            bufSz = FloatArray(cap)
+        }
+    }
+
+    private fun ensureTriCapacity(n: Int) {
+        if (visIdx.size < n) {
+            val cap = max(n, visIdx.size * 2)
+            visIdx = IntArray(cap)
+            visDepth = FloatArray(cap)
+            visColor = IntArray(cap)
+        }
+    }
+
+    /**
+     * In-place descending quicksort of visible triangle indices by camera depth (zero object allocations).
+     */
+    private fun sortVisibleBackToFront(left: Int, right: Int) {
+        var i = left
+        var j = right
+        val pivot = visDepth[(left + right) ushr 1]
+        while (i <= j) {
+            while (visDepth[i] > pivot) i++
+            while (visDepth[j] < pivot) j--
+            if (i <= j) {
+                val td = visDepth[i]; visDepth[i] = visDepth[j]; visDepth[j] = td
+                val ti = visIdx[i]; visIdx[i] = visIdx[j]; visIdx[j] = ti
+                val tc = visColor[i]; visColor[i] = visColor[j]; visColor[j] = tc
+                i++
+                j--
+            }
+        }
+        if (left < j) sortVisibleBackToFront(left, j)
+        if (i < right) sortVisibleBackToFront(i, right)
+    }
+
     fun drawMesh3D(
         canvas: Canvas,
-        mesh: CarMesh,
+        mesh: BinaryCarMesh,
         paintColor: CarPaintColor,
         centerX: Float,
         centerY: Float,
@@ -611,30 +330,67 @@ object CarAvatarRenderer {
         rollDeg: Float = 0f,
         isNight: Boolean = true,
         isBraking: Boolean = false,
-        drawHeadlightBeams: Boolean = true
+        drawHeadlightBeams: Boolean = true,
+        focalMult: Float = 2.15f
     ): ProjectedAnchor {
         val yawRad = Math.toRadians(yawDeg.toDouble()).toFloat()
         val pitchRad = Math.toRadians(pitchDeg.toDouble()).toFloat()
         val rollRad = Math.toRadians(rollDeg.toDouble()).toFloat()
 
+        // Precompute combined 3x3 rotation matrix: Roll(Z) -> Pitch(X) -> Yaw(Y)
+        val cr = cos(rollRad); val sr = sin(rollRad)
+        val cp = cos(pitchRad); val sp = sin(pitchRad)
+        val cy = cos(yawRad); val sy = sin(yawRad)
+
+        val m00 = cy * cr + sy * sp * sr
+        val m01 = -cy * sr + sy * sp * cr
+        val m02 = sy * cp
+        val m10 = cp * sr
+        val m11 = cp * cr
+        val m12 = -sp
+        val m20 = -sy * cr + cy * sp * sr
+        val m21 = sy * sr + cy * sp * cr
+        val m22 = cy * cp
+
         val forward = (camTarget - camPos).normalized()
         val right = Vec3(0f, 1f, 0f).cross(forward).normalized()
         val up = forward.cross(right).normalized()
-        val focal = scalePx * 2.15f
+        val focal = scalePx * focalMult
 
-        fun project(w: Vec3): Triple<Float, Float, Float> {
-            val rel = w - camPos
-            val cx = rel.dot(right)
-            val cy = rel.dot(up)
-            val cz = rel.dot(forward).coerceAtLeast(0.25f)
-            return Triple(centerX + (cx / cz) * focal, centerY - (cy / cz) * focal, cz)
+        val camX = camPos.x; val camY = camPos.y; val camZ = camPos.z
+        val rx = right.x; val ry = right.y; val rz = right.z
+        val ux = up.x; val uy = up.y; val uz = up.z
+        val fx = forward.x; val fy = forward.y; val fz = forward.z
+
+        fun projectWorld(wx: Float, wy: Float, wz: Float): Triple<Float, Float, Float> {
+            val dx = wx - camX; val dy = wy - camY; val dz = wz - camZ
+            val px = dx * rx + dy * ry + dz * rz
+            val py = dx * ux + dy * uy + dz * uz
+            val pz = (dx * fx + dy * fy + dz * fz).coerceAtLeast(0.25f)
+            return Triple(centerX + (px / pz) * focal, centerY - (py / pz) * focal, pz)
+        }
+
+        fun projectLocal(lx: Float, ly: Float, lz: Float, withTilt: Boolean = true): Triple<Float, Float, Float> {
+            val wx: Float; val wy: Float; val wz: Float
+            if (withTilt) {
+                wx = m00 * lx + m01 * ly + m02 * lz
+                wy = m10 * lx + m11 * ly + m12 * lz
+                wz = m20 * lx + m21 * ly + m22 * lz
+            } else {
+                wx = cy * lx + sy * lz
+                wy = ly
+                wz = -sy * lx + cy * lz
+            }
+            return projectWorld(wx, wy, wz)
         }
 
         // 1. Ground Contact Shadow
-        val s0 = project(transformVertex(Vec3(-mesh.shadowHalfW, 0.01f, mesh.shadowHalfL), yawRad, 0f, 0f))
-        val s1 = project(transformVertex(Vec3(mesh.shadowHalfW, 0.01f, mesh.shadowHalfL), yawRad, 0f, 0f))
-        val s2 = project(transformVertex(Vec3(mesh.shadowHalfW, 0.01f, -mesh.shadowHalfL), yawRad, 0f, 0f))
-        val s3 = project(transformVertex(Vec3(-mesh.shadowHalfW, 0.01f, -mesh.shadowHalfL), yawRad, 0f, 0f))
+        val hw = mesh.shadowHalfW
+        val hl = mesh.shadowHalfL
+        val s0 = projectLocal(-hw, 0.01f, hl, withTilt = false)
+        val s1 = projectLocal(hw, 0.01f, hl, withTilt = false)
+        val s2 = projectLocal(hw, 0.01f, -hl, withTilt = false)
+        val s3 = projectLocal(-hw, 0.01f, -hl, withTilt = false)
         reusableShadowPath.reset()
         reusableShadowPath.moveTo(s0.first, s0.second)
         reusableShadowPath.lineTo(s1.first, s1.second)
@@ -645,19 +401,19 @@ object CarAvatarRenderer {
         fillPaint.color = 0x7A000000
         canvas.drawPath(reusableShadowPath, fillPaint)
 
-        // 2. Headlight Cones
+        // 2. Headlight Cones on Road Plane
         val headProj = mesh.headlightPositions.map {
-            val p = project(transformVertex(it, yawRad, pitchRad, rollRad))
+            val p = projectLocal(it.x, it.y, it.z, withTilt = true)
             p.first to p.second
         }
         if (drawHeadlightBeams && mesh.headlightPositions.size >= 2) {
-            val beamAlpha = if (isNight) 0x5C else 0x24
+            val beamAlpha = if (isNight) 0x5C else 0x22
             val beamStartColor = (beamAlpha shl 24) or 0xFEF08A
-            for (hl in mesh.headlightPositions) {
-                val p0 = project(transformVertex(Vec3(hl.x - 0.16f, 0.06f, hl.z), yawRad, 0f, 0f))
-                val p1 = project(transformVertex(Vec3(hl.x + 0.16f, 0.06f, hl.z), yawRad, 0f, 0f))
-                val p2 = project(transformVertex(Vec3(hl.x + 0.78f, 0.04f, hl.z + 2.8f), yawRad, 0f, 0f))
-                val p3 = project(transformVertex(Vec3(hl.x - 0.78f, 0.04f, hl.z + 2.8f), yawRad, 0f, 0f))
+            for (hpt in mesh.headlightPositions) {
+                val p0 = projectLocal(hpt.x - 0.16f, 0.06f, hpt.z, withTilt = false)
+                val p1 = projectLocal(hpt.x + 0.16f, 0.06f, hpt.z, withTilt = false)
+                val p2 = projectLocal(hpt.x + 0.78f, 0.04f, hpt.z + 2.85f, withTilt = false)
+                val p3 = projectLocal(hpt.x - 0.78f, 0.04f, hpt.z + 2.85f, withTilt = false)
                 fillPaint.shader = LinearGradient(
                     (p0.first + p1.first) * 0.5f, (p0.second + p1.second) * 0.5f,
                     (p2.first + p3.first) * 0.5f, (p2.second + p3.second) * 0.5f,
@@ -674,97 +430,144 @@ object CarAvatarRenderer {
             fillPaint.shader = null
         }
 
-        // 3. Transform, Cull, Shade & Sort 3D Polygon Faces (reusing list buffer)
-        val bodyBase = paintColor.hex
-        val bodyDark = shadeColor(bodyBase, 0.72f)
-        reusableProjected.clear()
+        // 3. Transform & Project ALL Unique Vertices ONCE (zero allocations!)
+        val vc = mesh.vertCount
+        ensureVertexCapacity(vc)
+        val mvx = mesh.vx; val mvy = mesh.vy; val mvz = mesh.vz
+        val wxArr = bufWx; val wyArr = bufWy; val wzArr = bufWz
+        val sxArr = bufSx; val syArr = bufSy; val szArr = bufSz
 
-        for (face in mesh.faces) {
-            val nVerts = face.verts.size
-            if (nVerts < 3) continue
-            val worldVerts = Array(nVerts) { i -> transformVertex(face.verts[i], yawRad, pitchRad, rollRad) }
+        for (i in 0 until vc) {
+            val lx = mvx[i]; val ly = mvy[i]; val lz = mvz[i]
+            val wx = m00 * lx + m01 * ly + m02 * lz
+            val wy = m10 * lx + m11 * ly + m12 * lz
+            val wz = m20 * lx + m21 * ly + m22 * lz
+            wxArr[i] = wx; wyArr[i] = wy; wzArr[i] = wz
 
-            val e1 = worldVerts[1] - worldVerts[0]
-            val e2 = worldVerts[2] - worldVerts[0]
-            val normal = e1.cross(e2).normalized()
-
-            var avgX = 0f
-            var avgY = 0f
-            var avgZ = 0f
-            for (wv in worldVerts) {
-                avgX += wv.x; avgY += wv.y; avgZ += wv.z
-            }
-            val centerW = Vec3(avgX / nVerts, avgY / nVerts, avgZ / nVerts)
-            val toCam = (camPos - centerW).normalized()
-            val facing = normal.dot(toCam)
-            if (!face.doubleSided && facing <= -0.02f) continue
-
-            val sx = FloatArray(nVerts)
-            val sy = FloatArray(nVerts)
-            var depthSum = 0f
-            for (i in 0 until nVerts) {
-                val (px, py, pz) = project(worldVerts[i])
-                sx[i] = px
-                sy[i] = py
-                depthSum += pz
-            }
-            val avgDepth = (depthSum / nVerts) - face.depthBias
-
-            val nDotL = max(0f, if (facing >= 0f) normal.dot(sunDir) else -normal.dot(sunDir))
-            val hemi = (normal.y * 0.5f + 0.5f) * 0.22f
-            val light = 0.54f + nDotL * 0.58f + hemi
-
-            val (col, strokeCol) = when (face.mat) {
-                Mat.BODY -> {
-                    val lit = shadeColor(bodyBase, light)
-                    lit to shadeColor(bodyBase, (light - 0.14f).coerceAtLeast(0.35f))
-                }
-                Mat.BODY_DARK -> {
-                    val lit = shadeColor(bodyDark, light)
-                    lit to shadeColor(bodyDark, 0.55f)
-                }
-                Mat.TRIM -> shadeColor(0xFF1E293B.toInt(), light * 0.9f) to 0xFF0F172A.toInt()
-                Mat.GLASS -> {
-                    val glassBase = mixColor(0xFF0F172A.toInt(), 0xFF38BDF8.toInt(), (nDotL * 0.35f + 0.10f))
-                    glassBase to 0xFF1E293B.toInt()
-                }
-                Mat.TIRE -> shadeColor(0xFF181C24.toInt(), light * 0.85f) to 0xFF090D12.toInt()
-                Mat.RIM -> shadeColor(0xFFCBD5E1.toInt(), light * 1.05f) to 0xFF64748B.toInt()
-                Mat.HEADLIGHT -> 0xFFFEF9C3.toInt() to 0xFFFFFFFF.toInt()
-                Mat.TAILLIGHT -> {
-                    if (isBraking) 0xFFFF2424.toInt() to 0xFFFF9999.toInt()
-                    else 0xFFEF1D1D.toInt() to 0xFF991B1B.toInt()
-                }
-                Mat.EXHAUST -> 0xFF0B0F17.toInt() to 0xFF94A3B8.toInt()
-                Mat.ACCENT -> shadeColor(paintColor.accentHex, light) to shadeColor(paintColor.accentHex, 0.7f)
-                Mat.SPOILER -> shadeColor(0xFF111827.toInt(), light) to 0xFF334155.toInt()
-                Mat.CHROME -> shadeColor(0xFFE2E8F0.toInt(), light * 1.08f) to 0xFF94A3B8.toInt()
-            }
-            reusableProjected.add(ProjectedFace(sx, sy, avgDepth, col, strokeCol))
+            val dx = wx - camX; val dy = wy - camY; val dz = wz - camZ
+            val pz = (dx * fx + dy * fy + dz * fz).coerceAtLeast(0.25f)
+            val invPz = focal / pz
+            sxArr[i] = centerX + (dx * rx + dy * ry + dz * rz) * invPz
+            syArr[i] = centerY - (dx * ux + dy * uy + dz * uz) * invPz
+            szArr[i] = pz
         }
 
-        reusableProjected.sortByDescending { it.depth }
+        // 4. Cull Backfaces, Compute Shading + Paint Recolor, & Collect Visible Triangles
+        val tc = mesh.triCount
+        ensureTriCapacity(tc)
+        val ti0 = mesh.i0; val ti1 = mesh.i1; val ti2 = mesh.i2
+        val tr = mesh.r; val tg = mesh.g; val tb = mesh.b; val tfl = mesh.flags
 
-        edgePaint.strokeWidth = (scalePx * 0.010f).coerceIn(0.75f, 2.0f)
-        for (pf in reusableProjected) {
-            reusablePolyPath.reset()
-            reusablePolyPath.moveTo(pf.sx[0], pf.sy[0])
-            for (i in 1 until pf.sx.size) {
-                reusablePolyPath.lineTo(pf.sx[i], pf.sy[i])
+        val customPaint = !paintColor.isStock
+        val paintR = Color.red(paintColor.hex).toFloat()
+        val paintG = Color.green(paintColor.hex).toFloat()
+        val paintB = Color.blue(paintColor.hex).toFloat()
+
+        val sunX = sunDir.x; val sunY = sunDir.y; val sunZ = sunDir.z
+        var visCount = 0
+
+        for (t in 0 until tc) {
+            val a = ti0[t]; val b = ti1[t]; val c = ti2[t]
+            val ax = wxArr[a]; val ay = wyArr[a]; val az = wzArr[a]
+            val e1x = wxArr[b] - ax; val e1y = wyArr[b] - ay; val e1z = wzArr[b] - az
+            val e2x = wxArr[c] - ax; val e2y = wyArr[c] - ay; val e2z = wzArr[c] - az
+
+            // Cross product normal
+            var nx = e1y * e2z - e1z * e2y
+            var ny = e1z * e2x - e1x * e2z
+            var nz = e1x * e2y - e1y * e2x
+            val nLenSq = nx * nx + ny * ny + nz * nz
+            if (nLenSq < 1e-10f) continue
+
+            val cxW = (ax + wxArr[b] + wxArr[c]) * 0.33333334f
+            val cyW = (ay + wyArr[b] + wyArr[c]) * 0.33333334f
+            val czW = (az + wzArr[b] + wzArr[c]) * 0.33333334f
+            val facing = nx * (camX - cxW) + ny * (camY - cyW) + nz * (camZ - czW)
+            val fl = tfl[t].toInt() and 0xFF
+            val isDs = (fl and FLAG_DOUBLE_SIDED) != 0
+            if (!isDs && facing <= 0f) continue
+
+            val invLen = 1f / sqrt(nLenSq)
+            if (facing < 0f) {
+                nx = -nx * invLen; ny = -ny * invLen; nz = -nz * invLen
+            } else {
+                nx *= invLen; ny *= invLen; nz *= invLen
             }
-            reusablePolyPath.close()
-            fillPaint.color = pf.color
-            canvas.drawPath(reusablePolyPath, fillPaint)
-            edgePaint.color = pf.strokeColor
-            canvas.drawPath(reusablePolyPath, edgePaint)
+
+            var crF = tr[t].toFloat()
+            var cgF = tg[t].toFloat()
+            var cbF = tb[t].toFloat()
+
+            // Optional dynamic custom paint on body panels
+            if (customPaint && (fl and FLAG_PAINTABLE) != 0) {
+                val lum = (0.299f * crF + 0.587f * cgF + 0.114f * cbF) * (1f / 255f)
+                val gain = (0.76f + lum * 0.44f).coerceIn(0.68f, 1.14f)
+                crF = paintR * gain
+                cgF = paintG * gain
+                cbF = paintB * gain
+            }
+
+            val isEmissive = (fl and FLAG_EMISSIVE) != 0
+            val finalColor: Int
+            if (isEmissive) {
+                if (isBraking && crF > 150f && cgF < 80f) {
+                    finalColor = 0xFFFF2424.toInt()
+                } else {
+                    val rr = (crF * 1.06f).toInt().coerceIn(0, 255)
+                    val gg = (cgF * 1.06f).toInt().coerceIn(0, 255)
+                    val bb = (cbF * 1.06f).toInt().coerceIn(0, 255)
+                    finalColor = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                }
+            } else {
+                val nDotL = max(0f, nx * sunX + ny * sunY + nz * sunZ)
+                val hemi = (ny * 0.5f + 0.5f) * 0.22f
+                val shade = 0.40f + hemi + nDotL * 0.50f
+                if ((fl and FLAG_GLASS) != 0) {
+                    val skyMix = (0.18f + max(0f, ny) * 0.24f)
+                    val invMix = 1f - skyMix
+                    val rr = ((crF * invMix + 74f * skyMix) * shade).toInt().coerceIn(0, 255)
+                    val gg = ((cgF * invMix + 128f * skyMix) * shade).toInt().coerceIn(0, 255)
+                    val bb = ((cbF * invMix + 178f * skyMix) * shade).toInt().coerceIn(0, 255)
+                    finalColor = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                } else {
+                    val rr = (crF * shade).toInt().coerceIn(0, 255)
+                    val gg = (cgF * shade).toInt().coerceIn(0, 255)
+                    val bb = (cbF * shade).toInt().coerceIn(0, 255)
+                    finalColor = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
+                }
+            }
+
+            visIdx[visCount] = t
+            visDepth[visCount] = (szArr[a] + szArr[b] + szArr[c]) * 0.33333334f
+            visColor[visCount] = finalColor
+            visCount++
         }
 
-        // 4. Taillight Glow Bloom in Night / Braking
-        if (isNight || isBraking) {
-            val rlTail = project(transformVertex(Vec3(-0.62f, 0.65f, -mesh.shadowHalfL * 0.90f), yawRad, pitchRad, rollRad))
-            val rrTail = project(transformVertex(Vec3(0.62f, 0.65f, -mesh.shadowHalfL * 0.90f), yawRad, pitchRad, rollRad))
-            val glowR = scalePx * if (isBraking) 0.25f else 0.15f
-            val glowCol = if (isBraking) 0xAAFF1E1E.toInt() else 0x55FF1E1E
+        if (visCount > 1) {
+            sortVisibleBackToFront(0, visCount - 1)
+        }
+
+        // 5. Single-pass Anti-Seam Triangle Draw (zero wireframe lines, zero hairline gaps!)
+        triPaint.strokeWidth = (scalePx * 0.008f).coerceIn(0.55f, 1.05f)
+        val path = reusableTriPath
+        for (k in 0 until visCount) {
+            val t = visIdx[k]
+            val a = ti0[t]; val b = ti1[t]; val c = ti2[t]
+            path.reset()
+            path.moveTo(sxArr[a], syArr[a])
+            path.lineTo(sxArr[b], syArr[b])
+            path.lineTo(sxArr[c], syArr[c])
+            path.close()
+            triPaint.color = visColor[k]
+            canvas.drawPath(path, triPaint)
+        }
+
+        // 6. Taillight Glow Bloom in Night / Braking
+        if (!mesh.isArrow && (isNight || isBraking)) {
+            val rlTail = projectLocal(-mesh.shadowHalfW * 0.65f, 0.62f, -mesh.shadowHalfL * 0.90f, withTilt = true)
+            val rrTail = projectLocal(mesh.shadowHalfW * 0.65f, 0.62f, -mesh.shadowHalfL * 0.90f, withTilt = true)
+            val glowR = scalePx * if (isBraking) 0.24f else 0.14f
+            val glowCol = if (isBraking) 0xAAFF1E1E.toInt() else 0x52FF1E1E
             for ((gx, gy) in listOf(rlTail.first to rlTail.second, rrTail.first to rrTail.second)) {
                 fillPaint.shader = RadialGradient(gx, gy, glowR, glowCol, 0x00FF1E1E, Shader.TileMode.CLAMP)
                 canvas.drawCircle(gx, gy, glowR, fillPaint)
@@ -772,10 +575,10 @@ object CarAvatarRenderer {
             fillPaint.shader = null
         }
 
-        val rlW = project(transformVertex(mesh.rearLeftWheel, yawRad, pitchRad, rollRad))
-        val rrW = project(transformVertex(mesh.rearRightWheel, yawRad, pitchRad, rollRad))
+        val rlW = projectLocal(mesh.rearLeftWheel.x, mesh.rearLeftWheel.y, mesh.rearLeftWheel.z, withTilt = true)
+        val rrW = projectLocal(mesh.rearRightWheel.x, mesh.rearRightWheel.y, mesh.rearRightWheel.z, withTilt = true)
         val exhPts = mesh.exhaustTips.map {
-            val p = project(transformVertex(it, yawRad, pitchRad, rollRad))
+            val p = projectLocal(it.x, it.y, it.z, withTilt = true)
             p.first to p.second
         }
         return ProjectedAnchor(rlW.first, rlW.second, rrW.first, rrW.second, exhPts, headProj)
@@ -786,10 +589,11 @@ object CarAvatarRenderer {
         style: CarAvatarStyle,
         paintColor: CarPaintColor = AppConfig.getCarPaintColor(ctx)
     ): Bitmap {
+        init(ctx)
         val sz = AppConfig.dp(ctx, 64, applyUiScale = false).coerceAtLeast(108)
         val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val mesh = getMesh(style)
+        val mesh = getMesh(ctx, style)
         drawMesh3D(
             canvas = c,
             mesh = mesh,
@@ -797,27 +601,29 @@ object CarAvatarRenderer {
             centerX = sz * 0.5f,
             centerY = sz * 0.54f,
             scalePx = sz * 0.44f,
-            camPos = Vec3(0f, 5.15f, -2.55f),
-            camTarget = Vec3(0f, 0.35f, 0.10f),
+            camPos = Vec3(0f, 15.5f, -7.8f),
+            camTarget = Vec3(0f, 0.35f, 0.05f),
             yawDeg = 0f,
             pitchDeg = 0f,
             rollDeg = 0f,
             isNight = AppConfig.isNightNow(ctx),
             isBraking = false,
-            drawHeadlightBeams = true
+            drawHeadlightBeams = true,
+            focalMult = 6.60f
         )
         return bmp
     }
 }
 
 /**
- * Vektor v2.3.1 Same-Plane 3D Road Car Renderer:
+ * Vektor v2.5.0 Same-Plane 3D Road Car Renderer:
  * - Draws directly inside MapView's own Canvas (via osmdroid Overlay) at exact GPS pixel (px, py).
  * - Mathematically 0.000px drift during pan, fling, pinch-zoom, mapOrientation rotation, and RenderNode 3D tilt!
- * - Ground contact center (0, 0, 0) projects identically to (px, py) with screen-aligned 3D camera + tilt compensation.
- * - Speed-Dynamic Chase Camera pullback + GPS-driven wake particles + zero idle CPU when stationary.
+ * - Ground contact center (0, 0, 0) projects identically to (px, py) with telephoto matched focal length (7.40x).
  */
 class Car3DRoadRenderer(ctx: Context) {
+
+    private val appCtx = ctx.applicationContext
 
     private data class Particle(
         var x: Float,
@@ -860,7 +666,12 @@ class Car3DRoadRenderer(ctx: Context) {
     var active: Boolean = false
         private set
 
+    init {
+        CarAvatarRenderer.init(appCtx)
+    }
+
     fun refreshAppearance(ctx: Context) {
+        CarAvatarRenderer.init(ctx)
         style = AppConfig.getCarAvatarStyle(ctx)
         paintColor = AppConfig.getCarPaintColor(ctx)
         particlesEnabled = AppConfig.isCarParticlesEnabled(ctx)
@@ -885,10 +696,6 @@ class Car3DRoadRenderer(ctx: Context) {
         targetSteerDeg = (bearingDeltaDeg * 0.45f).coerceIn(-14f, 14f)
     }
 
-    /**
-     * Draws the 3D car directly on MapView's canvas at exact GPS pixel (px, py).
-     * Returns true if another animation frame is needed (car moving, steering, or particles alive).
-     */
     fun drawOnRoadPlane(
         canvas: Canvas,
         px: Float,
@@ -921,18 +728,13 @@ class Car3DRoadRenderer(ctx: Context) {
         val rightY = sin(totalYawRad)
 
         canvas.save()
-        // 1. Move local origin (0, 0) to exact road-plane GPS pixel (px, py)
         canvas.translate(px, py)
-        // 2. Undo mapOrientation ONLY around (0, 0) so the 3D chase camera always looks from
-        //    the bottom of the screen while (0, 0) remains invariant at (px, py)
         canvas.rotate(-mapOrientationDeg)
-        // 3. Compensate MapView's GPU rotationX vertical foreshortening around (0, 0) so the car
-        //    stands upright in crisp 3D while its ground point stays nailed to (px, py)
         if (clampedTilt > 1f) {
             canvas.scale(1f, 1f / cosTilt)
         }
 
-        // 1. Wake particles (exhaust + tire dust) in car-local coordinates around (0, 0)
+        // 1. Wake particles (exhaust + tire dust)
         if (particlesEnabled && style != CarAvatarStyle.ARROW) {
             stepAndEmitParticles(dt, carScalePx, backX, backY, rightX, rightY)
             if (particles.isNotEmpty()) drawParticles(canvas)
@@ -959,16 +761,15 @@ class Car3DRoadRenderer(ctx: Context) {
             }
         }
 
-        // 3. Speed-Dynamic 3D Rear-Chase Camera with camTarget locked strictly at (0, 0, 0)
-        //    so world (0, 0, 0) projects mathematically to (0, 0) == exact road pixel (px, py)!
-        val mesh = CarAvatarRenderer.getMesh(style)
+        // 3. Telephoto-Matched 3D Road Camera (focalMult = 7.40f)
+        val mesh = CarAvatarRenderer.getMesh(appCtx, style)
         val pitchAccel = ((targetSpeedKmh - smoothSpeedKmh) * 0.18f).coerceIn(-3.5f, 3.5f)
         val rollTurn = (smoothSteerDeg * 0.32f).coerceIn(-5f, 5f)
         val tiltT = (clampedTilt / 55f).coerceIn(0f, 1f)
         val speedPullback = ((smoothSpeedKmh - 12f) / 78f).coerceIn(0f, 1f)
-        val distMult = 0.88f + speedPullback * 0.34f
-        val camY = (5.40f + (2.40f - 5.40f) * tiltT) * distMult
-        val camZ = (-0.35f + (-4.85f - (-0.35f)) * tiltT) * distMult
+        val distMult = 0.90f + speedPullback * 0.25f
+        val camY = (18.60f + (8.25f - 18.60f) * tiltT) * distMult
+        val camZ = (-1.20f + (-16.70f - (-1.20f)) * tiltT) * distMult
 
         lastAnchor = CarAvatarRenderer.drawMesh3D(
             canvas = canvas,
@@ -984,7 +785,8 @@ class Car3DRoadRenderer(ctx: Context) {
             rollDeg = rollTurn,
             isNight = isNight,
             isBraking = isBraking,
-            drawHeadlightBeams = true
+            drawHeadlightBeams = true,
+            focalMult = 7.40f
         )
 
         canvas.restore()
@@ -998,7 +800,6 @@ class Car3DRoadRenderer(ctx: Context) {
         val anchor = lastAnchor
         val speedNorm = (smoothSpeedKmh / 100f).coerceIn(0f, 1.35f)
 
-        // Emit exhaust smoke only when car is moving (>= 3 km/h) so stationary mode sleeps at 0% CPU
         if (anchor != null && anchor.exhaustPts.isNotEmpty() && smoothSpeedKmh >= 3f) {
             val exhRate = 4.0f + speedNorm * 16f
             exhaustEmitAccum += dt * exhRate
@@ -1136,6 +937,10 @@ class Car3DPreviewView(ctx: Context) : View(ctx) {
         strokeWidth = 2.5f
     }
 
+    init {
+        CarAvatarRenderer.init(ctx)
+    }
+
     fun updateVehicle(newStyle: CarAvatarStyle, newColor: CarPaintColor) {
         style = newStyle
         paintColor = newColor
@@ -1177,38 +982,41 @@ class Car3DPreviewView(ctx: Context) : View(ctx) {
         val dt = if (lastFrameNs == 0L) 0.016f else ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
         lastFrameNs = nowNs
         if (!isDragging) {
-            yawDeg = (yawDeg + dt * 28f) % 360f
+            yawDeg = (yawDeg + dt * 26f) % 360f
         }
 
         val cx = w * 0.5f
-        val cy = h * 0.56f
+        val cy = h * 0.58f
         val r = min(w, h) * 0.46f
+        val accent = paintColor.accentHex
         bgPaint.shader = RadialGradient(
             cx, cy + h * 0.14f, r * 1.15f,
-            Color.argb(65, Color.red(paintColor.accentHex), Color.green(paintColor.accentHex), Color.blue(paintColor.accentHex)),
+            Color.argb(65, Color.red(accent), Color.green(accent), Color.blue(accent)),
             Color.TRANSPARENT, Shader.TileMode.CLAMP
         )
         canvas.drawOval(RectF(cx - r * 1.2f, cy + h * 0.04f, cx + r * 1.2f, cy + h * 0.36f), bgPaint)
         bgPaint.shader = null
 
-        ringPaint.color = Color.argb(75, Color.red(paintColor.accentHex), Color.green(paintColor.accentHex), Color.blue(paintColor.accentHex))
+        ringPaint.color = Color.argb(75, Color.red(accent), Color.green(accent), Color.blue(accent))
         canvas.drawOval(RectF(cx - r * 0.92f, cy + h * 0.09f, cx + r * 0.92f, cy + h * 0.31f), ringPaint)
 
+        // Telephoto showroom turntable camera (focalMult = 6.20f) so car looks natural & crisp!
         CarAvatarRenderer.drawMesh3D(
             canvas = canvas,
-            mesh = CarAvatarRenderer.getMesh(style),
+            mesh = CarAvatarRenderer.getMesh(context, style),
             paintColor = paintColor,
             centerX = cx,
             centerY = cy,
-            scalePx = min(w, h) * 0.44f,
-            camPos = CarAvatarRenderer.Vec3(0f, 2.35f, -4.65f),
-            camTarget = CarAvatarRenderer.Vec3(0f, 0.52f, 0f),
+            scalePx = min(w, h) * 0.43f,
+            camPos = CarAvatarRenderer.Vec3(0f, 6.2f, -13.6f),
+            camTarget = CarAvatarRenderer.Vec3(0f, 0.55f, 0f),
             yawDeg = yawDeg,
             pitchDeg = 0f,
             rollDeg = 0f,
             isNight = true,
             isBraking = false,
-            drawHeadlightBeams = false
+            drawHeadlightBeams = false,
+            focalMult = 6.20f
         )
 
         if (isAttachedToWindow && visibility == VISIBLE) {

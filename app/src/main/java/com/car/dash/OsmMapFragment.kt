@@ -1,5 +1,6 @@
 package com.car.dash
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
@@ -242,10 +243,29 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var pendingRoute: ActiveRouteData? = null
     private var isNavigating = false
     private var isOverviewMode = false
+    private data class ChaseCamPreset(
+        val label: String,
+        val baseZoom: Double,
+        val tiltDeg: Float,
+        val anchorY: Float
+    )
+    // Game-style 'C' camera toggle presets (GPS button cycles: Close -> Medium -> Far -> Zoom Out)
+    private val cameraPresets = listOf(
+        ChaseCamPreset("Close", 19.3, 46f, 0.62f),
+        ChaseCamPreset("Medium", 18.1, 38f, 0.65f),
+        ChaseCamPreset("Far", 16.8, 28f, 0.70f),
+        ChaseCamPreset("Zoom Out", 15.5, 0f, 0.50f)
+    )
+    private var activeCamPresetIdx = 0
     private var is3DChaseActive = false
-    private var userTiltDeg = 0f
-    private var activeAnchorYRatio = 0.60f
+    private var userTiltDeg = 46f
+    private var activeAnchorYRatio = 0.62f
     private val carProjPt = Point()
+    // Temporary unlock while user pans/rotates/zooms -> smoothly auto-relocks behind car after 3.5s!
+    private var userExploringMap = false
+    private var orientationAnim: ValueAnimator? = null
+    private val autoRelockHandler = Handler(Looper.getMainLooper())
+    private val autoRelockRunnable = Runnable { performAutoRelockToCar() }
     @Volatile private var lastNonHwGpsMs: Long = 0L
     @Volatile private var hasDeviceHwGps: Boolean = true
     @Volatile private var locationListenersActive: Boolean = false
@@ -461,7 +481,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapView = MapView(ctx).apply {
             setMultiTouchControls(true)
             isTilesScaledToDpi = true
-            controller.setZoom(16.8)
+            controller.setZoom(cameraPresets[activeCamPresetIdx].baseZoom)
             controller.setCenter(GeoPoint(currentLat, currentLon))
         }
 
@@ -543,54 +563,103 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         var twoFingerDown = false
         var tiltGestureLocked = false
+        var rotateGestureActive = false
         var startY0 = 0f
         var startY1 = 0f
         var startSpan = 0f
         var prevMidY = 0f
+        var startAngleDeg = 0f
+        var prevAngleDeg = 0f
         mapView.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // Temporarily unlock camera while user interacts; auto-relocks 3.5s after release
+                    userExploringMap = true
+                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
+                    orientationAnim?.cancel()
+                }
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    userExploringMap = true
+                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
+                    orientationAnim?.cancel()
                     if (ev.pointerCount == 2) {
                         twoFingerDown = true
                         tiltGestureLocked = false
+                        rotateGestureActive = false
                         startY0 = ev.getY(0)
                         startY1 = ev.getY(1)
                         prevMidY = (startY0 + startY1) * 0.5f
-                        startSpan = kotlin.math.hypot((ev.getX(0) - ev.getX(1)).toDouble(), (startY0 - startY1).toDouble()).toFloat()
+                        val dx = (ev.getX(1) - ev.getX(0)).toDouble()
+                        val dy = (startY1 - startY0).toDouble()
+                        startSpan = kotlin.math.hypot(dx, dy).toFloat()
+                        startAngleDeg = Math.toDegrees(atan2(dy, dx)).toFloat()
+                        prevAngleDeg = startAngleDeg
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    userExploringMap = true
+                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
                     if (twoFingerDown && ev.pointerCount == 2) {
                         val y0 = ev.getY(0)
                         val y1 = ev.getY(1)
                         val midY = (y0 + y1) * 0.5f
-                        val span = kotlin.math.hypot((ev.getX(0) - ev.getX(1)).toDouble(), (y0 - y1).toDouble()).toFloat()
-                        if (!tiltGestureLocked) {
+                        val dx = (ev.getX(1) - ev.getX(0)).toDouble()
+                        val dy = (y1 - y0).toDouble()
+                        val span = kotlin.math.hypot(dx, dy).toFloat()
+                        val curAngleDeg = Math.toDegrees(atan2(dy, dx)).toFloat()
+                        val dAngle = wrapAngleDeltaDeg(curAngleDeg - prevAngleDeg)
+                        val totalAngle = abs(wrapAngleDeltaDeg(curAngleDeg - startAngleDeg))
+
+                        if (!tiltGestureLocked && !rotateGestureActive) {
                             val totalDy0 = y0 - startY0
                             val totalDy1 = y1 - startY1
                             val totalMidDy = (totalDy0 + totalDy1) * 0.5f
-                            val totalDSpan = kotlin.math.abs(span - startSpan)
+                            val totalDSpan = abs(span - startSpan)
                             val slop = 14f * resources.displayMetrics.density
-                            if (kotlin.math.abs(totalMidDy) > slop && totalDy0 * totalDy1 > 0f && kotlin.math.abs(totalMidDy) > totalDSpan * 1.35f) {
+                            if (abs(totalMidDy) > slop && totalDy0 * totalDy1 > 0f && abs(totalMidDy) > totalDSpan * 1.35f && totalAngle < 12f) {
                                 tiltGestureLocked = true
                                 prevMidY = midY
+                            } else if (totalAngle > 3.5f) {
+                                rotateGestureActive = true
                             }
                         }
+
                         if (tiltGestureLocked) {
                             val dMidY = midY - prevMidY
                             userTiltDeg = (userTiltDeg - dMidY * 0.24f).coerceIn(0f, 55f)
                             applyTiltAngle(userTiltDeg, animate = false)
                             prevMidY = midY
+                            prevAngleDeg = curAngleDeg
                             return@setOnTouchListener true
                         }
+
+                        if (rotateGestureActive && abs(dAngle) > 0.15f) {
+                            // Smooth live 2-finger rotation (works simultaneously with pinch-zoom!)
+                            mapView.mapOrientation = ((mapView.mapOrientation + dAngle) % 360f + 360f) % 360f
+                            mapView.invalidate()
+                        }
                         prevMidY = midY
+                        prevAngleDeg = curAngleDeg
                     }
                 }
-                MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_POINTER_UP -> {
                     val wasLocked = tiltGestureLocked
                     if (ev.pointerCount <= 2) {
                         twoFingerDown = false
                         tiltGestureLocked = false
+                        rotateGestureActive = false
+                    }
+                    if (wasLocked) return@setOnTouchListener true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val wasLocked = tiltGestureLocked
+                    twoFingerDown = false
+                    tiltGestureLocked = false
+                    rotateGestureActive = false
+                    // Schedule smooth auto-relock behind car 3.5 seconds after user lets go!
+                    if (!isOverviewMode) {
+                        autoRelockHandler.removeCallbacks(autoRelockRunnable)
+                        autoRelockHandler.postDelayed(autoRelockRunnable, 3500L)
                     }
                     if (wasLocked) return@setOnTouchListener true
                 }
@@ -874,7 +943,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnLongClickListener { showSavePlaceDialog("work", "Work"); true }
         }
         val btnCng = makeIconBtn(ctx, R.drawable.ic_fuel, "CNG / Fuel") { searchAndPreview("CNG Petrol Pump") }
-        val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Recenter") { recenterOnActiveLocation(showSourceToast = true) }
+        val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Toggle / Recenter") { handleCameraOrRecenterTap() }
 
         btnTrafficToggle = Button(ctx).apply {
             isAllCaps = false
@@ -901,10 +970,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             minHeight = 0
             minimumHeight = 0
             setOnClickListener {
-                val next = if (activeProvider == MapProvider.GOOGLE_SATELLITE) {
-                    MapProvider.GOOGLE_TRAFFIC
-                } else {
-                    MapProvider.GOOGLE_SATELLITE
+                val next = when (activeProvider) {
+                    MapProvider.GOOGLE_SATELLITE -> MapProvider.GOOGLE_TRAFFIC
+                    MapProvider.OPEN_FREE_MAP -> MapProvider.GOOGLE_TRAFFIC
+                    else -> MapProvider.GOOGLE_SATELLITE
                 }
                 AppConfig.setMapProvider(ctx, next)
                 applyMapProvider(next, forceReload = true)
@@ -913,6 +982,21 @@ class OsmMapFragment : Fragment(), LocationListener {
                     if (next == MapProvider.GOOGLE_SATELLITE) "Satellite View" else "Road View",
                     Toast.LENGTH_SHORT
                 ).show()
+            }
+            setOnLongClickListener {
+                val next = if (activeProvider == MapProvider.OPEN_FREE_MAP) {
+                    MapProvider.GOOGLE_TRAFFIC
+                } else {
+                    MapProvider.OPEN_FREE_MAP
+                }
+                AppConfig.setMapProvider(ctx, next)
+                applyMapProvider(next, forceReload = true)
+                Toast.makeText(
+                    ctx,
+                    if (next == MapProvider.OPEN_FREE_MAP) "3D Vector Map (Upright Text)" else "Google Road View",
+                    Toast.LENGTH_SHORT
+                ).show()
+                true
             }
         }
 
@@ -992,7 +1076,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         applyMapProvider(AppConfig.getMapProvider(ctx), forceReload = true)
         applyAppearance()
         mapView.post {
-            applyNav3DTiltMode(false)
+            applyCameraPreset(activeCamPresetIdx, animate = false, showToast = false)
             scheduleGlassBackdropRefresh(immediate = true)
         }
         updateTrafficChipLabel()
@@ -1005,16 +1089,114 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     // ==================== SPEED-DYNAMIC 3D PERSPECTIVE TILT + CHASE CAMERA ====================
 
+    private fun wrapAngleDeltaDeg(delta: Float): Float {
+        var d = ((delta + 180f) % 360f + 360f) % 360f - 180f
+        if (d < -180f) d += 360f
+        return d
+    }
+
+    private fun animateMapOrientationTo(targetDeg: Float, durationMs: Long = 420L) {
+        if (!isAdded || !::mapView.isInitialized) return
+        val start = mapView.mapOrientation
+        val normalizedTarget = ((targetDeg % 360f) + 360f) % 360f
+        val delta = wrapAngleDeltaDeg(normalizedTarget - start)
+        if (abs(delta) < 0.8f) {
+            mapView.mapOrientation = normalizedTarget
+            mapView.invalidate()
+            return
+        }
+        orientationAnim?.cancel()
+        orientationAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            addUpdateListener { anim ->
+                if (!isAdded || userExploringMap) {
+                    anim.cancel()
+                    return@addUpdateListener
+                }
+                val f = anim.animatedValue as Float
+                mapView.mapOrientation = ((start + delta * f) % 360f + 360f) % 360f
+                mapView.invalidate()
+            }
+            start()
+        }
+    }
+
     /**
-     * Continuous speed-dynamic chase camera:
-     * - Slow (0-12 km/h): zoomed close behind the car (18.8, anchorY 0.60)
-     * - Fast (90+ km/h): pulled far back & car shifted lower (16.0, anchorY 0.74) so upcoming turns appear early!
+     * Continuous speed-dynamic chase camera anchored on the active camera preset:
+     * - Slow (0-12 km/h): stays zoomed close at active preset baseZoom (e.g. 19.3 on Close!)
+     * - Fast (90+ km/h): smoothly pulls back up to -2.0 zoom levels & lowers car anchor so upcoming turns appear early!
      */
     private fun computeDynamicChaseParams(speedKmh: Int): Pair<Double, Float> {
+        val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
         val t = ((speedKmh - 12f) / 78f).coerceIn(0f, 1f)
-        val targetZoom = 18.8 - t * 2.8
-        val anchorY = 0.60f + t * 0.14f
+        val zoomPullback = if (preset.tiltDeg <= 1f) t * 1.2 else t * 2.0
+        val targetZoom = (preset.baseZoom - zoomPullback).coerceIn(14.5, 19.8)
+        val anchorY = if (preset.tiltDeg <= 1f) 0.50f else (preset.anchorY + t * 0.10f).coerceAtMost(0.75f)
         return targetZoom to anchorY
+    }
+
+    private fun applyCameraPreset(idx: Int, animate: Boolean, showToast: Boolean) {
+        if (!isAdded || !::mapView.isInitialized) return
+        activeCamPresetIdx = ((idx % cameraPresets.size) + cameraPresets.size) % cameraPresets.size
+        val preset = cameraPresets[activeCamPresetIdx]
+        val (dynZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+        userTiltDeg = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg else 0f
+
+        if (mapView.isVisible) {
+            userExploringMap = false
+            autoRelockHandler.removeCallbacks(autoRelockRunnable)
+            myLocationOverlay?.enableFollowLocation()
+            applyTiltAngle(userTiltDeg, animate = animate)
+            mapView.controller.setZoom(dynZoom)
+            mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
+            if (isNavigating || currentSpeedKmh >= 4) {
+                animateMapOrientationTo(-currentBearing, durationMs = if (animate) 380L else 0L)
+            }
+            scheduleGlassBackdropRefresh(immediate = true)
+        } else if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
+            val pitch = preset.tiltDeg.coerceIn(0f, 60f)
+            val z = (dynZoom - 0.6).coerceIn(14.0, 19.0)
+            webMapView?.evaluateJavascript("window.applyCamPreset && window.applyCamPreset($z, $pitch, $currentLat, $currentLon);", null)
+        }
+
+        if (showToast && isAdded) {
+            Toast.makeText(requireContext(), "Camera: ${preset.label}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun handleCameraOrRecenterTap() {
+        if (!isAdded) return
+        if (isNavigating && isOverviewMode) {
+            isOverviewMode = false
+            btnRouteOverview.text = "Overview"
+            applyCameraPreset(activeCamPresetIdx, animate = true, showToast = true)
+            return
+        }
+        val wasUnlocked = userExploringMap || (mapView.isVisible && myLocationOverlay?.isFollowLocationEnabled != true)
+        if (wasUnlocked) {
+            // 1st tap while panned/rotated away: immediately snap & lock back behind car!
+            applyCameraPreset(activeCamPresetIdx, animate = true, showToast = true)
+        } else {
+            // Already locked on car: cycle like game 'C' camera button (Close -> Medium -> Far -> Zoom Out -> Close)!
+            applyCameraPreset((activeCamPresetIdx + 1) % cameraPresets.size, animate = true, showToast = true)
+        }
+    }
+
+    private fun performAutoRelockToCar() {
+        if (!isAdded || isOverviewMode || !::mapView.isInitialized || !mapView.isVisible) return
+        userExploringMap = false
+        myLocationOverlay?.enableFollowLocation()
+        val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
+        val (dynZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+        userTiltDeg = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg else 0f
+        applyTiltAngle(userTiltDeg, animate = true)
+        mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
+        if (abs(mapView.zoomLevelDouble - dynZoom) > 0.25) {
+            mapView.controller.setZoom(dynZoom)
+        }
+        val targetOrient = if (isNavigating || currentSpeedKmh >= 4) -currentBearing else 0f
+        animateMapOrientationTo(targetOrient, durationMs = 450L)
+        scheduleGlassBackdropRefresh(immediate = true)
     }
 
     private fun bringCar3DOverlayToTop() {
@@ -1473,13 +1655,19 @@ class OsmMapFragment : Fragment(), LocationListener {
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         val isSat = (activeProvider == MapProvider.GOOGLE_SATELLITE)
-        btnSatToggle.text = if (isSat) "Sat ON" else "Sat"
-        btnSatToggle.background = if (isSat) {
+        val isVec = (activeProvider == MapProvider.OPEN_FREE_MAP)
+        btnSatToggle.text = when {
+            isSat -> "Sat ON"
+            isVec -> "3D Vec"
+            else -> "Sat"
+        }
+        val highlight = isSat || isVec
+        btnSatToggle.background = if (highlight) {
             AppConfig.roundedBg(ctx, p.primary, 18)
         } else {
             AppConfig.frostedOverlayBg(ctx, btnSatToggle, glassBackdrop, p, 18)
         }
-        btnSatToggle.setTextColor(if (isSat) p.onPrimary else p.textPrimary)
+        btnSatToggle.setTextColor(if (highlight) p.onPrimary else p.textPrimary)
     }
 
     private fun showSavePlaceDialog(key: String, label: String) {
@@ -1666,7 +1854,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val isWebMap = provider == MapProvider.OPEN_FREE_MAP
         val trafficOn = AppConfig.isTrafficLayerEnabled(ctx)
         btnTrafficToggle.isVisible = !isWebMap
-        btnSatToggle.isVisible = !isWebMap
+        btnSatToggle.isVisible = true
         updateSatChipStyle()
 
         if (!isWebMap) {
@@ -1738,20 +1926,47 @@ class OsmMapFragment : Fragment(), LocationListener {
               <script>
                 const map = new maplibregl.Map({
                   container: 'map', style: '$styleUrl',
-                  center: [$currentLon, $currentLat], zoom: 16.5, pitch: 55, bearing: 0, antialias: true
+                  center: [$currentLon, $currentLat], zoom: 18.2, pitch: 48, bearing: 0, antialias: true
                 });
                 const dotEl = document.createElement('div');
                 dotEl.className = 'car-dot';
                 const carMarker = new maplibregl.Marker({ element: dotEl }).setLngLat([$currentLon, $currentLat]).addTo(map);
                 let destMarker = null;
-                window.updateCarLocation = function(lat, lon) {
+                let lastLat = $currentLat, lastLon = $currentLon, lastBearing = 0;
+                let presetZoom = 18.2, presetPitch = 48;
+                let userExploring = false, relockTimer = null;
+                function scheduleRelock() {
+                  if (relockTimer) clearTimeout(relockTimer);
+                  relockTimer = setTimeout(() => {
+                    userExploring = false;
+                    map.easeTo({ center: [lastLon, lastLat], bearing: lastBearing, zoom: presetZoom, pitch: presetPitch, duration: 650 });
+                  }, 3500);
+                }
+                ['dragstart', 'rotatestart', 'pitchstart', 'zoomstart'].forEach(ev => {
+                  map.on(ev, (e) => { if (e && e.originalEvent) { userExploring = true; if (relockTimer) clearTimeout(relockTimer); } });
+                });
+                ['dragend', 'rotateend', 'pitchend', 'zoomend'].forEach(ev => {
+                  map.on(ev, (e) => { if (e && e.originalEvent) scheduleRelock(); });
+                });
+                window.applyCamPreset = function(z, p, lat, lon) {
+                  presetZoom = z; presetPitch = p;
+                  if (typeof lat === 'number') { lastLat = lat; lastLon = lon; }
+                  userExploring = false;
+                  if (relockTimer) clearTimeout(relockTimer);
+                  map.easeTo({ center: [lastLon, lastLat], zoom: presetZoom, pitch: presetPitch, bearing: lastBearing, duration: 500 });
+                };
+                window.updateCarLocation = function(lat, lon, bearing) {
+                  lastLat = lat; lastLon = lon;
+                  if (typeof bearing === 'number') lastBearing = bearing;
                   carMarker.setLngLat([lon, lat]);
-                  map.easeTo({ center: [lon, lat], duration: 700 });
+                  if (!userExploring) {
+                    map.easeTo({ center: [lon, lat], bearing: lastBearing, duration: 700 });
+                  }
                 };
                 window.flyToDest = function(lat, lon) {
                   if (destMarker) destMarker.remove();
                   destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat([lon, lat]).addTo(map);
-                  map.flyTo({ center: [lon, lat], zoom: 16.5, pitch: 55, duration: 900 });
+                  map.flyTo({ center: [lon, lat], zoom: 16.5, pitch: 50, duration: 900 });
                 };
               </script>
             </body>
@@ -2394,65 +2609,55 @@ class OsmMapFragment : Fragment(), LocationListener {
         val pt = GeoPoint(lat, lon)
         if (mapView.isVisible) {
             if (isNavigating) {
-                if (!isOverviewMode) {
+                if (!isOverviewMode && !userExploringMap) {
                     mapView.controller.animateTo(pt)
                     if (currentSpeedKmh >= 4) {
                         mapView.mapOrientation = -effectiveBearing
                     }
-                    // Smooth speed-dynamic chase camera (18.8 slow -> 16.0 fast) + car anchor pullback
                     val (targetZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
                     val curZ = mapView.zoomLevelDouble
                     val diff = targetZoom - curZ
                     if (abs(diff) > 0.08) {
-                        mapView.controller.setZoom((curZ + diff * 0.25).coerceIn(15.5, 19.2))
+                        mapView.controller.setZoom((curZ + diff * 0.28).coerceIn(14.5, 19.8))
                     }
                     updateDynamicChaseAnchor(currentSpeedKmh)
                 }
                 updateTurnByTurnProgress(pt)
-            } else {
+            } else if (!userExploringMap) {
                 val followOn = myLocationOverlay?.isFollowLocationEnabled == true
                 if (!hasCenteredOnLiveFix || (followOn && priority >= 4)) {
                     hasCenteredOnLiveFix = true
                     mapView.controller.animateTo(pt)
                 }
-                // Free-cruise speed-dynamic chase camera locked behind car while driving!
-                if (followOn && is3DChaseActive && currentSpeedKmh >= 6) {
-                    if (userTiltDeg < 26f) {
-                        userTiltDeg = 36f
-                        applyTiltAngle(userTiltDeg, animate = true)
+                // Speed-dynamic zoom & heading behind car (zoomed IN close at low speed, smoothly pulls back at high speed!)
+                if (followOn && is3DChaseActive) {
+                    if (currentSpeedKmh >= 4) {
+                        mapView.mapOrientation = -effectiveBearing
                     }
-                    mapView.mapOrientation = -effectiveBearing
                     val (targetZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
                     val curZ = mapView.zoomLevelDouble
                     val diff = targetZoom - curZ
                     if (abs(diff) > 0.08) {
-                        mapView.controller.setZoom((curZ + diff * 0.22).coerceIn(15.5, 19.2))
+                        mapView.controller.setZoom((curZ + diff * 0.26).coerceIn(14.5, 19.8))
                     }
                     updateDynamicChaseAnchor(currentSpeedKmh)
                 }
             }
             scheduleGlassBackdropRefresh()
         } else if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            webMapView?.evaluateJavascript("window.updateCarLocation && window.updateCarLocation($lat, $lon);", null)
+            val brg = if (currentSpeedKmh >= 4) effectiveBearing else 0f
+            webMapView?.evaluateJavascript("window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg);", null)
         }
     }
 
     private fun recenterOnActiveLocation(showSourceToast: Boolean) {
-        val pt = GeoPoint(currentLat, currentLon)
-        if (mapView.isVisible) {
-            if (isNavigating && isOverviewMode) {
-                isOverviewMode = false
-                btnRouteOverview.text = "Overview"
-                applyNav3DTiltMode(true)
-            }
-            mapView.controller.animateTo(pt)
-            val (chaseZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-            mapView.controller.setZoom(if (isNavigating || currentSpeedKmh >= 6) chaseZoom else 17.6)
-            myLocationOverlay?.enableFollowLocation()
-            scheduleGlassBackdropRefresh(immediate = true)
-        } else if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            webMapView?.evaluateJavascript("window.updateCarLocation && window.updateCarLocation($currentLat, $currentLon);", null)
+        userExploringMap = false
+        autoRelockHandler.removeCallbacks(autoRelockRunnable)
+        if (isNavigating && isOverviewMode) {
+            isOverviewMode = false
+            btnRouteOverview.text = "Overview"
         }
+        applyCameraPreset(activeCamPresetIdx, animate = true, showToast = false)
         if (showSourceToast && isAdded) {
             val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
             if (lm != null && !lm.isLocationEnabled && (System.currentTimeMillis() - lastHotspotGpsMs) >= 10_000L) {
@@ -2952,6 +3157,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     override fun onDestroyView() {
         super.onDestroyView()
         glassHandler.removeCallbacksAndMessages(null)
+        autoRelockHandler.removeCallbacksAndMessages(null)
+        orientationAnim?.cancel()
         hotspotTcpJob?.cancel()
         hotspotUdpJob?.cancel()
         placeSuggestJob?.cancel()
