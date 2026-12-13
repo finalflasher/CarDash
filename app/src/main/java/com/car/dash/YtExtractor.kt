@@ -97,7 +97,7 @@ object YtExtractor {
     }
 
     private fun extractVideoId(ytUrl: String): String? {
-        val regex = Regex("(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})")
+        val regex = Regex("(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})")
         return regex.find(ytUrl)?.groupValues?.getOrNull(1)
     }
 
