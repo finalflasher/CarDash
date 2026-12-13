@@ -11,11 +11,23 @@ android {
         applicationId = "com.car.dash"
         minSdk = 28
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.2.1"
+    }
+
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("cardash.p12")
+            storePassword = "cardash123"
+            keyAlias = "cardash"
+            keyPassword = "cardash123"
+        }
     }
 
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
