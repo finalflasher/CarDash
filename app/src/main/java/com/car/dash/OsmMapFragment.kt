@@ -14,15 +14,21 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -31,14 +37,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.cachemanager.CacheManager
+import org.osmdroid.tileprovider.tilesource.ITileSource
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
 import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URLEncoder
 import kotlin.math.roundToInt
 
@@ -57,6 +69,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var myLocationOverlay: MyLocationNewOverlay? = null
     private var routeLine: Polyline? = null
     private var destMarker: Marker? = null
+    private var activeProvider: MapProvider? = null
+    private var hotspotGpsJob: Job? = null
     private val http = OkHttpClient()
 
     override fun onCreateView(
@@ -77,7 +91,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         val root = FrameLayout(ctx)
 
         mapView = MapView(ctx).apply {
-            setTileSource(TileSourceFactory.MAPNIK)
             setMultiTouchControls(true)
             isTilesScaledToDpi = true
             controller.setZoom(15.5)
@@ -90,7 +103,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         mapView.overlays.add(myLocationOverlay)
 
-        // Material You Pill Search Bar
+        // Search Bar with Vector Icons
         searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -101,31 +114,33 @@ class OsmMapFragment : Fragment(), LocationListener {
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setOnEditorActionListener { _, actionId, _ ->
+            setOnEditorActionListener { v, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    hideKeyboard(v)
                     searchAndRoute(text.toString())
                     true
                 } else false
             }
         }
-        val btnMic = makeChipBtn(ctx, "🎤") {
+        val btnMic = makeIconBtn(ctx, R.drawable.ic_mic, "Voice Search") {
             (activity as? MainActivity)?.startVoiceInput { spoken ->
                 searchInput.setText(spoken)
                 searchAndRoute(spoken)
             }
         }
-        val btnGo = makeChipBtn(ctx, "Go") {
+        val btnGo = makeIconBtn(ctx, R.drawable.ic_search, "Search") {
+            hideKeyboard(searchInput)
             searchAndRoute(searchInput.text.toString())
         }
         searchBar.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        searchBar.addView(btnMic, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        searchBar.addView(btnMic, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply {
             marginStart = AppConfig.dp(ctx, 6)
         })
-        searchBar.addView(btnGo, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        searchBar.addView(btnGo, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply {
             marginStart = AppConfig.dp(ctx, 6)
         })
 
-        // Material You Speedometer Pill
+        // Speedometer
         speedCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -135,37 +150,36 @@ class OsmMapFragment : Fragment(), LocationListener {
         speedCard.addView(speedText)
         speedCard.addView(unitText)
 
-        etaBanner = TextView(ctx).apply {
-            visibility = View.GONE
-        }
+        etaBanner = TextView(ctx).apply { visibility = View.GONE }
 
-        // Bottom Quick Stops
+        // Bottom Quick Action Row (Minimalistic Vector Icons)
         quickRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val btnHome = makeChipBtn(ctx, "🏠 Home") {
+        val btnHome = makeIconBtn(ctx, R.drawable.ic_home, "Home") {
             searchAndRoute(AppConfig.getSavedPlace(ctx, "home", "Gaur City 2, Greater Noida"))
         }
-        val btnWork = makeChipBtn(ctx, "💼 Work") {
+        val btnWork = makeIconBtn(ctx, R.drawable.ic_work, "Work") {
             searchAndRoute(AppConfig.getSavedPlace(ctx, "work", "Noida Sector 62"))
         }
-        val btnCng = makeChipBtn(ctx, "⛽ CNG") {
+        val btnCng = makeIconBtn(ctx, R.drawable.ic_fuel, "CNG") {
             searchAndRoute("CNG Station near me")
         }
-        val btnCache = makeChipBtn(ctx, "⬇ Offline") {
+        val btnCache = makeIconBtn(ctx, R.drawable.ic_download, "Offline Cache") {
             cacheCurrentAreaOffline()
         }
-        val btnRecenter = makeChipBtn(ctx, "◎") {
+        val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Recenter") {
             myLocationOverlay?.myLocation?.let { loc ->
                 mapView.controller.animateTo(loc)
                 mapView.controller.setZoom(16.5)
             }
             myLocationOverlay?.enableFollowLocation()
         }
+        val chipSz = AppConfig.dp(ctx, 40)
         listOf(btnHome, btnWork, btnCng, btnCache, btnRecenter).forEachIndexed { idx, b ->
-            quickRow.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                if (idx > 0) marginStart = AppConfig.dp(ctx, 6)
+            quickRow.addView(b, LinearLayout.LayoutParams(chipSz, chipSz).apply {
+                if (idx > 0) marginStart = AppConfig.dp(ctx, 8)
             })
         }
 
@@ -199,19 +213,110 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         )
 
+        applyMapProvider(AppConfig.getMapProvider(ctx))
         applyAppearance()
         startGpsUpdates()
+        restartHotspotGpsIfEnabled()
         return root
     }
 
-    private fun makeChipBtn(ctx: Context, label: String, onClick: () -> Unit): Button {
-        return Button(ctx).apply {
-            text = label
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
+    private fun hideKeyboard(v: View) {
+        val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(v.windowToken, 0)
+        v.clearFocus()
+    }
+
+    private fun makeIconBtn(ctx: Context, resId: Int, desc: String, onClick: () -> Unit): ImageButton {
+        return ImageButton(ctx).apply {
+            setImageResource(resId)
+            contentDescription = desc
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 8, false))
             setOnClickListener { onClick() }
         }
+    }
+
+    /**
+     * Switches Map Engine cleanly: offloads & clears previous tile cache so old map never lags in background.
+     */
+    fun applyMapProvider(provider: MapProvider) {
+        if (!::mapView.isInitialized || activeProvider == provider) return
+        activeProvider = provider
+        // Offload previous map tiles from memory
+        mapView.tileProvider.clearTileCache()
+
+        val tileSource: ITileSource = when (provider) {
+            MapProvider.OSM_STANDARD -> TileSourceFactory.MAPNIK
+            MapProvider.CARTO_VOYAGER -> XYTileSource(
+                "CartoVoyager", 0, 19, 256, ".png",
+                arrayOf("https://a.basemaps.cartocdn.com/rastertiles/voyager/", "https://b.basemaps.cartocdn.com/rastertiles/voyager/")
+            )
+            MapProvider.ESRI_STREET -> XYTileSource(
+                "EsriStreet", 0, 18, 256, ".png",
+                arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/")
+            )
+            MapProvider.OPEN_TOPO -> TileSourceFactory.OpenTopo
+        }
+        mapView.setTileSource(tileSource)
+        mapView.invalidate()
+    }
+
+    /**
+     * Hotspot Phone GPS Bridge: connects to phone's NMEA TCP server over hotspot (e.g. ShareGPS / GPS2IP)
+     * to get accurate live coordinates + speed even when tablet/headunit has weak or no GPS.
+     */
+    fun restartHotspotGpsIfEnabled() {
+        hotspotGpsJob?.cancel()
+        if (!isAdded || !AppConfig.isHotspotGpsEnabled(requireContext())) return
+        val ep = AppConfig.getHotspotGpsEndpoint(requireContext())
+        val host = ep.substringBefore(":").trim()
+        val port = ep.substringAfter(":", "11123").toIntOrNull() ?: 11123
+
+        hotspotGpsJob = lifecycleScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                try {
+                    Socket().use { sock ->
+                        sock.connect(InetSocketAddress(host, port), 4000)
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        while (isActive) {
+                            val line = reader.readLine() ?: break
+                            if (line.startsWith("\$GPRMC") || line.startsWith("\$GNRMC")) {
+                                parseNmeaRmc(line)?.let { (pt, kmh) ->
+                                    withContext(Dispatchers.Main) {
+                                        speedText.text = kmh.toString()
+                                        mapView.controller.animateTo(pt)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    delay(5000)
+                }
+            }
+        }
+    }
+
+    private fun parseNmeaRmc(sentence: String): Pair<GeoPoint, Int>? {
+        val parts = sentence.split(",")
+        if (parts.size < 8 || parts[2] != "A") return null
+        val latRaw = parts[3].toDoubleOrNull() ?: return null
+        val latDir = parts[4]
+        val lonRaw = parts[5].toDoubleOrNull() ?: return null
+        val lonDir = parts[6]
+        val knots = parts[7].toDoubleOrNull() ?: 0.0
+
+        val latDeg = (latRaw / 100).toInt()
+        val latMin = latRaw - (latDeg * 100)
+        var lat = latDeg + (latMin / 60.0)
+        if (latDir == "S") lat = -lat
+
+        val lonDeg = (lonRaw / 100).toInt()
+        val lonMin = lonRaw - (lonDeg * 100)
+        var lon = lonDeg + (lonMin / 60.0)
+        if (lonDir == "W") lon = -lon
+
+        return Pair(GeoPoint(lat, lon), (knots * 1.852).roundToInt().coerceAtLeast(0))
     }
 
     fun applyAppearance() {
@@ -234,15 +339,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         mapView.invalidate()
 
-        val cardBg = if (p.isDark) 0xE6181D26.toInt() else 0xF2FFFFFF.toInt()
-        val chipH = AppConfig.dp(ctx, 36)
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
-        searchBar.background = AppConfig.roundedBg(ctx, cardBg, 22, p.outline)
+        searchBar.background = AppConfig.surfaceBg(ctx, p, 22)
         searchBar.setPadding(padH, padV, padH, padV)
 
-        speedCard.background = AppConfig.roundedBg(ctx, cardBg, 20, p.outline)
+        speedCard.background = AppConfig.surfaceBg(ctx, p, 20)
         speedCard.setPadding(AppConfig.dp(ctx, 14), padV, AppConfig.dp(ctx, 14), padV)
 
         etaBanner.background = AppConfig.roundedBg(ctx, 0xEE15803D.toInt(), 18)
@@ -264,26 +367,26 @@ class OsmMapFragment : Fragment(), LocationListener {
         unitText.textSize = AppConfig.sp(ctx, 11f)
         unitText.typeface = tf
 
+        val chipSz = AppConfig.dp(ctx, 40)
         for (i in 0 until quickRow.childCount) {
-            (quickRow.getChildAt(i) as? Button)?.apply {
-                background = AppConfig.roundedBg(ctx, cardBg, 18, p.outline)
-                setTextColor(p.textPrimary)
-                textSize = AppConfig.sp(ctx, 12.5f)
-                typeface = tfBold
-                minHeight = chipH
-                minimumHeight = chipH
-                setPadding(padH, padV, padH, padV)
+            (quickRow.getChildAt(i) as? ImageButton)?.apply {
+                background = AppConfig.surfaceBg(ctx, p, 20)
+                setColorFilter(p.textPrimary)
+                layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
+                    width = chipSz
+                    height = chipSz
+                }
             }
         }
+        val sBtnSz = AppConfig.dp(ctx, 36)
         for (i in 1 until searchBar.childCount) {
-            (searchBar.getChildAt(i) as? Button)?.apply {
+            (searchBar.getChildAt(i) as? ImageButton)?.apply {
                 background = AppConfig.roundedBg(ctx, p.primary, 18)
-                setTextColor(p.onPrimary)
-                textSize = AppConfig.sp(ctx, 13f)
-                typeface = tfBold
-                minHeight = chipH
-                minimumHeight = chipH
-                setPadding(padH, padV, padH, padV)
+                setColorFilter(p.onPrimary)
+                layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
+                    width = sBtnSz
+                    height = sBtnSz
+                }
             }
         }
     }
@@ -394,6 +497,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         try {
             locationManager = requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             locationManager?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, this)
+            locationManager?.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, this)
         } catch (_: Exception) {
         }
     }
@@ -415,6 +519,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     override fun onDestroyView() {
         super.onDestroyView()
+        hotspotGpsJob?.cancel()
         locationManager?.removeUpdates(this)
     }
 }

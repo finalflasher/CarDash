@@ -6,7 +6,6 @@
     android:background="@color/bg_root"
     android:keepScreenOn="true">
 
-    <!-- Horizontal Row: Animated Left Dock + Auto-Resizing Split Panels -->
     <LinearLayout
         android:id="@+id/mainRow"
         android:layout_width="match_parent"
@@ -14,12 +13,12 @@
         android:orientation="horizontal"
         android:padding="10dp">
 
-        <!-- Smoothly Animating Material You Left Dock (width animated 0 <-> dockWidth) -->
+        <!-- Left Dock (Visible by default; Auto-Hide configurable in Settings) -->
         <ScrollView
             android:id="@+id/leftDock"
-            android:layout_width="0dp"
+            android:layout_width="76dp"
             android:layout_height="match_parent"
-            android:layout_marginEnd="0dp"
+            android:layout_marginEnd="8dp"
             android:clipToOutline="true"
             android:fillViewport="true"
             android:scrollbars="none">
@@ -39,89 +38,75 @@
                     android:layout_height="wrap_content"
                     android:format12Hour="hh:mm"
                     android:textColor="@color/text_primary"
-                    android:textSize="18sp"
+                    android:textSize="17sp"
                     android:textStyle="bold" />
 
-                <Button
+                <ImageButton
                     android:id="@+id/btnSplit"
-                    android:layout_width="56dp"
-                    android:layout_height="48dp"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
                     android:layout_marginTop="12dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:padding="0dp"
-                    android:text="◫"
-                    android:textSize="19sp" />
+                    android:contentDescription="Split View"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_split" />
 
-                <Button
+                <ImageButton
                     android:id="@+id/btnMapOnly"
-                    android:layout_width="56dp"
-                    android:layout_height="48dp"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
                     android:layout_marginTop="8dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:padding="0dp"
-                    android:text="🗺"
-                    android:textSize="17sp" />
+                    android:contentDescription="Map Only"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_map" />
 
-                <Button
+                <ImageButton
                     android:id="@+id/btnMediaOnly"
-                    android:layout_width="56dp"
-                    android:layout_height="48dp"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
                     android:layout_marginTop="8dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:padding="0dp"
-                    android:text="▶"
-                    android:textSize="17sp" />
+                    android:contentDescription="Media Only"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_media" />
 
-                <Button
+                <ImageButton
                     android:id="@+id/btnSwap"
-                    android:layout_width="56dp"
-                    android:layout_height="48dp"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
                     android:layout_marginTop="8dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:padding="0dp"
-                    android:text="⇄"
-                    android:textSize="19sp" />
+                    android:contentDescription="Swap Panels"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_swap" />
 
-                <Button
+                <ImageButton
                     android:id="@+id/btnDimmer"
-                    android:layout_width="56dp"
-                    android:layout_height="48dp"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
                     android:layout_marginTop="8dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:padding="0dp"
-                    android:text="🌙"
-                    android:textSize="17sp" />
+                    android:contentDescription="Night Dimmer"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_dimmer" />
 
-                <Button
+                <ImageButton
                     android:id="@+id/btnSettings"
-                    android:layout_width="56dp"
-                    android:layout_height="48dp"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
                     android:layout_marginTop="8dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:padding="0dp"
-                    android:text="⚙"
-                    android:textSize="19sp" />
+                    android:contentDescription="Settings"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_settings" />
 
-                <Button
+                <ImageButton
                     android:id="@+id/btnHideDock"
-                    android:layout_width="56dp"
-                    android:layout_height="42dp"
+                    android:layout_width="52dp"
+                    android:layout_height="40dp"
                     android:layout_marginTop="10dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:padding="0dp"
-                    android:text="◀"
-                    android:textSize="15sp" />
+                    android:contentDescription="Collapse Dock"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_chevron_left" />
             </LinearLayout>
         </ScrollView>
 
-        <!-- Split-Screen Container (automatically resizes smoothly when dock opens/closes) -->
+        <!-- Split-Screen Container -->
         <LinearLayout
             android:id="@+id/splitRoot"
             android:layout_width="0dp"
@@ -138,10 +123,9 @@
                 android:clipToOutline="true"
                 android:layoutDirection="ltr" />
 
-            <!-- Draggable Divider (Width adjustable live from Settings) -->
             <FrameLayout
                 android:id="@+id/splitDivider"
-                android:layout_width="20dp"
+                android:layout_width="18dp"
                 android:layout_height="match_parent"
                 android:clickable="true"
                 android:focusable="true">
@@ -165,15 +149,18 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Left-Edge Pill (Tap or Swipe Right to reveal Dock) -->
-    <View
+    <!-- Easy-Tap Floating Dock Re-Open Button (Avoids Android System Back Gesture) -->
+    <ImageButton
         android:id="@+id/edgePill"
-        android:layout_width="8dp"
-        android:layout_height="88dp"
+        android:layout_width="34dp"
+        android:layout_height="72dp"
         android:layout_gravity="start|center_vertical"
-        android:background="@drawable/bg_edge_pill"
-        android:clickable="true"
-        android:focusable="true" />
+        android:layout_marginStart="6dp"
+        android:contentDescription="Open Dock"
+        android:elevation="10dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_chevron_right"
+        android:visibility="gone" />
 
     <!-- Fullscreen Video Overlay -->
     <FrameLayout
@@ -184,7 +171,7 @@
         android:elevation="20dp"
         android:visibility="gone" />
 
-    <!-- Night Highway Dimmer Overlay (touch passthrough) -->
+    <!-- Night Highway Dimmer Overlay -->
     <View
         android:id="@+id/nightDimmerOverlay"
         android:layout_width="match_parent"

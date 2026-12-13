@@ -1,7 +1,9 @@
 package com.car.dash
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -33,19 +35,23 @@ object YtExtractor {
     private val pipedInstances = listOf(
         "https://pipedapi.kavin.rocks",
         "https://pipedapi.adminforge.de",
-        "https://api.piped.private.coffee",
-        "https://pipedapi.darkness.services"
+        "https://api.piped.private.coffee"
     )
 
     @Volatile
     private var initialized = false
+    @Volatile
+    private var activeCookies = ""
 
-    fun init() {
+    fun init(ctx: Context? = null) {
+        if (ctx != null) activeCookies = AppConfig.getGoogleCookies(ctx)
         if (initialized) return
         synchronized(this) {
             if (initialized) return
             NewPipe.init(object : Downloader() {
                 override fun execute(req: NpReq): NpRes {
+                    val cookieHeader = if (activeCookies.isNotBlank()) activeCookies
+                    else "CONSENT=YES+cb.20210328-17-p0.en+FX+417"
                     val builder = Request.Builder()
                         .url(req.url())
                         .header(
@@ -53,10 +59,10 @@ object YtExtractor {
                             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
                         )
                         .header("Accept-Language", "en-US,en;q=0.9")
-                        .header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+417")
+                        .header("Cookie", cookieHeader)
 
                     req.headers().forEach { (key, values) ->
-                        if (!key.equals("User-Agent", ignoreCase = true)) {
+                        if (!key.equals("User-Agent", ignoreCase = true) && !key.equals("Cookie", ignoreCase = true)) {
                             values.forEach { builder.addHeader(key, it) }
                         }
                     }
@@ -78,8 +84,8 @@ object YtExtractor {
         }
     }
 
-    suspend fun search(query: String, isMusic: Boolean): List<MediaEntry> = withContext(Dispatchers.IO) {
-        init()
+    suspend fun search(ctx: Context, query: String, isMusic: Boolean): List<MediaEntry> = withContext(Dispatchers.IO) {
+        init(ctx)
         val filter = if (isMusic) listOf("music_songs") else listOf("videos")
         val extractor = ServiceList.YouTube.getSearchExtractor(query, filter, "")
         extractor.fetchPage()
@@ -102,11 +108,98 @@ object YtExtractor {
     }
 
     /**
-     * Tries NewPipeExtractor first; if YouTube returns "The page needs to be reloaded.",
-     * automatically falls back to Piped API instances so playback never breaks.
+     * Direct Innertube API (ANDROID_VR / IOS) — bypasses "The page needs to be reloaded"
+     * and works directly from device IP with optional Google login cookies.
      */
-    suspend fun getPlayableUrl(ytUrl: String, audioOnly: Boolean): String? = withContext(Dispatchers.IO) {
-        init()
+    private fun fetchViaInnertube(videoId: String, audioOnly: Boolean, cookies: String): String? {
+        val clients = listOf(
+            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+            Triple("IOS", "19.45.4", "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)")
+        )
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        for ((cName, cVer, ua) in clients) {
+            try {
+                val payload = JSONObject().apply {
+                    put("videoId", videoId)
+                    put("contentCheckOk", true)
+                    put("racyCheckOk", true)
+                    put("context", JSONObject().apply {
+                        put("client", JSONObject().apply {
+                            put("clientName", cName)
+                            put("clientVersion", cVer)
+                            put("hl", "en")
+                            put("gl", "IN")
+                        })
+                    })
+                }
+                val reqBuilder = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                    .header("User-Agent", ua)
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(mediaType))
+                if (cookies.isNotBlank()) reqBuilder.header("Cookie", cookies)
+
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    val streaming = root.optJSONObject("streamingData") ?: return@use
+
+                    if (audioOnly) {
+                        val adaptive = streaming.optJSONArray("adaptiveFormats")
+                        if (adaptive != null) {
+                            var bestUrl = ""
+                            var bestBr = -1
+                            for (i in 0 until adaptive.length()) {
+                                val f = adaptive.getJSONObject(i)
+                                val mime = f.optString("mimeType", "")
+                                val u = f.optString("url", "")
+                                val br = f.optInt("bitrate", 0)
+                                if (mime.startsWith("audio/") && u.isNotBlank() && br > bestBr) {
+                                    bestBr = br
+                                    bestUrl = u
+                                }
+                            }
+                            if (bestUrl.isNotBlank()) return bestUrl
+                        }
+                    }
+
+                    // Muxed formats (video + audio)
+                    val formats = streaming.optJSONArray("formats")
+                    if (formats != null && formats.length() > 0) {
+                        var bestUrl = ""
+                        var bestHeight = -1
+                        for (i in 0 until formats.length()) {
+                            val f = formats.getJSONObject(i)
+                            val u = f.optString("url", "")
+                            val h = f.optInt("height", 0)
+                            if (u.isNotBlank() && h >= bestHeight) {
+                                bestHeight = h
+                                bestUrl = u
+                            }
+                        }
+                        if (bestUrl.isNotBlank()) return bestUrl
+                    }
+
+                    val hls = streaming.optString("hlsManifestUrl", "")
+                    if (hls.isNotBlank()) return hls
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    suspend fun getPlayableUrl(ctx: Context, ytUrl: String, audioOnly: Boolean): String? = withContext(Dispatchers.IO) {
+        init(ctx)
+        val cookies = AppConfig.getGoogleCookies(ctx)
+        val videoId = extractVideoId(ytUrl)
+
+        // 1. Innertube ANDROID_VR / IOS (fastest & most reliable)
+        if (!videoId.isNullOrBlank()) {
+            fetchViaInnertube(videoId, audioOnly, cookies)?.let { return@withContext it }
+        }
+
+        // 2. NewPipeExtractor fallback
         try {
             val info = StreamInfo.getInfo(ServiceList.YouTube, ytUrl)
             val url = if (audioOnly) {
@@ -117,10 +210,10 @@ object YtExtractor {
             }
             if (!url.isNullOrBlank()) return@withContext url
         } catch (_: Exception) {
-            // Fall through to Piped API fallback
         }
 
-        val videoId = extractVideoId(ytUrl) ?: return@withContext null
+        // 3. Piped API fallback
+        if (videoId.isNullOrBlank()) return@withContext null
         for (base in pipedInstances) {
             try {
                 val req = Request.Builder()
@@ -134,13 +227,13 @@ object YtExtractor {
                         val audioArr = json.optJSONArray("audioStreams")
                         if (audioArr != null && audioArr.length() > 0) {
                             var bestUrl = ""
-                            var bestBitrate = -1
+                            var bestBr = -1
                             for (i in 0 until audioArr.length()) {
                                 val s = audioArr.getJSONObject(i)
                                 val br = s.optInt("bitrate", 0)
                                 val u = s.optString("url", "")
-                                if (u.isNotBlank() && br > bestBitrate) {
-                                    bestBitrate = br
+                                if (u.isNotBlank() && br > bestBr) {
+                                    bestBr = br
                                     bestUrl = u
                                 }
                             }
@@ -149,17 +242,6 @@ object YtExtractor {
                     } else {
                         val videoArr = json.optJSONArray("videoStreams")
                         if (videoArr != null && videoArr.length() > 0) {
-                            // Prefer muxed (videoOnly == false) 720p/480p/360p
-                            for (pref in listOf("720p", "480p", "360p")) {
-                                for (i in 0 until videoArr.length()) {
-                                    val s = videoArr.getJSONObject(i)
-                                    if (!s.optBoolean("videoOnly", true) && s.optString("quality") == pref) {
-                                        val u = s.optString("url", "")
-                                        if (u.isNotBlank()) return@withContext u
-                                    }
-                                }
-                            }
-                            // Any muxed stream
                             for (i in 0 until videoArr.length()) {
                                 val s = videoArr.getJSONObject(i)
                                 if (!s.optBoolean("videoOnly", true)) {
@@ -173,7 +255,6 @@ object YtExtractor {
                     }
                 }
             } catch (_: Exception) {
-                // Try next Piped instance
             }
         }
         null
