@@ -202,7 +202,7 @@ object CarAvatarRenderer {
 
     /**
      * Builds a clean, zero-Z-fighting 3D car body where NO chassis polygon overlaps ANY of the 4 wheel volumes:
-     * - Wheel wells are strictly carved out along Z (`[rWellZ0..rWellZ1]` and `[fWellZ0..fWellZ1]`) and X (`|x| >= spineHalfW`).
+     * - Wheel wells are strictly carved out along Z (rWellZ0..rWellZ1 and fWellZ0..fWellZ1) and X (|x| >= spineHalfW).
      * - Upper fender deck starts strictly ABOVE the wheel tops (`wellTopY = wheelR * 2 + 0.055f`).
      */
     private fun buildCarBodyMesh(

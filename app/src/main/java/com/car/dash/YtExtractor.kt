@@ -371,6 +371,7 @@ object YtExtractor {
                                 outPlaylists.add(MediaPlaylist(title, sub, bId, thumb, isMusic = true))
                             }
                         }
+                        Unit
                     }
 
                     // 2. Music card item (Quick Picks / Playlists / Albums)
@@ -396,6 +397,7 @@ object YtExtractor {
                         ) {
                             outPlaylists.add(MediaPlaylist(title, sub, bId, thumb, isMusic = true))
                         }
+                        Unit
                     }
 
                     val keys = node.keys()
@@ -480,6 +482,7 @@ object YtExtractor {
                                 outPlaylists.add(MediaPlaylist(title, sub, bId, isMusic = false))
                             }
                         }
+                        Unit
                     }
 
                     // Playlist renderers (gridPlaylistRenderer / playlistRenderer)
