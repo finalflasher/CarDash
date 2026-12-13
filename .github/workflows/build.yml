@@ -17,6 +17,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Decode Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.CARDASH_KEYSTORE_B64 }}
+        run: echo "$KEYSTORE_B64" | base64 -d > app/cardash.p12
       - run: gradle assembleDebug
       - run: cp app/build/outputs/apk/debug/app-debug.apk CarDash-${{ github.ref_name }}.apk
       - uses: softprops/action-gh-release@v2

@@ -1,12 +1,10 @@
-# CarDash v1.1.0 (Android 9+ Car Infotainment Launcher)
+# CarDash v1.4.0
 
-## What's New in v1.1.0
-- **Fixed Blank Map Grid & Swap Glitch:** osmdroid tile cache stored in `cacheDir` + RTL/LTR zero-detach panel swap.
-- **Responsive `dp` UI:** Auto-fits tablets & car headunits with zero text/button clipping.
-- **Fixed Playback Error:** Separate Kino / YT Music / YouTube stream handling.
-- **Kino Pre-Saved Album:** Default Google Photos album loaded automatically with Hindi audio priority & auto-resume.
-- **Map Upgrade:** Nominatim search, Voice Search mic, free OSRM route line + ETA, Home/Work/CNG quick stops, and Offline Map Cache.
-- **Auto Day/Night Mode:** Automatic Map + App theme switching (6:30 PM – 6:00 AM) + 1-tap Night Dimmer overlay.
-- **Settings Panel:** Live UI Scale, Font Scale, and Font Thickness (Regular/Medium/Bold) sliders.
-- **In-App OTA Updates:** Auto-check, download progress, and install from GitHub Releases (`finalflasher/CarDash`).
-- **Steering Wheel Controls (SWC):** Hardware Play/Pause, Next, and Previous support + background YT Music.
+## What's New in v1.4.0
+- **Map Zoom (+/-) Toggle:** Hidden by default (pinch-to-zoom active), toggleable in Settings.
+- **Map Engines (On-Demand + Auto-Unload):** Removed API-key maps (Carto/ESRI). Added **OSM Free**, **OpenTopo**, **Google Maps (MicroG/Web)**, **Google Maps Lite**, and **OpenFreeMap 3D** with Auto-Unload Previous Map toggle.
+- **YouTube & YT Music Fixed (No Login Needed):** Added `TVHTML5_SIMPLY_EMBEDDED_PLAYER` + Invidious + guaranteed embedded WebView fallback so playback never fails.
+- **Official-Style YT Music Layout:** Album Art → Title/Artist → Seek Bar → Prev/Play-Pause/Next → Up Next queue.
+- **Kino Fixed & Clean:** Removed URL bar from Kino tab (now Settings-only); movies load instantly with background real-title resolution.
+- **Auto iPhone/Android Hotspot GPS Bridge:** ON by default, auto-detects hotspot gateway IP (`172.20.10.1` for iPhone).
+- **Frosted Liquid Glass:** Multi-layer frosted depth with diagonal specular highlight & glass rim border.

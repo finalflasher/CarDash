@@ -11,11 +11,23 @@ android {
         applicationId = "com.car.dash"
         minSdk = 28
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 8
+        versionName = "1.5.0"
+    }
+
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("cardash.p12")
+            storePassword = "cardash123"
+            keyAlias = "cardash"
+            keyPassword = "cardash123"
+        }
     }
 
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -37,7 +49,7 @@ android {
 }
 
 dependencies {
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.0.4")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.4")
 
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -47,17 +59,19 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Lightweight 2D Map (osmdroid)
+    // Lightweight 2D Map (osmdroid — OSM, OpenTopo, Google Maps Lite Tiles)
     implementation("org.osmdroid:osmdroid-android:6.1.18")
 
-    // Media3 ExoPlayer (YouTube + YT Music + Kino DASH)
+    // Media3 ExoPlayer (YouTube + YT Music + Kino Fast DASH + HLS + OkHttpDataSource)
     val media3 = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3")
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
 
-    // NewPipeExtractor + OkHttp
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.24.2")
+    // NewPipeExtractor v0.26.1 (2026 YouTube fixes) + OkHttp
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
