@@ -1,8 +1,6 @@
 package com.car.dash
 
 import android.Manifest
-import android.accounts.Account
-import android.accounts.AccountManager
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -49,7 +47,6 @@ class MainActivity : AppCompatActivity() {
     private var dockOpen = true
     private var dockAnimator: ValueAnimator? = null
     private var voiceCallback: ((String) -> Unit)? = null
-    private var accountPickerCallback: ((Account?) -> Unit)? = null
     private var lastSettingsCategory = 0
 
     private lateinit var rootFrame: View
@@ -80,22 +77,6 @@ class MainActivity : AppCompatActivity() {
             if (!text.isNullOrBlank()) voiceCallback?.invoke(text)
         }
         voiceCallback = null
-    }
-
-    private val accountPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        val cb = accountPickerCallback
-        accountPickerCallback = null
-        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
-            val name = res.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-            val type = res.data?.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE)
-            if (!name.isNullOrBlank() && !type.isNullOrBlank()) {
-                cb?.invoke(Account(name, type))
-                return@registerForActivityResult
-            }
-        }
-        cb?.invoke(null)
     }
 
     private val hideDockRunnable = Runnable {
@@ -225,21 +206,9 @@ class MainActivity : AppCompatActivity() {
         miniPlayerPill.isVisible = mapOnlyMode && lastMiniHasMedia
     }
 
-    fun launchMicroGAccountPicker(onPicked: (Account?) -> Unit) {
-        accountPickerCallback = onPicked
-        try {
-            accountPickerLauncher.launch(GoogleAuthManager.buildMicroGAccountPickerIntent())
-        } catch (_: Exception) {
-            accountPickerCallback = null
-            onPicked(null)
-        }
-    }
-
-    fun requestNativeMicroGLogin(onDone: (Boolean) -> Unit = {}) {
-        GoogleAuthManager.showNativeMicroGDialog(this) { loggedIn ->
-            if (loggedIn) {
-                (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.onGoogleLoginUpdated()
-            }
+    fun requestGoogleAccountLogin(onDone: (Boolean) -> Unit = {}) {
+        GoogleAuthManager.showGoogleSignInDialog(this) { loggedIn ->
+            (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.onGoogleLoginUpdated()
             onDone(loggedIn)
         }
     }
@@ -568,7 +537,7 @@ class MainActivity : AppCompatActivity() {
 
             // Driving Effects Card
             val fxCard = addCard(rightPane, "3D Driving Effects")
-            addToggle(fxCard, "3D Tilted Chase Camera during Navigation", AppConfig.isNav3DTiltEnabled(ctx)) { on ->
+            addToggle(fxCard, "Speed-Dynamic 3D Chase Camera", AppConfig.isNav3DTiltEnabled(ctx)) { on ->
                 AppConfig.setNav3DTiltEnabled(ctx, on)
                 mapFragment()?.reloadCarAvatar()
             }
@@ -590,19 +559,17 @@ class MainActivity : AppCompatActivity() {
                     b.setTextColor(if (sel) p.onPrimary else p.textPrimary)
                 }
             }
-            var row: LinearLayout? = null
-            MapProvider.entries.forEachIndexed { idx, mp ->
-                if (idx % 2 == 0) {
-                    row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                    mapCard.addView(row)
-                }
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            mapCard.addView(row)
+            MapProvider.entries.forEach { mp ->
                 val b = Button(ctx).apply {
                     text = mp.label
                     isAllCaps = false
                     minWidth = 0
                     minimumWidth = 0
-                    textSize = 12f
+                    textSize = 11.5f
                     typeface = tfBold
+                    setPadding(6, 8, 6, 8)
                     setOnClickListener {
                         AppConfig.setMapProvider(ctx, mp)
                         refreshMapBtns()
@@ -611,7 +578,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 mBtns.add(mp to b)
-                row?.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+                row.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
             }
             refreshMapBtns()
 
@@ -664,14 +631,14 @@ class MainActivity : AppCompatActivity() {
                 })
             })
 
-            val gpsCard = addCard(rightPane, "Hardware GPS & Offline Maps")
+            val gpsCard = addCard(rightPane, "iPhone NMEA GPS & Offline Maps")
             gpsCard.addView(TextView(ctx).apply {
-                text = "Strict Hardware GNSS lock active (Wi-Fi/IP city jumps disabled)."
+                text = "iPhone GPS2IP NMEA bridge (port 11123) overrides headunit GPS when enabled."
                 textSize = 11.5f
                 setTextColor(p.textSecondary)
                 setPadding(0, 0, 0, 6)
             })
-            addToggle(gpsCard, "Phone NMEA GPS Bridge (TCP/UDP)", AppConfig.isHotspotGpsEnabled(ctx)) { on ->
+            addToggle(gpsCard, "iPhone / Phone NMEA GPS Bridge", AppConfig.isHotspotGpsEnabled(ctx)) { on ->
                 AppConfig.setHotspotGpsEnabled(ctx, on)
                 mapFragment()?.restartAutoLocationEngine()
             }
@@ -729,6 +696,34 @@ class MainActivity : AppCompatActivity() {
                 modeRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
             }
             themeCard.addView(modeRow)
+
+            // Live Liquid Glass Optical Blur Strength Slider (0% - 100%)
+            val curBlur = AppConfig.getGlassBlurLevel(ctx)
+            val blurTv = TextView(ctx).apply {
+                val hintSuffix = if (AppConfig.getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS) "" else " (enable Liquid Glass)"
+                text = "Liquid Glass Blur: $curBlur%$hintSuffix"
+                textSize = AppConfig.sp(ctx, 12.5f)
+                setTextColor(p.textPrimary)
+                typeface = tfBold
+                setPadding(0, AppConfig.dp(ctx, 10, false), 0, 2)
+            }
+            themeCard.addView(blurTv)
+            themeCard.addView(SeekBar(ctx).apply {
+                max = 100
+                progress = curBlur
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, prog: Int, fromUser: Boolean) {
+                        AppConfig.setGlassBlurLevel(ctx, prog)
+                        val suffix = if (AppConfig.getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS) "" else " (enable Liquid Glass)"
+                        blurTv.text = "Liquid Glass Blur: $prog%$suffix"
+                        AppConfig.applyDialogGlassBlur(dialog.window, ctx)
+                        root.background = AppConfig.surfaceBg(ctx, AppConfig.getPalette(ctx), 24)
+                        applyGlobalAppearance()
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            })
 
             val dockCard = addCard(rightPane, "Layout & Animations")
             addToggle(dockCard, "Auto-Hide Left Dock", AppConfig.isDockAutoHide(ctx)) { checked ->
@@ -830,27 +825,31 @@ class MainActivity : AppCompatActivity() {
             kinoBtnRow.addView(btnClearKino, LinearLayout.LayoutParams(-2, -2))
             kinoCard.addView(kinoBtnRow)
 
-            // microG Account Card
-            val authCard = addCard(rightPane, "microG Account (YouTube + Music)")
-            val microG = GoogleAuthManager.detectMicroG(ctx)
+            // Google Account (YouTube & Music Personalized Sync — Zero UnregisteredOnApiConsole Error!)
+            val authCard = addCard(rightPane, "Google Account (YouTube & Music)")
+            val hasCookieAuth = AppConfig.hasYouTubeCookieAuth(ctx)
             val loggedIn = AppConfig.isGoogleLoggedIn(ctx)
             val accName = AppConfig.getGoogleAccountName(ctx)
             authCard.addView(TextView(ctx).apply {
-                text = "${if (microG.installed) microG.label else "microG not detected"} • ${if (loggedIn && accName.isNotBlank()) accName else "Guest mode"}"
+                text = if (hasCookieAuth) {
+                    "Synced: ${accName.ifBlank { "Google Account" }} • Your Playlists & For You feed active"
+                } else {
+                    "Guest mode • Sign in to load your Playlists, Liked Songs & Suggested Feed"
+                }
                 textSize = 12f
-                setTextColor(p.textSecondary)
+                setTextColor(if (hasCookieAuth) 0xFF22C55E.toInt() else p.textSecondary)
                 setPadding(0, 0, 0, 8)
             })
             val authBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             val btnLogin = Button(ctx).apply {
-                text = if (loggedIn) "Switch Account" else "Sign in via microG"
+                text = if (hasCookieAuth) "Switch Account" else "Sign in with Google"
                 isAllCaps = false
                 typeface = tfBold
                 background = AppConfig.roundedBg(ctx, p.primary, 12)
                 setTextColor(p.onPrimary)
                 setOnClickListener {
                     dialog.dismiss()
-                    requestNativeMicroGLogin()
+                    requestGoogleAccountLogin()
                 }
             }
             authBtnRow.addView(btnLogin, LinearLayout.LayoutParams(0, -2, 1f))
@@ -863,6 +862,7 @@ class MainActivity : AppCompatActivity() {
                     setTextColor(p.textPrimary)
                     setOnClickListener {
                         GoogleAuthManager.signOutAll(ctx)
+                        mediaFragment()?.onGoogleLoginUpdated()
                         Toast.makeText(ctx, "Signed out", Toast.LENGTH_SHORT).show()
                         dialog.dismiss()
                         showSettingsDialog(3)
@@ -975,6 +975,7 @@ class MainActivity : AppCompatActivity() {
             setGravity(Gravity.CENTER)
             setLayout((resources.displayMetrics.widthPixels * 0.72).toInt(), (resources.displayMetrics.heightPixels * 0.86).toInt())
         }
+        AppConfig.applyDialogGlassBlur(dialog.window, ctx)
         dialog.show()
     }
 

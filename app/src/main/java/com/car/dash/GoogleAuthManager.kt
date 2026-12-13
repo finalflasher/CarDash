@@ -1,23 +1,25 @@
 package com.car.dash
 
-import android.accounts.Account
-import android.accounts.AccountManager
-import android.app.Activity
+import android.annotation.SuppressLint
 import android.app.Dialog
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.Window
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 data class MicroGInfo(
     val installed: Boolean,
@@ -27,30 +29,27 @@ data class MicroGInfo(
 )
 
 /**
- * Pure Native microG (ReVanced / Morphe Style) Authentication Manager — ZERO WebView!
- *
- * How Vanced / Morphe authenticate via microG:
- * 1. Detects installed microG GmsCore (`app.revanced.android.gms`, `com.mgoogle.android.gms`, `org.microg.gms`, or system microG).
- * 2. If no Google account exists inside microG yet, launches microG's native `LoginActivity` directly.
- * 3. Uses Android `AccountManager` + microG OAuth2 (`oauth2:https://www.googleapis.com/auth/youtube`)
- *    to fetch a native Bearer access token shared across YouTube and Music.
- * 4. Automatically refreshes expired microG OAuth2 tokens silently in the background.
+ * Vektor v2.3.0 Google Account Sign-In Manager (Zero UnregisteredOnApiConsole!):
+ * - Replaces broken third-party AccountManager OAuth2 (which Google rejects with UnregisteredOnApiConsole)
+ *   with a sleek 1-time Google Cookie sign-in dialog (`SAPISID` / `__Secure-3PAPISID`).
+ * - The instant login completes, cookies are captured into AppConfig and the temporary WebView is
+ *   immediately destroyed (zero ongoing WebView RAM!).
+ * - YtExtractor then uses pure native OkHttp Innertube (`SAPISIDHASH` + `Cookie`) to load your real
+ *   YouTube Music Playlists, Liked Songs, History & Personalized YouTube Home Feed!
  */
 object GoogleAuthManager {
 
-    const val YOUTUBE_OAUTH_SCOPE = "oauth2:https://www.googleapis.com/auth/youtube"
+    private const val LOGIN_URL =
+        "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+
+    private const val CLEAN_MOBILE_CHROME_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val MICROG_PACKAGES = listOf(
         "app.revanced.android.gms" to "ReVanced microG (GmsCore)",
         "com.mgoogle.android.gms" to "Vanced microG",
         "org.microg.gms" to "microG Services Core",
-        "com.google.android.gms" to "microG / Google Services"
-    )
-
-    private val ACCOUNT_TYPES = arrayOf(
-        "app.revanced.android.gms",
-        "com.mgoogle",
-        "com.google"
+        "com.google.android.gms" to "Google Services"
     )
 
     fun detectMicroG(ctx: Context): MicroGInfo {
@@ -74,293 +73,228 @@ object GoogleAuthManager {
         return MicroGInfo(false, "", "Not installed", false)
     }
 
-    fun getAvailableMicroGAccounts(ctx: Context): List<Account> {
-        return try {
-            val am = AccountManager.get(ctx)
-            ACCOUNT_TYPES.flatMap { t ->
-                try {
-                    am.getAccountsByType(t).toList()
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            }.distinctBy { "${it.type}:${it.name}" }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    fun buildMicroGAccountPickerIntent(): Intent {
-        return AccountManager.newChooseAccountIntent(
-            null,
-            null,
-            ACCOUNT_TYPES,
-            true,
-            "Select microG Google Account",
-            null,
-            null,
-            null
-        )
-    }
-
-    /**
-     * Launches microG's own native LoginActivity directly (exact ReVanced / Morphe flow).
-     */
-    fun openMicroGNativeLogin(ctx: Context): Boolean {
-        val info = detectMicroG(ctx)
-        if (!info.installed) return false
-        val candidates = listOf(
-            "org.microg.gms.auth.login.LoginActivity",
-            "org.microg.gms.ui.SettingsActivity",
-            "org.microg.gms.ui.MainActivity"
-        )
-        for (cls in candidates) {
-            try {
-                val i = Intent().apply {
-                    component = ComponentName(info.packageName, cls)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                ctx.startActivity(i)
-                return true
-            } catch (_: Exception) {
-            }
-        }
-        return try {
-            val launch = ctx.packageManager.getLaunchIntentForPackage(info.packageName)
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                ctx.startActivity(launch)
-                true
-            } else false
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /**
-     * Requests a native OAuth2 Bearer token for YouTube & Music straight from microG GmsCore (NO WebView!).
-     */
-    fun fetchOAuthTokenFromMicroG(
-        activity: Activity,
-        account: Account,
-        onResult: (token: String?, error: String?) -> Unit
-    ) {
-        val main = Handler(Looper.getMainLooper())
-        try {
-            val am = AccountManager.get(activity)
-            am.getAuthToken(
-                account,
-                YOUTUBE_OAUTH_SCOPE,
-                Bundle(),
-                activity,
-                { future ->
-                    try {
-                        val bundle = future.result
-                        val token = bundle.getString(AccountManager.KEY_AUTHTOKEN)
-                        if (!token.isNullOrBlank()) {
-                            AppConfig.setGoogleAccountName(activity, account.name)
-                            AppConfig.setGoogleAccountType(activity, account.type)
-                            AppConfig.setMicroGOAuthToken(activity, token)
-                            YtExtractor.refreshAuth(activity)
-                            main.post { onResult(token, null) }
-                        } else {
-                            // Even if microG signature-restricted OAuth token, bind the account name cleanly
-                            AppConfig.setGoogleAccountName(activity, account.name)
-                            AppConfig.setGoogleAccountType(activity, account.type)
-                            main.post { onResult(null, "Account linked (${account.name}); microG token pending") }
-                        }
-                    } catch (e: Exception) {
-                        main.post { onResult(null, e.localizedMessage ?: "microG auth cancelled") }
-                    }
-                },
-                main
-            )
-        } catch (e: Exception) {
-            main.post { onResult(null, e.localizedMessage ?: "microG AccountManager error") }
-        }
-    }
-
-    /**
-     * Silent background token refresh for YtExtractor (called off main thread when Bearer returns 401).
-     */
-    fun refreshOAuthTokenBlocking(ctx: Context): String? {
-        val accName = AppConfig.getGoogleAccountName(ctx)
-        val accType = AppConfig.getGoogleAccountType(ctx)
-        if (accName.isBlank()) return null
-        return try {
-            val am = AccountManager.get(ctx)
-            val oldToken = AppConfig.getMicroGOAuthToken(ctx)
-            if (oldToken.isNotBlank()) {
-                try { am.invalidateAuthToken(accType, oldToken) } catch (_: Exception) {}
-            }
-            val account = Account(accName, accType)
-            val fresh = am.blockingGetAuthToken(account, YOUTUBE_OAUTH_SCOPE, false)
-            if (!fresh.isNullOrBlank()) {
-                AppConfig.setMicroGOAuthToken(ctx, fresh)
-                fresh
-            } else null
-        } catch (_: Exception) {
-            null
-        }
-    }
+    fun refreshOAuthTokenBlocking(@Suppress("UNUSED_PARAMETER") ctx: Context): String? = null
 
     fun signOutAll(ctx: Context) {
-        val oldToken = AppConfig.getMicroGOAuthToken(ctx)
-        val accType = AppConfig.getGoogleAccountType(ctx)
-        if (oldToken.isNotBlank()) {
-            try {
-                AccountManager.get(ctx).invalidateAuthToken(accType, oldToken)
-            } catch (_: Exception) {
-            }
+        try {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+        } catch (_: Exception) {
         }
         AppConfig.clearGoogleSession(ctx)
         YtExtractor.refreshAuth(ctx)
     }
 
+    private fun extractMergedYouTubeCookies(): String {
+        val cm = CookieManager.getInstance()
+        val domains = listOf(
+            "https://music.youtube.com",
+            "https://www.youtube.com",
+            "https://youtube.com",
+            "https://accounts.google.com"
+        )
+        val merged = LinkedHashMap<String, String>()
+        for (domain in domains) {
+            val raw = try { cm.getCookie(domain).orEmpty() } catch (_: Exception) { "" }
+            raw.split(";").forEach { part ->
+                val eq = part.indexOf('=')
+                if (eq > 0) {
+                    val k = part.substring(0, eq).trim()
+                    val v = part.substring(eq + 1).trim()
+                    if (k.isNotBlank() && v.isNotBlank()) merged[k] = v
+                }
+            }
+        }
+        return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun hasValidSapisid(cookieHeader: String): Boolean {
+        return cookieHeader.contains("SAPISID=") ||
+            cookieHeader.contains("__Secure-3PAPISID=") ||
+            cookieHeader.contains("__Secure-1PAPISID=")
+    }
+
     /**
-     * Clean, lightweight native microG Login Dialog (Zero WebView, Zero RAM bloat!).
-     * Lists detected microG accounts for 1-tap sign-in, or launches microG's native LoginActivity.
+     * Opens a temporary 1-time Google Sign-In dialog; captures YouTube & Music session cookies
+     * (`SAPISIDHASH`), immediately destroys the WebView to free RAM, and syncs real Playlists & Feed!
      */
-    fun showNativeMicroGDialog(
+    @SuppressLint("SetJavaScriptEnabled")
+    fun showGoogleSignInDialog(
         activity: MainActivity,
         onCompleted: (Boolean) -> Unit
     ) {
         val p = AppConfig.getPalette(activity)
-        val microG = detectMicroG(activity)
-        val accounts = getAvailableMicroGAccounts(activity)
-
+        val tfBold = AppConfig.getTypeface(activity, extraBold = true)
         val d = Dialog(activity)
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
+        var completed = false
+        val mainHandler = Handler(Looper.getMainLooper())
+        var webViewRef: WebView? = null
+
+        fun cleanupWebView() {
+            webViewRef?.let { wv ->
+                try {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.clearHistory()
+                    wv.removeAllViews()
+                    wv.destroy()
+                } catch (_: Exception) {
+                }
+            }
+            webViewRef = null
+        }
+
+        fun tryCaptureSession(forceToastIfMissing: Boolean = false): Boolean {
+            if (completed) return true
+            try { CookieManager.getInstance().flush() } catch (_: Exception) {}
+            val cookies = extractMergedYouTubeCookies()
+            if (hasValidSapisid(cookies)) {
+                completed = true
+                AppConfig.setGoogleCookies(activity, cookies)
+                if (AppConfig.getGoogleAccountName(activity).isBlank()) {
+                    AppConfig.setGoogleAccountName(activity, "Google Account (Synced)")
+                }
+                YtExtractor.refreshAuth(activity)
+                cleanupWebView()
+                d.dismiss()
+                Toast.makeText(activity, "Signed in! Syncing YouTube & Music...", Toast.LENGTH_SHORT).show()
+                activity.lifecycleScope.launch {
+                    val realName = YtExtractor.fetchAccountName(activity)
+                    if (!realName.isNullOrBlank()) {
+                        AppConfig.setGoogleAccountName(activity, realName)
+                    }
+                    onCompleted(true)
+                }
+                return true
+            }
+            if (forceToastIfMissing) {
+                Toast.makeText(activity, "Finish signing into Google first, then tap Done", Toast.LENGTH_SHORT).show()
+            }
+            return false
+        }
+
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = AppConfig.surfaceBg(activity, p, 24)
-            val pad = AppConfig.dp(activity, 20, false)
+            background = AppConfig.surfaceBg(activity, p, 22)
+            val pad = AppConfig.dp(activity, 14, false)
             setPadding(pad, pad, pad, pad)
         }
 
-        val title = TextView(activity).apply {
-            text = "microG Sign-In (YouTube + Music)"
-            textSize = AppConfig.sp(activity, 17.5f)
+        val header = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(4, 0, 4, AppConfig.dp(activity, 8, false))
+        }
+        val titleCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val titleTv = TextView(activity).apply {
+            text = "Sign in to Google (YouTube & Music)"
+            textSize = AppConfig.sp(activity, 15.5f)
             setTextColor(p.textPrimary)
-            typeface = AppConfig.getTypeface(activity, extraBold = true)
+            typeface = tfBold
         }
-        val subtitle = TextView(activity).apply {
-            text = if (microG.installed) {
-                "Detected: ${microG.label} (${microG.packageName})\n100% Native OAuth2 • No WebView"
-            } else {
-                "microG GmsCore not detected! Install ReVanced microG (GmsCore) for native Google sign-in, or use YouTube & Music ad-free without login."
-            }
-            textSize = AppConfig.sp(activity, 12.5f)
+        val subTv = TextView(activity).apply {
+            text = "1-time login • Syncs your Playlists, Liked Songs & Feed natively"
+            textSize = AppConfig.sp(activity, 11.5f)
             setTextColor(p.textSecondary)
-            setPadding(0, 8, 0, 14)
         }
+        titleCol.addView(titleTv)
+        titleCol.addView(subTv)
 
-        val statusTv = TextView(activity).apply {
-            text = if (accounts.isNotEmpty()) {
-                "Tap your microG account below:"
-            } else if (microG.installed) {
-                "No Google account added in microG yet. Tap 'Add Account in microG'."
-            } else {
-                ""
-            }
-            textSize = AppConfig.sp(activity, 12.5f)
-            setTextColor(p.primary)
-            setPadding(0, 0, 0, 10)
-        }
-
-        root.addView(title)
-        root.addView(subtitle)
-        if (statusTv.text.isNotBlank()) root.addView(statusTv)
-
-        // Direct 1-tap buttons for every account already signed into microG
-        accounts.forEach { acc ->
-            val btnAcc = Button(activity).apply {
-                text = "Sign in as ${acc.name}"
-                isAllCaps = false
-                background = AppConfig.roundedBg(activity, p.primary, 16)
-                setTextColor(p.onPrimary)
-                setOnClickListener {
-                    statusTv.text = "Authenticating ${acc.name} via microG..."
-                    fetchOAuthTokenFromMicroG(activity, acc) { token, err ->
-                        val ok = !token.isNullOrBlank() || AppConfig.getGoogleAccountName(activity).isNotBlank()
-                        Toast.makeText(
-                            activity,
-                            if (!token.isNullOrBlank()) "microG OAuth2 Active: ${acc.name}" else (err ?: "Linked: ${acc.name}"),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        d.dismiss()
-                        onCompleted(ok)
-                    }
-                }
-            }
-            root.addView(btnAcc, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 10 })
-        }
-
-        // System / microG Account Picker button
-        val btnPick = Button(activity).apply {
-            text = if (accounts.isEmpty()) "Choose / Link microG Account" else "Pick Another Account"
+        val btnDone = Button(activity).apply {
+            text = "Done"
             isAllCaps = false
-            background = AppConfig.roundedBg(activity, p.surfaceContainer, 16)
+            typeface = tfBold
+            minWidth = 0
+            minimumWidth = 0
+            background = AppConfig.roundedBg(activity, p.primary, 12)
+            setTextColor(p.onPrimary)
+            setPadding(AppConfig.dp(activity, 14, false), AppConfig.dp(activity, 6, false), AppConfig.dp(activity, 14, false), AppConfig.dp(activity, 6, false))
+            setOnClickListener { tryCaptureSession(forceToastIfMissing = true) }
+        }
+        val btnCancel = Button(activity).apply {
+            text = "Cancel"
+            isAllCaps = false
+            typeface = tfBold
+            minWidth = 0
+            minimumWidth = 0
+            background = AppConfig.roundedBg(activity, p.surfaceContainer, 12)
             setTextColor(p.textPrimary)
+            setPadding(AppConfig.dp(activity, 12, false), AppConfig.dp(activity, 6, false), AppConfig.dp(activity, 12, false), AppConfig.dp(activity, 6, false))
             setOnClickListener {
-                activity.launchMicroGAccountPicker { picked ->
-                    if (picked != null) {
-                        statusTv.text = "Requesting OAuth2 token from microG..."
-                        fetchOAuthTokenFromMicroG(activity, picked) { token, err ->
-                            Toast.makeText(
-                                activity,
-                                if (!token.isNullOrBlank()) "Signed in via microG: ${picked.name}" else (err ?: "Account linked"),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            d.dismiss()
-                            onCompleted(true)
-                        }
-                    } else if (microG.installed) {
-                        openMicroGNativeLogin(activity)
-                    }
-                }
-            }
-        }
-        root.addView(btnPick, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 10 })
-
-        // Launch microG's native LoginActivity directly (exact Vanced / Morphe style)
-        if (microG.installed) {
-            val btnOpenMicroG = Button(activity).apply {
-                text = "Add Account in microG App"
-                isAllCaps = false
-                background = AppConfig.roundedBg(activity, p.surfaceContainer, 16)
-                setTextColor(p.textPrimary)
-                setOnClickListener {
-                    val ok = openMicroGNativeLogin(activity)
-                    Toast.makeText(
-                        activity,
-                        if (ok) "Sign in inside microG, then tap Sign in via microG here" else "Could not open microG settings",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-            root.addView(btnOpenMicroG, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 10 })
-        }
-
-        val btnClose = Button(activity).apply {
-            text = "Close"
-            isAllCaps = false
-            background = AppConfig.roundedBg(activity, 0x3364748B, 14)
-            setTextColor(p.textSecondary)
-            setOnClickListener {
+                cleanupWebView()
                 d.dismiss()
-                onCompleted(AppConfig.isGoogleLoggedIn(activity))
+                onCompleted(AppConfig.hasYouTubeCookieAuth(activity))
             }
         }
-        root.addView(btnClose, LinearLayout.LayoutParams(-1, -2))
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 8 })
+        header.addView(btnDone, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 6 })
+        header.addView(btnCancel, LinearLayout.LayoutParams(-2, -2))
+        root.addView(header)
+
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        // Clear stale login cookies before fresh account sign-in if switching accounts
+        if (!AppConfig.hasYouTubeCookieAuth(activity)) {
+            cm.removeSessionCookies(null)
+        }
+
+        val wv = WebView(activity).apply {
+            cm.setAcceptThirdPartyCookies(this, true)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.userAgentString = CLEAN_MOBILE_CHROME_UA
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val u = request?.url?.toString().orEmpty()
+                    if (u.startsWith("https://music.youtube.com") || u.startsWith("https://www.youtube.com") || u.startsWith("https://m.youtube.com")) {
+                        if (tryCaptureSession()) return true
+                    }
+                    return false
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    val u = url.orEmpty()
+                    if (u.startsWith("https://music.youtube.com") || u.startsWith("https://www.youtube.com") || u.startsWith("https://m.youtube.com")) {
+                        mainHandler.postDelayed({ tryCaptureSession() }, 450L)
+                    }
+                }
+            }
+        }
+        webViewRef = wv
+        root.addView(wv, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val pollTask = object : Runnable {
+            override fun run() {
+                if (completed || !d.isShowing) return
+                val u = wv.url.orEmpty()
+                if (u.contains("youtube.com") && tryCaptureSession()) return
+                mainHandler.postDelayed(this, 1400L)
+            }
+        }
+
+        d.setOnDismissListener {
+            mainHandler.removeCallbacks(pollTask)
+            cleanupWebView()
+        }
 
         d.setContentView(root)
         d.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             setGravity(Gravity.CENTER)
-            setLayout((activity.resources.displayMetrics.widthPixels * 0.52).toInt(), -2)
+            setLayout(
+                (activity.resources.displayMetrics.widthPixels * 0.78).toInt(),
+                (activity.resources.displayMetrics.heightPixels * 0.88).toInt()
+            )
+            AppConfig.applyDialogGlassBlur(this, activity)
         }
         d.show()
+        wv.loadUrl(LOGIN_URL)
+        mainHandler.postDelayed(pollTask, 2000L)
     }
 }

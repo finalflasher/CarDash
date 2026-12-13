@@ -15,6 +15,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 data class KinoResolvedStream(
@@ -26,12 +27,13 @@ data class KinoResolvedStream(
 )
 
 /**
- * Vektor v2.1.0 Hyper-Fast Kino Engine:
+ * Vektor v2.3.0 Hyper-Fast Kino Engine:
  * - Instant 0 ms cached library restore on tab open + silent background refresh.
+ * - Automatic HD Movie Poster resolution via free Apple iTunes Search API + permanent disk cache
+ *   (fixes black 00:00 Google Photos video frames!).
  * - Isolated background OkHttpClient + Semaphore(2) title resolution (NEVER blocks movie taps!).
  * - Unified staggered stream race: DASH (=mm,dash-vm & =mm,dash) starts at 0ms for Hindi multi-audio,
- *   while progressive (=m37 1080p & =m22 720p) joins at 300ms so non-DASH items start instantly without stalling!
- * - Caches BOTH DASH & progressive winners in RAM (20 min TTL) + pre-warms top 12 movies in background.
+ *   while progressive (=m37 1080p & =m22 720p) joins at 300ms so non-DASH items start instantly!
  */
 object KinoParser {
 
@@ -39,6 +41,7 @@ object KinoParser {
     private val streamPrewarmCache = ConcurrentHashMap<String, CachedStream>()
     private val prewarmInFlight = ConcurrentHashMap.newKeySet<String>()
     private val titleResolveSemaphore = Semaphore(2)
+    private val posterResolveSemaphore = Semaphore(3)
     private const val STREAM_CACHE_TTL_MS = 20L * 60L * 1000L
 
     fun clearRamCache() {
@@ -56,6 +59,68 @@ object KinoParser {
             .replace(Regex("[._]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
+
+    /**
+     * Strips ripper/codec/year noise from filenames so Apple iTunes Search API finds the exact HD movie poster.
+     */
+    fun cleanPosterQuery(title: String): String {
+        if (title.isBlank() || title.startsWith("Kino Movie #")) return ""
+        return title
+            .replace(Regex("\\[[^\\]]*\\]"), " ")
+            .replace(Regex("\\((?:19|20)\\d{2}\\)"), " ")
+            .replace(
+                Regex(
+                    "\\b(?:2160p|1080p|720p|480p|4k|uhd|hdr10?|dv|dovi|visionplus|hevc|x265|x264|h264|h265|10bit|8bit|bluray|brrip|web[- ]?dl|webrip|hdrip|remux|dual[- ]?audio|multi[- ]?audio|hindi|english|esub|esubs|ddp?5[ .]?1|aac|ac3|atmos|amzn|nf|dsnp|imax|extended|unrated|regrade|complete)\\b.*",
+                    RegexOption.IGNORE_CASE
+                ),
+                " "
+            )
+            .replace(Regex("\\b(?:19|20)\\d{2}\\b.*"), " ")
+            .replace(Regex("[^A-Za-z0-9'&: -]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(55)
+    }
+
+    /**
+     * Fetches a crisp 600x600 HD Movie Poster via Apple iTunes Search API (no API key required)
+     * with permanent SharedPreferences disk caching.
+     */
+    suspend fun resolveHdPoster(ctx: Context, title: String): String? = withContext(Dispatchers.IO) {
+        val query = cleanPosterQuery(title)
+        if (query.length < 3) return@withContext null
+
+        AppConfig.getKinoCachedPoster(ctx, query)?.let { return@withContext it }
+
+        posterResolveSemaphore.withPermit {
+            try {
+                val encoded = URLEncoder.encode(query, "UTF-8")
+                val url = "https://itunes.apple.com/search?term=$encoded&media=movie&entity=movie&limit=1"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+                    .build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.backgroundClient, req)
+                respObj.use { resp ->
+                    if (!resp.isSuccessful) return@withPermit null
+                    val results = JSONObject(resp.body?.string().orEmpty()).optJSONArray("results")
+                        ?: return@withPermit null
+                    if (results.length() == 0) return@withPermit null
+                    val art = results.getJSONObject(0).optString("artworkUrl100", "").trim()
+                    if (art.isBlank()) return@withPermit null
+                    val hdPoster = art
+                        .replace("100x100bb", "600x600bb")
+                        .replace("100x100", "600x600")
+                    AppConfig.saveKinoCachedPoster(ctx, query, hdPoster)
+                    hdPoster
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     fun getPrewarmedStream(baseKey: String): KinoResolvedStream? {
@@ -77,13 +142,16 @@ object KinoParser {
                 val o = arr.getJSONObject(i)
                 val base = o.optString("b")
                 val cachedTitle = AppConfig.getKinoCachedTitle(ctx, base) ?: o.optString("t")
+                val finalTitle = cachedTitle.ifBlank { "Kino Movie #${i + 1}" }
+                val q = cleanPosterQuery(finalTitle)
+                val cachedPoster = if (q.length >= 3) AppConfig.getKinoCachedPoster(ctx, q) else null
                 out.add(
                     MediaEntry(
-                        title = cachedTitle.ifBlank { "Kino Movie #${i + 1}" },
+                        title = finalTitle,
                         subtitle = "Kino Turbo • Hindi Priority",
                         url = o.optString("u"),
                         sourceType = MediaSourceType.KINO,
-                        thumbUrl = o.optString("th"),
+                        thumbUrl = cachedPoster ?: o.optString("th"),
                         baseMediaUrl = base
                     )
                 )
@@ -110,9 +178,6 @@ object KinoParser {
         }
     }
 
-    /**
-     * Fast album parse using IPv4-first OkHttp + instant cached title restoration.
-     */
     suspend fun loadFromLink(ctx: Context, inputUrl: String): List<MediaEntry> = withContext(Dispatchers.IO) {
         val clean = inputUrl.trim()
         if (clean.endsWith(".mpd", true) || clean.endsWith(".mp4", true) || clean.endsWith(".mkv", true)) {
@@ -160,13 +225,17 @@ object KinoParser {
                 AppConfig.saveKinoCachedTitle(ctx, baseUrl, inlineTitle)
             }
 
+            val finalTitle = inlineTitle?.takeIf { it.isNotBlank() } ?: "Kino Movie #${results.size + 1}"
+            val q = cleanPosterQuery(finalTitle)
+            val cachedPoster = if (q.length >= 3) AppConfig.getKinoCachedPoster(ctx, q) else null
+
             results.add(
                 MediaEntry(
-                    title = inlineTitle?.takeIf { it.isNotBlank() } ?: "Kino Movie #${results.size + 1}",
+                    title = finalTitle,
                     subtitle = "Kino Turbo • Hindi Priority",
                     url = directVideo ?: "$baseUrl=m37",
                     sourceType = MediaSourceType.KINO,
-                    thumbUrl = "$baseUrl=w400-h225-no",
+                    thumbUrl = cachedPoster ?: "$baseUrl=w400-h225-no",
                     baseMediaUrl = baseUrl
                 )
             )
@@ -176,10 +245,6 @@ object KinoParser {
         results
     }
 
-    /**
-     * Background pre-warmer on isolated backgroundClient: silently resolves top 12 movies
-     * (DASH first, fast progressive fallback) so tapping Play hits RAM cache in 0 ms!
-     */
     suspend fun prewarmTopMovies(entries: List<MediaEntry>, cookie: String = "", limit: Int = 12) =
         withContext(Dispatchers.IO) {
             val sem = Semaphore(3)
@@ -202,6 +267,8 @@ object KinoParser {
                                 )
                                 if (winner != null) cacheStream(baseClean, winner)
                             }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (_: Exception) {
                         } finally {
                             prewarmInFlight.remove(baseClean)
@@ -219,14 +286,6 @@ object KinoParser {
         streamPrewarmCache[baseKey] = CachedStream(stream, System.currentTimeMillis())
     }
 
-    /**
-     * Hyper-Fast Stream Resolver (sub-second launch):
-     * 1. 0 ms RAM cache hit if already pre-warmed.
-     * 2. Single unified staggered race on dedicated fastProbeClient:
-     *    - t = 0 ms:   =mm,dash-vm & =mm,dash (Hindi multi-audio priority)
-     *    - t = 300 ms: =m37 (1080p MP4) & =m22 (720p MP4) join in parallel!
-     *    - First verified playable stream wins & immediately cancels all other sockets!
-     */
     suspend fun resolveFastStream(entry: MediaEntry, cookie: String = ""): KinoResolvedStream =
         withContext(Dispatchers.IO) {
             val direct = entry.url.trim()
@@ -241,10 +300,8 @@ object KinoParser {
 
             val baseClean = entry.baseMediaUrl.substringBefore("=").trim()
             if (baseClean.startsWith("https://lh3.googleusercontent.com")) {
-                // 0 ms RAM pre-warm hit
                 getPrewarmedStream(baseClean)?.let { return@withContext it }
 
-                // Unified staggered race: DASH gets 300ms priority head-start, then MP4 joins seamlessly
                 val winner = TurboNetwork.raceFirstNonNull(
                     { probeDashManifest("$baseClean=mm,dash-vm", cookie, "dash-vm", TurboNetwork.fastProbeClient) },
                     { probeDashManifest("$baseClean=mm,dash", cookie, "dash", TurboNetwork.fastProbeClient) },
@@ -262,7 +319,6 @@ object KinoParser {
                     return@withContext winner
                 }
 
-                // Final original fallback (=dv or direct download URL)
                 val origWinner = TurboNetwork.raceFirstNonNull(
                     { probeDirectPlayable("$baseClean=dv", cookie, "orig-dv") },
                     { if (direct.startsWith("http")) probeDirectPlayable(direct, cookie, "orig-direct") else null }
@@ -421,10 +477,6 @@ object KinoParser {
         return null
     }
 
-    /**
-     * Throttled background title resolver on isolated backgroundClient + permanent SharedPrefs cache.
-     * Never competes with active movie stream resolution!
-     */
     suspend fun resolveRealTitle(ctx: Context, entry: MediaEntry): String? = withContext(Dispatchers.IO) {
         val base = entry.baseMediaUrl.substringBefore("=").trim()
         AppConfig.getKinoCachedTitle(ctx, base)?.let { return@withContext it }
@@ -449,6 +501,8 @@ object KinoParser {
                     }
                     cleaned
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             }

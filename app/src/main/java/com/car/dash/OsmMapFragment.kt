@@ -3,25 +3,18 @@ package com.car.dash
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Point
 import android.graphics.drawable.GradientDrawable
 import android.location.GnssStatus
-import android.content.Intent
-import android.provider.Settings
-import android.util.Log
-import android.graphics.Camera
-import android.graphics.Matrix
-import android.graphics.Point
-import android.location.LocationRequest
-import android.view.MotionEvent
-import org.osmdroid.events.MapListener
-import org.osmdroid.events.ScrollEvent
-import org.osmdroid.events.ZoomEvent
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -31,13 +24,16 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -66,9 +62,11 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
 import org.osmdroid.tileprovider.cachemanager.CacheManager
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.util.MapTileIndex
@@ -180,6 +178,20 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var quickRow: LinearLayout
     private lateinit var gpsBadge: TextView
     private lateinit var btnTrafficToggle: Button
+    private lateinit var btnSatToggle: Button
+
+    // Real-time optical blurred Liquid Glass backdrop state (API 28-34)
+    private val glassBackdrop = GlassBackdropState()
+    private val glassHandler = Handler(Looper.getMainLooper())
+    private var lastGlassCaptureMs = 0L
+    private var glassCapturePending = false
+    private var glassScratchBmp: Bitmap? = null
+    private var glassScratchCanvas: Canvas? = null
+    private val glassLocScratch = IntArray(2)
+    private val glassCaptureRunnable = Runnable {
+        glassCapturePending = false
+        captureGlassBackdropNow()
+    }
 
     // In-Navigation Floating Add-Stop Magnifying Glass Button + Route Pit-Stop Search Panel
     private lateinit var btnAddStopNav: ImageButton
@@ -218,7 +230,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var roadLimitJob: Job? = null
     private var suppressSearchWatch = false
 
-    // Turn-by-Turn Navigation + TTS + Auto-Reroute + 3D Chase Tilt state
+    // Turn-by-Turn Navigation + TTS + Auto-Reroute + Speed-Dynamic 3D Chase Camera state
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var audioManager: AudioManager? = null
@@ -228,9 +240,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var isOverviewMode = false
     private var is3DChaseActive = false
     private var userTiltDeg = 0f
+    private var activeAnchorYRatio = 0.60f
     private val carProjPt = Point()
-    private val carPerspCam = Camera()
-    private val carPerspMat = Matrix()
     @Volatile private var lastNonHwGpsMs: Long = 0L
     @Volatile private var hasDeviceHwGps: Boolean = true
     @Volatile private var locationListenersActive: Boolean = false
@@ -245,7 +256,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     @Volatile private var lastRoadLimitFetchMs: Long = 0L
     @Volatile private var lastOverspeedVoiceMs: Long = 0L
 
-    // Hardware GNSS State (strictly zero IP geolocation!)
+    // Hardware GNSS + iPhone NMEA GPS State (strictly zero IP geolocation!)
     @Volatile private var currentLat: Double = 28.6096
     @Volatile private var currentLon: Double = 77.4290
     @Volatile private var currentBearing: Float = 0f
@@ -291,7 +302,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (isNavigating && !isOverviewMode) {
             applyNav3DTiltMode(AppConfig.isNav3DTiltEnabled(ctx))
         } else {
-            applyFlatMapCarBitmap()
+            applyTiltAngle(userTiltDeg, animate = false)
         }
         mapView.invalidate()
     }
@@ -317,6 +328,90 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
+    // ==================== REAL OPTICAL BLURRED LIQUID GLASS ENGINE ====================
+
+    private fun invalidateGlassOverlays() {
+        if (!::searchBar.isInitialized) return
+        searchBar.invalidate()
+        speedCard.invalidate()
+        previewCard.invalidate()
+        addStopPanel.invalidate()
+        searchSuggestionsBox.invalidate()
+        btnTrafficToggle.invalidate()
+        btnSatToggle.invalidate()
+        gpsBadge.invalidate()
+        for (i in 0 until quickRow.childCount) {
+            quickRow.getChildAt(i)?.invalidate()
+        }
+    }
+
+    private fun scheduleGlassBackdropRefresh(immediate: Boolean = false) {
+        if (!isAdded || !::mapViewportContainer.isInitialized) return
+        val ctx = requireContext()
+        val isGlass = AppConfig.getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS
+        val blurLevel = AppConfig.getGlassBlurLevel(ctx)
+        if (!isGlass || blurLevel <= 0 || !mapViewportContainer.isVisible) {
+            if (glassBackdrop.blurredBitmap != null) {
+                glassBackdrop.blurredBitmap = null
+                invalidateGlassOverlays()
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastGlassCaptureMs
+        val minInterval = if (immediate) 45L else 180L
+        if (elapsed >= minInterval && !glassCapturePending) {
+            glassCapturePending = true
+            glassHandler.post(glassCaptureRunnable)
+        } else if (!glassCapturePending) {
+            glassCapturePending = true
+            glassHandler.postDelayed(glassCaptureRunnable, (minInterval - elapsed).coerceAtLeast(32L))
+        }
+    }
+
+    private fun captureGlassBackdropNow() {
+        if (!isAdded || !::mapViewportContainer.isInitialized) return
+        val ctx = requireContext()
+        if (AppConfig.getVisualStyle(ctx) != VisualStyle.LIQUID_GLASS) return
+        val blurLevel = AppConfig.getGlassBlurLevel(ctx)
+        if (blurLevel <= 0 || !mapViewportContainer.isVisible) return
+
+        val w = mapViewportContainer.width
+        val h = mapViewportContainer.height
+        if (w <= 0 || h <= 0) return
+
+        try {
+            val scaleDiv = 12
+            val sw = (w / scaleDiv).coerceIn(36, 160)
+            val sh = (h / scaleDiv).coerceIn(24, 120)
+            var scratch = glassScratchBmp
+            if (scratch == null || scratch.isRecycled || scratch.width != sw || scratch.height != sh) {
+                scratch = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+                glassScratchBmp = scratch
+                glassScratchCanvas = Canvas(scratch)
+            }
+            val c = glassScratchCanvas ?: return
+            c.drawColor(if (AppConfig.isNightNow(ctx)) 0xFF0B1220.toInt() else 0xFFE2E8F0.toInt())
+            c.save()
+            c.scale(sw.toFloat() / w.toFloat(), sh.toFloat() / h.toFloat())
+            mapViewportContainer.draw(c)
+            c.restore()
+
+            mapViewportContainer.getLocationInWindow(glassLocScratch)
+            glassBackdrop.anchorScreenX = glassLocScratch[0]
+            glassBackdrop.anchorScreenY = glassLocScratch[1]
+            glassBackdrop.sourceWidth = w
+            glassBackdrop.sourceHeight = h
+
+            val radius = (blurLevel / 6).coerceIn(1, 16)
+            glassBackdrop.blurredBitmap = AppConfig.blurBitmapFast(scratch, radius)
+            lastGlassCaptureMs = System.currentTimeMillis()
+            invalidateGlassOverlays()
+        } catch (_: Exception) {
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -362,7 +457,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapView = MapView(ctx).apply {
             setMultiTouchControls(true)
             isTilesScaledToDpi = true
-            controller.setZoom(15.5)
+            controller.setZoom(16.8)
             controller.setCenter(GeoPoint(currentLat, currentLon))
         }
 
@@ -394,10 +489,12 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapView.addMapListener(object : MapListener {
             override fun onScroll(event: ScrollEvent?): Boolean {
                 car3DChaseOverlay.invalidate()
+                scheduleGlassBackdropRefresh()
                 return false
             }
             override fun onZoom(event: ZoomEvent?): Boolean {
                 car3DChaseOverlay.invalidate()
+                scheduleGlassBackdropRefresh()
                 return false
             }
         })
@@ -408,8 +505,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         var startY1 = 0f
         var startSpan = 0f
         var prevMidY = 0f
-        var prevY0 = 0f
-        var prevY1 = 0f
         mapView.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_POINTER_DOWN -> {
@@ -418,8 +513,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                         tiltGestureLocked = false
                         startY0 = ev.getY(0)
                         startY1 = ev.getY(1)
-                        prevY0 = startY0
-                        prevY1 = startY1
                         prevMidY = (startY0 + startY1) * 0.5f
                         startSpan = kotlin.math.hypot((ev.getX(0) - ev.getX(1)).toDouble(), (startY0 - startY1).toDouble()).toFloat()
                     }
@@ -446,13 +539,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                             userTiltDeg = (userTiltDeg - dMidY * 0.24f).coerceIn(0f, 55f)
                             applyTiltAngle(userTiltDeg, animate = false)
                             prevMidY = midY
-                            prevY0 = y0
-                            prevY1 = y1
                             return@setOnTouchListener true
                         }
                         prevMidY = midY
-                        prevY0 = y0
-                        prevY1 = y1
                     }
                 }
                 MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -611,7 +700,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         viaStopBar.addView(viaStopText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
         viaStopBar.addView(btnRemoveStop, LinearLayout.LayoutParams(-2, -2))
 
-        // Floating In-Navigation "Add Stop Along Route" Panel (Google Maps style!)
+        // Floating In-Navigation "Add Stop Along Route" Panel
         addStopPanel = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -727,7 +816,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewCard.addView(routeOptionsScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
         previewCard.addView(previewBtnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
 
-        // Clean Bottom Quick Row (Download button removed — moved to Settings -> Navigation)
+        // Bottom Quick Row: Home, Work, CNG, Recenter, Traffic, Satellite Toggle, GPS Badge
         quickRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -744,6 +833,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         val btnCng = makeIconBtn(ctx, R.drawable.ic_fuel, "CNG / Fuel") { searchAndPreview("CNG Petrol Pump") }
         val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Recenter") { recenterOnActiveLocation(showSourceToast = true) }
+
         btnTrafficToggle = Button(ctx).apply {
             isAllCaps = false
             minWidth = 0
@@ -760,12 +850,36 @@ class OsmMapFragment : Fragment(), LocationListener {
                 Toast.makeText(ctx, if (next) "Live Traffic: ON" else "Live Traffic: OFF", Toast.LENGTH_SHORT).show()
             }
         }
+
+        btnSatToggle = Button(ctx).apply {
+            text = "Sat"
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setOnClickListener {
+                val next = if (activeProvider == MapProvider.GOOGLE_SATELLITE) {
+                    MapProvider.GOOGLE_TRAFFIC
+                } else {
+                    MapProvider.GOOGLE_SATELLITE
+                }
+                AppConfig.setMapProvider(ctx, next)
+                applyMapProvider(next, forceReload = true)
+                Toast.makeText(
+                    ctx,
+                    if (next == MapProvider.GOOGLE_SATELLITE) "Satellite View" else "Road View",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
         gpsBadge = TextView(ctx).apply {
             text = currentLocSource
             maxLines = 1
             setOnClickListener {
                 val lm = locationManager ?: (ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
-                if (lm != null && !lm.isLocationEnabled) {
+                if (lm != null && !lm.isLocationEnabled && (System.currentTimeMillis() - lastHotspotGpsMs) >= 10_000L) {
                     openSystemLocationSettings()
                 } else {
                     recenterOnActiveLocation(showSourceToast = true)
@@ -773,7 +887,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
 
-        // Google Maps-style Magnifying Glass Add-Stop FAB (visible ONLY during active navigation!)
         btnAddStopNav = makeIconBtn(ctx, R.drawable.ic_search, "Add Stop Along Route") {
             toggleAddStopPanel()
         }.apply {
@@ -784,11 +897,12 @@ class OsmMapFragment : Fragment(), LocationListener {
         val chipSz = AppConfig.dp(ctx, 38)
         listOf(btnHome, btnWork, btnCng, btnRecenter).forEachIndexed { idx, b ->
             quickRow.addView(b, LinearLayout.LayoutParams(chipSz, chipSz).apply {
-                if (idx > 0) marginStart = AppConfig.dp(ctx, 6)
+                if (idx > 0) marginStart = AppConfig.dp(ctx, 5, false)
             })
         }
-        quickRow.addView(btnTrafficToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 6) })
-        quickRow.addView(gpsBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = AppConfig.dp(ctx, 6) })
+        quickRow.addView(btnTrafficToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5, false) })
+        quickRow.addView(btnSatToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5, false) })
+        quickRow.addView(gpsBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = AppConfig.dp(ctx, 5, false) })
 
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val topRow = LinearLayout(ctx).apply {
@@ -835,15 +949,47 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         applyMapProvider(AppConfig.getMapProvider(ctx), forceReload = true)
         applyAppearance()
-        mapView.post { applyNav3DTiltMode(false) }
+        mapView.post {
+            applyNav3DTiltMode(false)
+            scheduleGlassBackdropRefresh(immediate = true)
+        }
         updateTrafficChipLabel()
+        updateSatChipStyle()
         startHardwareGpsUpdates()
         restartAutoLocationEngine()
         refreshRoadSpeedLimitIfNeeded(currentLat, currentLon, force = true)
         return mapRoot
     }
 
-    // ==================== 3D PERSPECTIVE TILT + CHASE CAMERA ====================
+    // ==================== SPEED-DYNAMIC 3D PERSPECTIVE TILT + CHASE CAMERA ====================
+
+    /**
+     * Continuous speed-dynamic chase camera:
+     * - Slow (0-12 km/h): zoomed close behind the car (18.8, anchorY 0.60)
+     * - Fast (90+ km/h): pulled far back & car shifted lower (16.0, anchorY 0.74) so upcoming turns appear early!
+     */
+    private fun computeDynamicChaseParams(speedKmh: Int): Pair<Double, Float> {
+        val t = ((speedKmh - 12f) / 78f).coerceIn(0f, 1f)
+        val targetZoom = 18.8 - t * 2.8
+        val anchorY = 0.60f + t * 0.14f
+        return targetZoom to anchorY
+    }
+
+    private fun updateDynamicChaseAnchor(speedKmh: Int) {
+        if (!isAdded || !::mapView.isInitialized || !::car3DChaseOverlay.isInitialized) return
+        val chaseEngaged = is3DChaseActive && !isOverviewMode && (isNavigating || (myLocationOverlay?.isFollowLocationEnabled == true && userTiltDeg > 8f))
+        if (!chaseEngaged) return
+        val (_, desiredAnchorY) = computeDynamicChaseParams(speedKmh)
+        if (abs(desiredAnchorY - activeAnchorYRatio) < 0.008f) return
+        activeAnchorYRatio += (desiredAnchorY - activeAnchorYRatio) * 0.30f
+
+        val h = mapViewportContainer.height.takeIf { it > 0 } ?: mapView.height.takeIf { it > 0 } ?: 600
+        val pivotScreenY = h * activeAnchorYRatio
+        val offsetY = (pivotScreenY - h * 0.5f).roundToInt().coerceAtLeast(0)
+        mapView.pivotY = pivotScreenY
+        mapView.setMapCenterOffset(0, offsetY)
+        car3DChaseOverlay.setAnchorRatioY(activeAnchorYRatio)
+    }
 
     private fun applyNav3DTiltMode(enable3DChase: Boolean) {
         if (!isAdded || !::mapView.isInitialized || !::car3DChaseOverlay.isInitialized) return
@@ -862,7 +1008,9 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val w = mapViewportContainer.width.takeIf { it > 0 } ?: mapView.width.takeIf { it > 0 } ?: 800
         val h = mapViewportContainer.height.takeIf { it > 0 } ?: mapView.height.takeIf { it > 0 } ?: 600
-        val anchorYRatio = if (isNavigating && !isOverviewMode && clampedTilt > 8f) 0.66f else 0.50f
+        val useChaseOffset = !isOverviewMode && clampedTilt > 8f && (isNavigating || myLocationOverlay?.isFollowLocationEnabled == true)
+        val anchorYRatio = if (useChaseOffset) computeDynamicChaseParams(currentSpeedKmh).second else 0.50f
+        activeAnchorYRatio = anchorYRatio
         val pivotScreenY = h * anchorYRatio
         val offsetY = (pivotScreenY - h * 0.5f).roundToInt().coerceAtLeast(0)
 
@@ -871,7 +1019,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapView.pivotX = w * 0.5f
         mapView.pivotY = pivotScreenY
 
-        if (isNavigating && !isOverviewMode && clampedTilt > 8f) {
+        if (useChaseOffset) {
             mapView.setMapCenterOffset(0, offsetY)
         } else {
             mapView.setMapCenterOffset(0, 0)
@@ -887,12 +1035,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                 .scaleX(targetScale)
                 .scaleY(targetScale)
                 .setDuration(dur)
-                .withEndAction { syncCarOverlayPosition() }
+                .withEndAction {
+                    syncCarOverlayPosition()
+                    scheduleGlassBackdropRefresh(immediate = true)
+                }
                 .start()
         } else {
             mapView.rotationX = clampedTilt
             mapView.scaleX = targetScale
             mapView.scaleY = targetScale
+            scheduleGlassBackdropRefresh()
         }
 
         if (clampedTilt > 5f) {
@@ -943,15 +1095,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         val dx = (px - pivX) * sc
         val dy = (py - pivY) * sc
         val rad = Math.toRadians(rotX.toDouble())
-        val y3d = (dy * kotlin.math.cos(rad)).toFloat()
-        val z3d = (-dy * kotlin.math.sin(rad)).toFloat()
+        val y3d = (dy * cos(rad)).toFloat()
+        val z3d = (-dy * sin(rad)).toFloat()
         val persp = camDistPx / (camDistPx + z3d).coerceAtLeast(200f)
 
         val screenX = pivX + dx * persp
         val screenY = pivY + y3d * persp
 
-        // True road-lane scale using osmdroid's own exact metersToPixels()!
-        // Car mesh length = 4.1 units -> rendered length ≈ 1.66 * scalePx. Target ~5.0m visual car footprint (fits 1 road lane).
+        // True road-lane scale using osmdroid's own exact metersToPixels()
         val density = resources.displayMetrics.density
         val realCarLenPx = mapView.projection.metersToPixels(5.0f) * sc * persp
         val roadCarScalePx = (realCarLenPx / 1.66f).coerceIn(11f * density, 44f * density)
@@ -1004,6 +1155,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             rebuildAddStopCategoryChips()
             addStopResultsBox.removeAllViews()
             addStopInput.setText("")
+            scheduleGlassBackdropRefresh(immediate = true)
         } else {
             hideKeyboard(addStopInput)
         }
@@ -1065,7 +1217,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopSearchJob?.cancel()
         addStopSearchJob = lifecycleScope.launch {
             val route = pendingRoute
-            // Bias search near route ahead midpoint (35% along remaining route) + current car location
             val biasPt = if (route != null && route.points.size >= 4) {
                 route.points[(route.points.size * 0.30).toInt().coerceIn(0, route.points.lastIndex)]
             } else {
@@ -1080,7 +1231,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             val merged = (nearCar + nearMid)
                 .distinctBy { "${it.name.lowercase()}_${(it.lat * 1000).roundToInt()}_${(it.lon * 1000).roundToInt()}" }
                 .map { s ->
-                    // Score by minimum distance to active route polyline (if available) + distance from car
                     val offRouteKm = if (route != null && route.points.isNotEmpty()) {
                         route.points.filterIndexed { i, _ -> i % maxOf(1, route.points.size / 30) == 0 }
                             .minOf { pt -> haversineKm(s.lat, s.lon, pt.latitude, pt.longitude) }
@@ -1305,7 +1455,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 speakNav("Speed limit $activeLimit")
             }
         } else {
-            speedCard.background = AppConfig.surfaceBg(ctx, p, 20)
+            speedCard.background = AppConfig.frostedOverlayBg(ctx, speedCard, glassBackdrop, p, 20)
             speedText.setTextColor(p.textPrimary)
             unitText.setTextColor(p.textSecondary)
         }
@@ -1314,7 +1464,21 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun updateTrafficChipLabel() {
         if (!isAdded || !::btnTrafficToggle.isInitialized) return
         val on = AppConfig.isTrafficLayerEnabled(requireContext())
-        btnTrafficToggle.text = if (on) "Traffic ON" else "Traffic OFF"
+        btnTrafficToggle.text = if (on) "Traffic" else "No Traf"
+    }
+
+    private fun updateSatChipStyle() {
+        if (!isAdded || !::btnSatToggle.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val isSat = (activeProvider == MapProvider.GOOGLE_SATELLITE)
+        btnSatToggle.text = if (isSat) "Sat ON" else "Sat"
+        btnSatToggle.background = if (isSat) {
+            AppConfig.roundedBg(ctx, p.primary, 18)
+        } else {
+            AppConfig.frostedOverlayBg(ctx, btnSatToggle, glassBackdrop, p, 18)
+        }
+        btnSatToggle.setTextColor(if (isSat) p.onPrimary else p.textPrimary)
     }
 
     private fun showSavePlaceDialog(key: String, label: String) {
@@ -1419,7 +1583,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         searchSuggestionsBox.removeAllViews()
-        searchSuggestionsBox.background = AppConfig.surfaceBg(ctx, p, 16)
+        searchSuggestionsBox.background = AppConfig.frostedOverlayBg(ctx, searchSuggestionsBox, glassBackdrop, p, 16)
         searchSuggestionsBox.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false))
 
         items.forEach { item ->
@@ -1459,6 +1623,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             searchSuggestionsBox.addView(row, LinearLayout.LayoutParams(-1, -2))
         }
         searchSuggestionsBox.isVisible = true
+        scheduleGlassBackdropRefresh(immediate = true)
     }
 
     private fun hideKeyboard(v: View) {
@@ -1499,22 +1664,23 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val isWebMap = provider == MapProvider.OPEN_FREE_MAP
         val trafficOn = AppConfig.isTrafficLayerEnabled(ctx)
-        btnTrafficToggle.isVisible = provider in listOf(MapProvider.GOOGLE_TRAFFIC, MapProvider.GOOGLE_SATELLITE)
+        btnTrafficToggle.isVisible = !isWebMap
+        btnSatToggle.isVisible = !isWebMap
+        updateSatChipStyle()
 
         if (!isWebMap) {
             webMapView?.isVisible = false
             mapViewportContainer.isVisible = true
             mapView.isVisible = true
             val ts = when (provider) {
-                MapProvider.GOOGLE_TRAFFIC -> if (trafficOn) googleRoadTrafficTiles else googleRoadCleanTiles
                 MapProvider.GOOGLE_SATELLITE -> if (trafficOn) googleSatTrafficTiles else googleSatCleanTiles
-                MapProvider.OPEN_TOPO -> TileSourceFactory.OpenTopo
-                else -> TileSourceFactory.MAPNIK
+                else -> if (trafficOn) googleRoadTrafficTiles else googleRoadCleanTiles
             }
             mapView.setTileSource(ts)
             mapView.controller.setCenter(GeoPoint(currentLat, currentLon))
             applyMapTileTheme()
             mapView.invalidate()
+            mapViewportContainer.postDelayed({ scheduleGlassBackdropRefresh(immediate = true) }, 350L)
         } else {
             mapViewportContainer.isVisible = false
             if (webMapView == null) {
@@ -1610,6 +1776,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewTitle.text = "Searching: $query..."
         previewMeta.text = "Finding closest match..."
         btnStartNav.isEnabled = false
+        scheduleGlassBackdropRefresh(immediate = true)
 
         lifecycleScope.launch {
             val photon = fetchPlacesNearPoint(query, currentLat, currentLon, limit = 5)
@@ -1826,6 +1993,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 mapView.controller.animateTo(destPt)
             }
             mapView.invalidate()
+            scheduleGlassBackdropRefresh(immediate = true)
         }
     }
 
@@ -1932,9 +2100,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         renderPreviewRoutesOnMap(showAlternates = false)
         myLocationOverlay?.enableFollowLocation()
 
-        // Activate 3D Perspective Chase Tilt + 3D Rear Car + Speed Dirt/Smoke Particles!
         applyNav3DTiltMode(true)
-        mapView.controller.setZoom(18.2)
+        val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+        mapView.controller.setZoom(initZoom)
         mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
 
         updateTurnByTurnProgress(GeoPoint(currentLat, currentLon))
@@ -1966,9 +2134,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             btnRouteOverview.text = "Overview"
             myLocationOverlay?.enableFollowLocation()
             applyNav3DTiltMode(true)
-            mapView.controller.setZoom(18.2)
+            val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+            mapView.controller.setZoom(initZoom)
             mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
-            if (currentSpeedKmh >= 5) mapView.mapOrientation = -currentBearing
+            if (currentSpeedKmh >= 4) mapView.mapOrientation = -currentBearing
             mapView.invalidate()
         }
     }
@@ -2018,7 +2187,6 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun updateTurnByTurnProgress(curPt: GeoPoint) {
         val route = pendingRoute ?: return
 
-        // Check arrival at next intermediate pit-stop first!
         if (activeStops.isNotEmpty()) {
             val nextStop = activeStops.first()
             val dStopM = haversineKm(curPt.latitude, curPt.longitude, nextStop.point.latitude, nextStop.point.longitude) * 1000.0
@@ -2118,18 +2286,22 @@ class OsmMapFragment : Fragment(), LocationListener {
         ttsFocusRequest = null
     }
 
-    // ==================== STRICT HARDWARE GPS ENGINE (ZERO IP / NETWORK JUMPS) ====================
+    // ==================== STRICT HARDWARE + iPHONE NMEA GPS ENGINE ====================
 
     private fun updateGpsBadgeUi() {
         if (!isAdded || !::gpsBadge.isInitialized) return
         val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
         val locEnabled = try { lm?.isLocationEnabled ?: true } catch (_: Exception) { true }
         val now = System.currentTimeMillis()
-        val hasFreshHwGps = (now - lastHardwareGpsMs) < 12_000L
         val hasFreshNmea = (now - lastHotspotGpsMs) < 10_000L
+        val hasFreshHwGps = (now - lastHardwareGpsMs) < 12_000L
         val hasFreshNet = (now - lastNonHwGpsMs) < 30_000L
         when {
-            !locEnabled && !hasFreshNmea -> {
+            hasFreshNmea -> {
+                gpsBadge.text = "iPhone NMEA"
+                gpsBadge.setTextColor(0xFF22C55E.toInt())
+            }
+            !locEnabled -> {
                 gpsBadge.text = "Location OFF • Tap"
                 gpsBadge.setTextColor(0xFFEF4444.toInt())
             }
@@ -2137,10 +2309,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                 val accStr = if (lastGpsAccuracyM < 200f) "${lastGpsAccuracyM.roundToInt()}m" else ""
                 val satStr = if (gnssSatUsed > 0) "${gnssSatUsed} sat" else accStr
                 gpsBadge.text = if (satStr.isNotBlank()) "GPS • $satStr" else "GPS Lock"
-                gpsBadge.setTextColor(0xFF22C55E.toInt())
-            }
-            hasFreshNmea -> {
-                gpsBadge.text = "NMEA GPS"
                 gpsBadge.setTextColor(0xFF22C55E.toInt())
             }
             hasFreshNet -> {
@@ -2166,13 +2334,18 @@ class OsmMapFragment : Fragment(), LocationListener {
     ) {
         if (!isAdded) return
         val now = System.currentTimeMillis()
-        // Priority 4 = Hardware GNSS or real NMEA satellite bridge
-        // Priority 2 = High-accuracy Fused (<=45m) ONLY when Hardware GNSS hasn't reported in 15s
-        if (priority < 4 && (now - lastHardwareGpsMs < 15_000L || now - lastHotspotGpsMs < 12_000L)) return
+        // Priority 5 = iPhone NMEA GPS hotspot bridge (strictly overrides headunit hardware GPS while fresh < 10s)
+        // Priority 4 = Hardware GNSS
+        // Priority 2-3 = High-accuracy Fused; Priority 1 = Wi-Fi BSSID
+        if (priority < 5 && (now - lastHotspotGpsMs < 10_000L)) return
+        if (priority < 4 && (now - lastHardwareGpsMs < 15_000L)) return
 
         if (source == "NMEA GPS") lastHotspotGpsMs = now
         if (source == "GPS") lastHardwareGpsMs = now else if (source != "NMEA GPS") lastNonHwGpsMs = now
         lastGpsAccuracyM = accuracyM
+
+        // Clamp stationary GPS jitter (< 3 km/h -> 0)
+        val cleanSpeedKmh = speedKmh?.let { if (it < 3) 0 else it }
 
         val prevLat = currentLat
         val prevLon = currentLon
@@ -2180,11 +2353,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         currentLat = lat
         currentLon = lon
         currentLocSource = source
-        if (speedKmh != null) currentSpeedKmh = speedKmh
+        if (cleanSpeedKmh != null) currentSpeedKmh = cleanSpeedKmh
         AppConfig.saveLastLocation(requireContext(), lat, lon, source)
 
         val effectiveBearing = when {
-            bearingDeg != null && bearingDeg > 0f && (speedKmh == null || speedKmh >= 3) -> bearingDeg
+            bearingDeg != null && bearingDeg > 0f && (cleanSpeedKmh == null || cleanSpeedKmh >= 3) -> bearingDeg
             haversineKm(prevLat, prevLon, lat, lon) > 0.006 -> computeBearing(prevLat, prevLon, lat, lon)
             else -> currentBearing
         }
@@ -2197,17 +2370,17 @@ class OsmMapFragment : Fragment(), LocationListener {
             time = now
             bearing = effectiveBearing
             accuracy = accuracyM
-            if (speedKmh != null) speed = speedKmh / 3.6f
+            if (cleanSpeedKmh != null) speed = cleanSpeedKmh / 3.6f
         }
         unifiedLocationProvider.pushLocation(loc)
 
-        if (speedKmh != null) {
-            speedText.text = speedKmh.toString()
-            updateSpeedometerAndSign(speedKmh)
+        if (cleanSpeedKmh != null) {
+            speedText.text = cleanSpeedKmh.toString()
+            updateSpeedometerAndSign(cleanSpeedKmh)
         }
         updateGpsBadgeUi()
 
-        // Feed real GPS speed & turn delta directly to 3D Car Chase Overlay (dirt/dust + smoke + body lean!)
+        // Feed real GPS speed & turn delta directly to 3D Car Chase Overlay (pullback + particles + body lean)
         if (::car3DChaseOverlay.isInitialized && is3DChaseActive) {
             car3DChaseOverlay.updateTelemetry(currentSpeedKmh, if (currentSpeedKmh >= 4) bearingDelta else 0f)
             syncCarOverlayPosition()
@@ -2223,22 +2396,39 @@ class OsmMapFragment : Fragment(), LocationListener {
                     if (currentSpeedKmh >= 4) {
                         mapView.mapOrientation = -effectiveBearing
                     }
-                    // 4-tier Dynamic Speed Auto-Zoom (18.4 city -> 15.8 expressway)
-                    val targetZoom = when {
-                        currentSpeedKmh >= 85 -> 15.8
-                        currentSpeedKmh >= 55 -> 16.5
-                        currentSpeedKmh >= 25 -> 17.4
-                        else -> 18.4
+                    // Smooth speed-dynamic chase camera (18.8 slow -> 16.0 fast) + car anchor pullback
+                    val (targetZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+                    val curZ = mapView.zoomLevelDouble
+                    val diff = targetZoom - curZ
+                    if (abs(diff) > 0.08) {
+                        mapView.controller.setZoom((curZ + diff * 0.25).coerceIn(15.5, 19.2))
                     }
-                    if (abs(mapView.zoomLevelDouble - targetZoom) > 0.45) {
-                        mapView.controller.setZoom(targetZoom)
-                    }
+                    updateDynamicChaseAnchor(currentSpeedKmh)
                 }
                 updateTurnByTurnProgress(pt)
-            } else if (!hasCenteredOnLiveFix || priority >= 4) {
-                hasCenteredOnLiveFix = true
-                mapView.controller.animateTo(pt)
+            } else {
+                val followOn = myLocationOverlay?.isFollowLocationEnabled == true
+                if (!hasCenteredOnLiveFix || (followOn && priority >= 4)) {
+                    hasCenteredOnLiveFix = true
+                    mapView.controller.animateTo(pt)
+                }
+                // Free-cruise speed-dynamic chase camera locked behind car while driving!
+                if (followOn && is3DChaseActive && currentSpeedKmh >= 6) {
+                    if (userTiltDeg < 26f) {
+                        userTiltDeg = 36f
+                        applyTiltAngle(userTiltDeg, animate = true)
+                    }
+                    mapView.mapOrientation = -effectiveBearing
+                    val (targetZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+                    val curZ = mapView.zoomLevelDouble
+                    val diff = targetZoom - curZ
+                    if (abs(diff) > 0.08) {
+                        mapView.controller.setZoom((curZ + diff * 0.22).coerceIn(15.5, 19.2))
+                    }
+                    updateDynamicChaseAnchor(currentSpeedKmh)
+                }
             }
+            scheduleGlassBackdropRefresh()
         } else if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
             webMapView?.evaluateJavascript("window.updateCarLocation && window.updateCarLocation($lat, $lon);", null)
         }
@@ -2253,14 +2443,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                 applyNav3DTiltMode(true)
             }
             mapView.controller.animateTo(pt)
-            mapView.controller.setZoom(if (isNavigating) 18.2 else 16.2)
+            val (chaseZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+            mapView.controller.setZoom(if (isNavigating || currentSpeedKmh >= 6) chaseZoom else 17.6)
             myLocationOverlay?.enableFollowLocation()
+            scheduleGlassBackdropRefresh(immediate = true)
         } else if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
             webMapView?.evaluateJavascript("window.updateCarLocation && window.updateCarLocation($currentLat, $currentLon);", null)
         }
         if (showSourceToast && isAdded) {
             val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
-            if (lm != null && !lm.isLocationEnabled) {
+            if (lm != null && !lm.isLocationEnabled && (System.currentTimeMillis() - lastHotspotGpsMs) >= 10_000L) {
                 openSystemLocationSettings()
             } else {
                 Toast.makeText(requireContext(), "GPS: ${gpsBadge.text}", Toast.LENGTH_SHORT).show()
@@ -2294,8 +2486,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     /**
-     * Optional Phone NMEA GPS Bridge (real satellite $GPRMC/$GPGGA stream over hotspot).
-     * Completely removes all IP-based geolocation so Wi-Fi/Hotspot NEVER hijacks physical GPS!
+     * iPhone / Phone NMEA GPS Bridge (real satellite $GPRMC/$GPGGA stream over hotspot).
+     * Runs at priority = 5 so iPhone GPS strictly overrides headunit GPS whenever active!
      */
     fun restartAutoLocationEngine() {
         hotspotTcpJob?.cancel()
@@ -2323,7 +2515,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                                     val line = reader.readLine() ?: break
                                     parseAnyNmea(line)?.let { (pt, kmh, brg) ->
                                         withContext(Dispatchers.Main) {
-                                            applyCapturedLocation(pt.latitude, pt.longitude, kmh, brg, 5f, "NMEA GPS", priority = 4)
+                                            applyCapturedLocation(pt.latitude, pt.longitude, kmh, brg, 4f, "NMEA GPS", priority = 5)
                                         }
                                     }
                                 }
@@ -2351,7 +2543,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 String(pkt.data, 0, pkt.length).lines().forEach { line ->
                                     parseAnyNmea(line.trim())?.let { (pt, kmh, brg) ->
                                         withContext(Dispatchers.Main) {
-                                            applyCapturedLocation(pt.latitude, pt.longitude, kmh, brg, 5f, "NMEA GPS", priority = 4)
+                                            applyCapturedLocation(pt.latitude, pt.longitude, kmh, brg, 4f, "NMEA GPS", priority = 5)
                                         }
                                     }
                                 }
@@ -2381,7 +2573,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         val lon = nmeaToDecimal(parts[5], parts[6]) ?: return null
         val knots = parts[7].toDoubleOrNull() ?: 0.0
         val course = parts[8].toFloatOrNull()
-        return Triple(GeoPoint(lat, lon), (knots * 1.852).roundToInt().coerceAtLeast(0), course)
+        val kmh = (knots * 1.852).roundToInt().coerceAtLeast(0)
+        return Triple(GeoPoint(lat, lon), if (kmh < 3) 0 else kmh, course)
     }
 
     private fun parseNmeaGga(sentence: String): Triple<GeoPoint, Int?, Float?>? {
@@ -2442,7 +2635,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
-        searchBar.background = AppConfig.surfaceBg(ctx, p, 22)
+        searchBar.background = AppConfig.frostedOverlayBg(ctx, searchBar, glassBackdrop, p, 22)
         searchBar.setPadding(padH, padV, padH, padV)
 
         speedCard.setPadding(AppConfig.dp(ctx, 12), padV, AppConfig.dp(ctx, 12), padV)
@@ -2478,7 +2671,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnRemoveStop.textSize = AppConfig.sp(ctx, 11f)
         btnRemoveStop.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false))
 
-        addStopPanel.background = AppConfig.surfaceBg(ctx, p, 18)
+        addStopPanel.background = AppConfig.frostedOverlayBg(ctx, addStopPanel, glassBackdrop, p, 18)
         addStopPanel.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false))
         addStopInput.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
         addStopInput.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 7, false))
@@ -2493,7 +2686,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         btnAddStopNav.setColorFilter(p.onPrimary)
 
-        previewCard.background = AppConfig.surfaceBg(ctx, p, 20)
+        previewCard.background = AppConfig.frostedOverlayBg(ctx, previewCard, glassBackdrop, p, 20)
         previewCard.setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false))
         previewTitle.setTextColor(p.textPrimary)
         previewTitle.textSize = AppConfig.sp(ctx, 15.5f)
@@ -2518,7 +2711,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val chipSz = AppConfig.dp(ctx, 38)
         for (i in 0 until quickRow.childCount) {
             (quickRow.getChildAt(i) as? ImageButton)?.apply {
-                background = AppConfig.surfaceBg(ctx, p, 19)
+                background = AppConfig.frostedOverlayBg(ctx, this, glassBackdrop, p, 19)
                 setColorFilter(p.textPrimary)
                 layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
                     width = chipSz
@@ -2526,13 +2719,18 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
         }
-        btnTrafficToggle.background = AppConfig.surfaceBg(ctx, p, 18)
+        btnTrafficToggle.background = AppConfig.frostedOverlayBg(ctx, btnTrafficToggle, glassBackdrop, p, 18)
         btnTrafficToggle.setTextColor(p.textPrimary)
         btnTrafficToggle.textSize = AppConfig.sp(ctx, 11.5f)
         btnTrafficToggle.typeface = tfBold
-        btnTrafficToggle.setPadding(AppConfig.dp(ctx, 10, false), 0, AppConfig.dp(ctx, 10, false), 0)
+        btnTrafficToggle.setPadding(AppConfig.dp(ctx, 9, false), 0, AppConfig.dp(ctx, 9, false), 0)
 
-        gpsBadge.background = AppConfig.surfaceBg(ctx, p, 14)
+        btnSatToggle.textSize = AppConfig.sp(ctx, 11.5f)
+        btnSatToggle.typeface = tfBold
+        btnSatToggle.setPadding(AppConfig.dp(ctx, 9, false), 0, AppConfig.dp(ctx, 9, false), 0)
+        updateSatChipStyle()
+
+        gpsBadge.background = AppConfig.frostedOverlayBg(ctx, gpsBadge, glassBackdrop, p, 14)
         gpsBadge.textSize = AppConfig.sp(ctx, 11f)
         gpsBadge.typeface = tfBold
         gpsBadge.setPadding(AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 5, false))
@@ -2549,12 +2747,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
         }
+
+        mapViewportContainer.post { scheduleGlassBackdropRefresh(immediate = true) }
     }
 
     fun refreshMap() {
         if (::mapView.isInitialized && mapView.isVisible) {
             mapView.onResume()
             mapView.invalidate()
+            scheduleGlassBackdropRefresh(immediate = true)
         }
     }
 
@@ -2641,7 +2842,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
 
-            // 3. Android 12+ HIGH_ACCURACY FUSED_PROVIDER (0m minDistance so stationary tablets lock immediately!)
+            // 3. Android 12+ HIGH_ACCURACY FUSED_PROVIDER (0m minDistance so stationary tablets lock immediately)
             if (Build.VERSION.SDK_INT >= 31 && providers.contains(LocationManager.FUSED_PROVIDER)) {
                 try {
                     val req = LocationRequest.Builder(1000L)
@@ -2658,7 +2859,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
 
-            // 4. Local Wi-Fi BSSID NETWORK_PROVIDER (0m minDistance for instant stationary fix; strict accuracy cap blocks city jumps)
+            // 4. Local Wi-Fi BSSID NETWORK_PROVIDER (0m minDistance for instant stationary fix)
             if (providers.contains(LocationManager.NETWORK_PROVIDER) && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 try {
                     lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1500L, 0f, this, Looper.getMainLooper())
@@ -2682,7 +2883,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         when {
             prov == LocationManager.GPS_PROVIDER -> {
                 if (acc > 150f) return
-                val kmh = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt().coerceAtLeast(0) else 0
+                val rawKmh = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt().coerceAtLeast(0) else 0
+                val kmh = if (rawKmh < 3) 0 else rawKmh
                 applyCapturedLocation(
                     location.latitude, location.longitude, kmh,
                     if (location.hasBearing()) location.bearing else null,
@@ -2691,7 +2893,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             Build.VERSION.SDK_INT >= 31 && prov == LocationManager.FUSED_PROVIDER -> {
                 if (acc > netCap) return
-                val kmh = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt().coerceAtLeast(0) else null
+                val kmh = if (location.hasSpeed()) {
+                    val r = (location.speed * 3.6f).roundToInt().coerceAtLeast(0)
+                    if (r < 3) 0 else r
+                } else null
                 val prio = if (acc <= 80f) 3 else 2
                 applyCapturedLocation(
                     location.latitude, location.longitude, kmh,
@@ -2729,6 +2934,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         } else {
             updateGpsBadgeUi()
         }
+        scheduleGlassBackdropRefresh(immediate = true)
     }
 
     override fun onPause() {
@@ -2741,6 +2947,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     override fun onDestroyView() {
         super.onDestroyView()
+        glassHandler.removeCallbacksAndMessages(null)
         hotspotTcpJob?.cancel()
         hotspotUdpJob?.cancel()
         placeSuggestJob?.cancel()
@@ -2754,5 +2961,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         tts?.shutdown()
         releaseTtsAudioFocus()
         webMapView?.destroy()
+        glassScratchBmp?.recycle()
+        glassScratchBmp = null
+        glassBackdrop.blurredBitmap = null
     }
 }

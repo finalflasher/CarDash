@@ -2,7 +2,10 @@ package com.car.dash
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -18,6 +21,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.net.URLEncoder
+import java.security.MessageDigest
 
 enum class MediaSourceType { YT_MUSIC, YOUTUBE, KINO }
 
@@ -26,15 +30,23 @@ data class MediaEntry(
     val subtitle: String,
     val url: String,
     val sourceType: MediaSourceType,
-    val thumbUrl: String = "",
+    var thumbUrl: String = "",
     val baseMediaUrl: String = ""
 )
 
-/**
- * 100% Deep Pre-Flight Verified Native ExoPlayer Stream descriptor.
- * Every returned stream has passed BOTH an exact ExoPlayer-style GET probe AND a 128KB-deep
- * range probe (or actual HLS media segment probe) so ExoPlayer never hits HTTP 403!
- */
+data class MediaPlaylist(
+    val title: String,
+    val subtitle: String,
+    val browseId: String,
+    val thumbUrl: String = "",
+    val isMusic: Boolean = true
+)
+
+data class PersonalizedFeed(
+    val playlists: List<MediaPlaylist>,
+    val items: List<MediaEntry>
+)
+
 data class YtPlayableStream(
     val videoUrl: String,
     val audioUrl: String? = null,
@@ -48,7 +60,6 @@ object YtExtractor {
 
     private const val TAG = "VektorYT"
 
-    // Dec 2026 yt-dlp verified PO-Token-free & JS-cipher-free clients
     private const val UA_VISIONOS =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     private const val UA_IOS_PRODUCER =
@@ -78,26 +89,22 @@ object YtExtractor {
     )
 
     private val clients = listOf(
-        // #1: VISIONOS 1.02 (yt-dlp late-2026 default: NO PO-Token, NO JS cipher on residential IPs!)
         InnertubeClient(
             name = "VISIONOS", id = "101", version = "1.02", userAgent = UA_VISIONOS,
             deviceMake = "Apple", deviceModel = "RealityDevice17,1",
             osName = "visionOS", osVersion = "26.5.23O471",
             preferHlsFirst = false
         ),
-        // #2: IOS_PRODUCER 0.147.945 (yt-dlp Nov 2026 PR #17866: direct H.264/MP4A, NO PO-Token!)
         InnertubeClient(
             name = "IOS_PRODUCER", id = "92", version = "0.147.945", userAgent = UA_IOS_PRODUCER,
             deviceMake = "Apple", deviceModel = "iPhone16,2",
             osName = "iPhone", osVersion = "18.3.2.22D82"
         ),
-        // #3: WEB_EMBEDDED_PLAYER (NO PO-Token on embeddable videos)
         InnertubeClient(
             name = "WEB_EMBEDDED_PLAYER", id = "56", version = "1.20260708.01.00",
             userAgent = TurboNetwork.CHROME_DESKTOP_UA,
             embedUrl = "https://www.youtube.com/"
         ),
-        // #4: Backups (strictly gated by Deep 2-Range Pre-Flight Probe so fake-206 403s never pass!)
         InnertubeClient(
             name = "ANDROID_VR", id = "28", version = "1.65.10", userAgent = UA_ANDROID_VR_165,
             androidSdkVersion = 32, deviceMake = "Oculus", deviceModel = "Quest 3", osName = "Android", osVersion = "12L"
@@ -127,11 +134,446 @@ object YtExtractor {
 
     @Volatile private var initialized = false
     @Volatile private var activeBearerToken = ""
+    @Volatile private var activeGoogleCookies = ""
+    @Volatile private var activeSapisid = ""
     @Volatile private var cachedVisitorData = ""
     @Volatile private var visitorFetchedAtMs = 0L
 
     fun refreshAuth(ctx: Context) {
         activeBearerToken = AppConfig.getMicroGOAuthToken(ctx)
+        activeGoogleCookies = AppConfig.getGoogleCookies(ctx)
+        activeSapisid = AppConfig.getGoogleSapisid(ctx)
+    }
+
+    private fun buildSapisidHash(sapisid: String, origin: String): String {
+        val ts = System.currentTimeMillis() / 1000L
+        val raw = "$ts $sapisid $origin"
+        val digest = MessageDigest.getInstance("SHA-1").digest(raw.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return "SAPISIDHASH ${ts}_${hex}"
+    }
+
+    private fun extractRunsText(obj: JSONObject?): String {
+        if (obj == null) return ""
+        val simple = obj.optString("simpleText", "").trim()
+        if (simple.isNotBlank()) return simple
+        val content = obj.optString("content", "").trim()
+        if (content.isNotBlank()) return content
+        val runs = obj.optJSONArray("runs") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            val t = runs.optJSONObject(i)?.optString("text", "").orEmpty()
+            sb.append(t)
+        }
+        return sb.toString().trim()
+    }
+
+    private fun extractBestThumb(obj: JSONObject?): String {
+        if (obj == null) return ""
+        val arr = obj.optJSONArray("thumbnails")
+            ?: obj.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            ?: obj.optJSONObject("musicThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            ?: obj.optJSONObject("croppedSquareThumbnailRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            ?: return ""
+        var best = ""
+        for (i in 0 until arr.length()) {
+            val u = arr.optJSONObject(i)?.optString("url", "").orEmpty()
+            if (u.isNotBlank()) best = u
+        }
+        return if (best.startsWith("//")) "https:$best" else best
+    }
+
+    private suspend fun postAuthenticatedBrowse(
+        ctx: Context,
+        browseId: String,
+        isMusic: Boolean
+    ): JSONObject? = withContext(Dispatchers.IO) {
+        refreshAuth(ctx)
+        val cookies = activeGoogleCookies
+        val sapisid = activeSapisid
+        if (cookies.isBlank() || sapisid.isBlank()) return@withContext null
+
+        val origin = if (isMusic) "https://music.youtube.com" else "https://www.youtube.com"
+        val clientName = if (isMusic) "WEB_REMIX" else "WEB"
+        val clientId = if (isMusic) "67" else "1"
+        val clientVer = if (isMusic) "1.20260708.01.00" else "2.20260708.01.00"
+
+        val payload = JSONObject().apply {
+            put("browseId", browseId)
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", clientName)
+                    put("clientVersion", clientVer)
+                    put("hl", "en")
+                    put("gl", "IN")
+                })
+            })
+        }
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val req = Request.Builder()
+            .url("$origin/youtubei/v1/browse?prettyPrint=false")
+            .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+            .header("Content-Type", "application/json")
+            .header("Origin", origin)
+            .header("Referer", "$origin/")
+            .header("X-Origin", origin)
+            .header("X-Goog-AuthUser", "0")
+            .header("X-YouTube-Client-Name", clientId)
+            .header("X-YouTube-Client-Version", clientVer)
+            .header("Cookie", cookies)
+            .header("Authorization", buildSapisidHash(sapisid, origin))
+            .post(payload.toString().toRequestBody(mediaType))
+            .build()
+
+        try {
+            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+            respObj.use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "Auth browse $browseId (music=$isMusic) HTTP ${resp.code}")
+                    return@withContext null
+                }
+                JSONObject(resp.body?.string().orEmpty())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Auth browse $browseId error: ${e.message}")
+            null
+        }
+    }
+
+    /**
+     * Fetches the signed-in Google account display name from YouTube account_menu API.
+     */
+    suspend fun fetchAccountName(ctx: Context): String? = withContext(Dispatchers.IO) {
+        refreshAuth(ctx)
+        if (activeGoogleCookies.isBlank() || activeSapisid.isBlank()) return@withContext null
+        val origin = "https://www.youtube.com"
+        val payload = JSONObject().apply {
+            put("context", JSONObject().apply {
+                put("client", JSONObject().apply {
+                    put("clientName", "WEB")
+                    put("clientVersion", "2.20260708.01.00")
+                    put("hl", "en")
+                    put("gl", "IN")
+                })
+            })
+        }
+        val req = Request.Builder()
+            .url("$origin/youtubei/v1/account/account_menu?prettyPrint=false")
+            .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+            .header("Content-Type", "application/json")
+            .header("Origin", origin)
+            .header("Referer", "$origin/")
+            .header("X-Origin", origin)
+            .header("X-Goog-AuthUser", "0")
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", "2.20260708.01.00")
+            .header("Cookie", activeGoogleCookies)
+            .header("Authorization", buildSapisidHash(activeSapisid, origin))
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        try {
+            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+            respObj.use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val root = JSONObject(resp.body?.string().orEmpty())
+                var foundName: String? = null
+                fun scan(node: Any?) {
+                    if (foundName != null || node == null) return
+                    when (node) {
+                        is JSONObject -> {
+                            node.optJSONObject("activeAccountHeaderRenderer")?.let { hdr ->
+                                val name = extractRunsText(hdr.optJSONObject("accountName"))
+                                val handle = extractRunsText(hdr.optJSONObject("channelHandle"))
+                                val email = extractRunsText(hdr.optJSONObject("email"))
+                                foundName = listOf(name, handle, email).firstOrNull { it.isNotBlank() }
+                                return
+                            }
+                            val keys = node.keys()
+                            while (keys.hasNext()) scan(node.opt(keys.next()))
+                        }
+                        is JSONArray -> {
+                            for (i in 0 until node.length()) scan(node.opt(i))
+                        }
+                    }
+                }
+                scan(root)
+                foundName
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseMusicEntriesAndPlaylists(
+        root: JSONObject?,
+        outTracks: MutableList<MediaEntry>,
+        outPlaylists: MutableList<MediaPlaylist>,
+        seenVids: MutableSet<String>,
+        seenBids: MutableSet<String>
+    ) {
+        if (root == null) return
+
+        fun extractFlexColText(cols: JSONArray?, idx: Int): String {
+            val col = cols?.optJSONObject(idx) ?: return ""
+            return extractRunsText(col.optJSONObject("musicResponsiveListItemFlexColumnRenderer")?.optJSONObject("text"))
+        }
+
+        fun scan(node: Any?) {
+            if (node == null) return
+            when (node) {
+                is JSONObject -> {
+                    // 1. Music track list item
+                    node.optJSONObject("musicResponsiveListItemRenderer")?.let { r ->
+                        val vid = r.optJSONObject("playlistItemData")?.optString("videoId", "").orEmpty()
+                            .ifBlank {
+                                r.optJSONObject("overlay")
+                                    ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                                    ?.optJSONObject("content")
+                                    ?.optJSONObject("musicPlayButtonRenderer")
+                                    ?.optJSONObject("playNavigationEndpoint")
+                                    ?.optJSONObject("watchEndpoint")
+                                    ?.optString("videoId", "").orEmpty()
+                            }
+                            .ifBlank {
+                                val cols = r.optJSONArray("flexColumns")
+                                cols?.optJSONObject(0)
+                                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                                    ?.optJSONObject("text")
+                                    ?.optJSONArray("runs")
+                                    ?.optJSONObject(0)
+                                    ?.optJSONObject("navigationEndpoint")
+                                    ?.optJSONObject("watchEndpoint")
+                                    ?.optString("videoId", "").orEmpty()
+                            }
+                        val cols = r.optJSONArray("flexColumns")
+                        val title = extractFlexColText(cols, 0)
+                        val sub = extractFlexColText(cols, 1).ifBlank { "YouTube Music" }
+                        val thumb = extractBestThumb(r.optJSONObject("thumbnail"))
+                        if (vid.length == 11 && title.isNotBlank() && seenVids.add(vid)) {
+                            outTracks.add(
+                                MediaEntry(
+                                    title = title,
+                                    subtitle = sub,
+                                    url = "https://music.youtube.com/watch?v=$vid",
+                                    sourceType = MediaSourceType.YT_MUSIC,
+                                    thumbUrl = thumb.ifBlank { "https://i.ytimg.com/vi/$vid/sddefault.jpg" }
+                                )
+                            )
+                        } else {
+                            val bId = r.optJSONObject("navigationEndpoint")
+                                ?.optJSONObject("browseEndpoint")
+                                ?.optString("browseId", "").orEmpty()
+                            if ((bId.startsWith("VL") || bId == "FEmusic_liked_videos") && title.isNotBlank() && seenBids.add(bId)) {
+                                outPlaylists.add(MediaPlaylist(title, sub, bId, thumb, isMusic = true))
+                            }
+                        }
+                    }
+
+                    // 2. Music card item (Quick Picks / Playlists / Albums)
+                    node.optJSONObject("musicTwoRowItemRenderer")?.let { r ->
+                        val title = extractRunsText(r.optJSONObject("title"))
+                        val sub = extractRunsText(r.optJSONObject("subtitle")).ifBlank { "YouTube Music" }
+                        val thumb = extractBestThumb(r.optJSONObject("thumbnailRenderer"))
+                        val nav = r.optJSONObject("navigationEndpoint")
+                        val vid = nav?.optJSONObject("watchEndpoint")?.optString("videoId", "").orEmpty()
+                        val bId = nav?.optJSONObject("browseEndpoint")?.optString("browseId", "").orEmpty()
+                        if (vid.length == 11 && title.isNotBlank() && seenVids.add(vid)) {
+                            outTracks.add(
+                                MediaEntry(
+                                    title = title,
+                                    subtitle = sub,
+                                    url = "https://music.youtube.com/watch?v=$vid",
+                                    sourceType = MediaSourceType.YT_MUSIC,
+                                    thumbUrl = thumb.ifBlank { "https://i.ytimg.com/vi/$vid/sddefault.jpg" }
+                                )
+                            )
+                        } else if ((bId.startsWith("VL") || bId.startsWith("MPRE") || bId == "FEmusic_liked_videos") &&
+                            title.isNotBlank() && seenBids.add(bId)
+                        ) {
+                            outPlaylists.add(MediaPlaylist(title, sub, bId, thumb, isMusic = true))
+                        }
+                    }
+
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (k != "musicResponsiveListItemRenderer" && k != "musicTwoRowItemRenderer") {
+                            scan(node.opt(k))
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) scan(node.opt(i))
+                }
+            }
+        }
+        scan(root)
+    }
+
+    private fun parseYouTubeEntriesAndPlaylists(
+        root: JSONObject?,
+        outVideos: MutableList<MediaEntry>,
+        outPlaylists: MutableList<MediaPlaylist>,
+        seenVids: MutableSet<String>,
+        seenBids: MutableSet<String>
+    ) {
+        if (root == null) return
+
+        fun scan(node: Any?) {
+            if (node == null) return
+            when (node) {
+                is JSONObject -> {
+                    // Standard videoRenderer / compactVideoRenderer / playlistVideoRenderer / gridVideoRenderer
+                    val vidObj = node.optJSONObject("videoRenderer")
+                        ?: node.optJSONObject("playlistVideoRenderer")
+                        ?: node.optJSONObject("gridVideoRenderer")
+                        ?: node.optJSONObject("compactVideoRenderer")
+                    if (vidObj != null) {
+                        val vid = vidObj.optString("videoId", "")
+                        val title = extractRunsText(vidObj.optJSONObject("title"))
+                        val chan = extractRunsText(vidObj.optJSONObject("ownerText"))
+                            .ifBlank { extractRunsText(vidObj.optJSONObject("shortBylineText")) }
+                            .ifBlank { extractRunsText(vidObj.optJSONObject("longBylineText")) }
+                            .ifBlank { "YouTube" }
+                        val len = extractRunsText(vidObj.optJSONObject("lengthText"))
+                        val sub = if (len.isNotBlank()) "$chan • $len" else chan
+                        if (vid.length == 11 && title.isNotBlank() && seenVids.add(vid)) {
+                            outVideos.add(
+                                MediaEntry(
+                                    title = title,
+                                    subtitle = sub,
+                                    url = "https://www.youtube.com/watch?v=$vid",
+                                    sourceType = MediaSourceType.YOUTUBE,
+                                    thumbUrl = "https://i.ytimg.com/vi/$vid/sddefault.jpg"
+                                )
+                            )
+                        }
+                    }
+
+                    // Newer 2025-2026 YouTube Home lockupViewModel (videos & playlists!)
+                    node.optJSONObject("lockupViewModel")?.let { lv ->
+                        val contentType = lv.optString("contentType", "")
+                        val contentId = lv.optString("contentId", "")
+                        val meta = lv.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+                        val title = extractRunsText(meta?.optJSONObject("title"))
+                        val subRows = meta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")?.optJSONArray("metadataRows")
+                        val sub = subRows?.optJSONObject(0)?.optJSONArray("metadataParts")
+                            ?.optJSONObject(0)?.optJSONObject("text")?.optString("content", "").orEmpty()
+                            .ifBlank { "YouTube" }
+                        if (contentType.contains("VIDEO", ignoreCase = true) && contentId.length == 11 && title.isNotBlank() && seenVids.add(contentId)) {
+                            outVideos.add(
+                                MediaEntry(
+                                    title = title,
+                                    subtitle = sub,
+                                    url = "https://www.youtube.com/watch?v=$contentId",
+                                    sourceType = MediaSourceType.YOUTUBE,
+                                    thumbUrl = "https://i.ytimg.com/vi/$contentId/sddefault.jpg"
+                                )
+                            )
+                        } else if (contentType.contains("PLAYLIST", ignoreCase = true) && contentId.isNotBlank() && title.isNotBlank()) {
+                            val bId = if (contentId.startsWith("VL")) contentId else "VL$contentId"
+                            if (seenBids.add(bId)) {
+                                outPlaylists.add(MediaPlaylist(title, sub, bId, isMusic = false))
+                            }
+                        }
+                    }
+
+                    // Playlist renderers (gridPlaylistRenderer / playlistRenderer)
+                    val plObj = node.optJSONObject("gridPlaylistRenderer") ?: node.optJSONObject("playlistRenderer")
+                    if (plObj != null) {
+                        val pid = plObj.optString("playlistId", "")
+                        val title = extractRunsText(plObj.optJSONObject("title"))
+                        val count = extractRunsText(plObj.optJSONObject("videoCountText")).ifBlank { "Playlist" }
+                        if (pid.isNotBlank() && title.isNotBlank()) {
+                            val bId = if (pid.startsWith("VL")) pid else "VL$pid"
+                            if (seenBids.add(bId)) {
+                                outPlaylists.add(MediaPlaylist(title, count, bId, isMusic = false))
+                            }
+                        }
+                    }
+
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (k !in listOf("videoRenderer", "playlistVideoRenderer", "gridVideoRenderer", "compactVideoRenderer", "lockupViewModel", "gridPlaylistRenderer", "playlistRenderer")) {
+                            scan(node.opt(k))
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) scan(node.opt(i))
+                }
+            }
+        }
+        scan(root)
+    }
+
+    /**
+     * Fetches the logged-in user's real YouTube Music Playlists, Liked Songs, and Personalized Home Picks!
+     */
+    suspend fun fetchPersonalizedMusicFeed(ctx: Context): PersonalizedFeed = coroutineScope {
+        val playlistsDef = async { postAuthenticatedBrowse(ctx, "FEmusic_liked_playlists", isMusic = true) }
+        val homeDef = async { postAuthenticatedBrowse(ctx, "FEmusic_home", isMusic = true) }
+        val likedDef = async { postAuthenticatedBrowse(ctx, "VLLM", isMusic = true) }
+
+        val tracks = mutableListOf<MediaEntry>()
+        val playlists = mutableListOf<MediaPlaylist>()
+        val seenVids = HashSet<String>()
+        val seenBids = HashSet<String>()
+
+        // Always include Liked Music shortcut first when logged in
+        playlists.add(MediaPlaylist("Liked Songs", "Your Music", "VLLM", isMusic = true))
+        seenBids.add("VLLM")
+
+        parseMusicEntriesAndPlaylists(playlistsDef.await(), tracks, playlists, seenVids, seenBids)
+        parseMusicEntriesAndPlaylists(homeDef.await(), tracks, playlists, seenVids, seenBids)
+        if (tracks.size < 8) {
+            parseMusicEntriesAndPlaylists(likedDef.await(), tracks, playlists, seenVids, seenBids)
+        }
+        PersonalizedFeed(playlists = playlists.take(12), items = tracks.take(28))
+    }
+
+    /**
+     * Fetches the logged-in user's real YouTube Home Suggested Videos + Watch Later / Liked / Personal Playlists!
+     */
+    suspend fun fetchPersonalizedYouTubeFeed(ctx: Context): PersonalizedFeed = coroutineScope {
+        val homeDef = async { postAuthenticatedBrowse(ctx, "FEwhat_to_watch", isMusic = false) }
+        val libDef = async { postAuthenticatedBrowse(ctx, "FEplaylist_aggregation", isMusic = false) }
+
+        val videos = mutableListOf<MediaEntry>()
+        val playlists = mutableListOf<MediaPlaylist>()
+        val seenVids = HashSet<String>()
+        val seenBids = HashSet<String>()
+
+        playlists.add(MediaPlaylist("Watch Later", "Saved", "VLWL", isMusic = false))
+        playlists.add(MediaPlaylist("Liked Videos", "Liked", "VLLL", isMusic = false))
+        seenBids.add("VLWL")
+        seenBids.add("VLLL")
+
+        parseYouTubeEntriesAndPlaylists(homeDef.await(), videos, playlists, seenVids, seenBids)
+        parseYouTubeEntriesAndPlaylists(libDef.await(), videos, playlists, seenVids, seenBids)
+        PersonalizedFeed(playlists = playlists.take(12), items = videos.take(28))
+    }
+
+    /**
+     * Loads tracks/videos inside any user playlist (`VLLM`, `VLWL`, `VLLL`, or personal `VLPL...`).
+     */
+    suspend fun fetchPlaylistItems(ctx: Context, browseId: String, isMusic: Boolean): List<MediaEntry> {
+        val json = postAuthenticatedBrowse(ctx, browseId, isMusic = isMusic) ?: return emptyList()
+        val entries = mutableListOf<MediaEntry>()
+        val dummyPl = mutableListOf<MediaPlaylist>()
+        val seenVids = HashSet<String>()
+        val seenBids = HashSet<String>()
+        if (isMusic) {
+            parseMusicEntriesAndPlaylists(json, entries, dummyPl, seenVids, seenBids)
+        } else {
+            parseYouTubeEntriesAndPlaylists(json, entries, dummyPl, seenVids, seenBids)
+        }
+        return entries.take(50)
     }
 
     fun init(ctx: Context? = null) {
@@ -189,15 +631,9 @@ object YtExtractor {
         }
     }
 
-    /**
-     * Exact OkHttpDataSource.open() probe + 128KB-deep second-range probe:
-     * Rejects broken clients (like ANDROID_VR 1.65.10) that return 206 on bytes=0-63
-     * and then return HTTP 403 when ExoPlayer opens the full stream or second range!
-     */
     private suspend fun probeDirectByteUrl(url: String, userAgent: String): Boolean {
         if (url.isBlank()) return false
         return try {
-            // Probe 1: Exact ExoPlayer ProgressiveMediaPeriod initial open (unbounded GET + Accept-Encoding: identity)
             val req1 = Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
@@ -219,7 +655,6 @@ object YtExtractor {
             }
             if (!ok1) return false
 
-            // Probe 2: Deeper range check (128KB offset) catches second-range 403 walls
             val req2 = Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
@@ -233,26 +668,21 @@ object YtExtractor {
                 try { call2.cancel() } catch (_: Exception) {}
                 good
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Direct probe exception: ${e.message}")
             false
         }
     }
 
-    /**
-     * Deep HLS probe: fetches master .m3u8 -> follows first media playlist -> probes an ACTUAL media segment
-     * so PO-Token-blocked HLS manifests (where .m3u8 is 200 OK but media segments are 403!) are rejected!
-     */
     private suspend fun probeHlsManifestAndSegment(masterUrl: String, userAgent: String): Boolean {
         if (masterUrl.isBlank()) return false
         return try {
             val reqM = Request.Builder().url(masterUrl).header("User-Agent", userAgent).build()
             val (callM, respM) = TurboNetwork.executeCancellable(TurboNetwork.mediaClient, reqM)
             val m3u8 = respM.use { r ->
-                if (r.code != 200) {
-                    Log.w(TAG, "HLS master rejected HTTP ${r.code}")
-                    return false
-                }
+                if (r.code != 200) return false
                 TurboNetwork.readBoundedString(r, callM, maxBytes = 128_000)
             }
             if (!m3u8.contains("#EXTM3U")) return false
@@ -262,15 +692,11 @@ object YtExtractor {
                 .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
                 ?: return false
 
-            // If child is a sub-playlist (.m3u8 or manifest.googlevideo.com), drill 1 level to an actual media segment
             val segmentUrl = if (firstChild.contains(".m3u8") || firstChild.contains("manifest.googlevideo.com")) {
                 val reqC = Request.Builder().url(firstChild).header("User-Agent", userAgent).build()
                 val (callC, respC) = TurboNetwork.executeCancellable(TurboNetwork.mediaClient, reqC)
                 val subText = respC.use { r ->
-                    if (r.code != 200) {
-                        Log.w(TAG, "HLS sub-playlist rejected HTTP ${r.code}")
-                        return false
-                    }
+                    if (r.code != 200) return false
                     TurboNetwork.readBoundedString(r, callC, maxBytes = 128_000)
                 }
                 subText.lineSequence()
@@ -281,7 +707,6 @@ object YtExtractor {
                 firstChild
             }
 
-            // Verify actual media segment responds HTTP 200/206!
             val reqS = Request.Builder()
                 .url(segmentUrl)
                 .header("User-Agent", userAgent)
@@ -290,10 +715,11 @@ object YtExtractor {
             val (callS, respS) = TurboNetwork.executeCancellable(TurboNetwork.mediaClient, reqS)
             respS.use { r ->
                 val ok = r.code == 200 || r.code == 206
-                if (!ok) Log.w(TAG, "HLS media segment rejected HTTP ${r.code}")
                 try { callS.cancel() } catch (_: Exception) {}
                 ok
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "HLS probe exception: ${e.message}")
             false
@@ -335,6 +761,8 @@ object YtExtractor {
                 }
                 out
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             emptyList()
         }
@@ -367,6 +795,8 @@ object YtExtractor {
                 }
             }
             cachedVisitorData
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             cachedVisitorData
         }
@@ -410,6 +840,8 @@ object YtExtractor {
                             thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else ""
                         )
                     }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 emptyList()
             }
@@ -423,14 +855,15 @@ object YtExtractor {
     ): YtPlayableStream? {
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val visitorData = getVisitorData()
-        var bearer = activeBearerToken.ifBlank { AppConfig.getMicroGOAuthToken(ctx) }
+        val bearer = activeBearerToken.ifBlank { AppConfig.getMicroGOAuthToken(ctx) }
+        val cookies = activeGoogleCookies.ifBlank { AppConfig.getGoogleCookies(ctx) }
+        val sapisid = activeSapisid.ifBlank { AppConfig.getGoogleSapisid(ctx) }
+        val hasAnyAuth = bearer.isNotBlank() || (cookies.isNotBlank() && sapisid.isNotBlank())
         val orderedClients = clients.filter { !it.musicOnly || audioOnly }
 
         for (c in orderedClients) {
-            // VISIONOS & IOS_PRODUCER work best unauthenticated first (cookies/auth can trigger attestation gates);
-            // still try auth as fallback if user has microG Premium!
             val authModes = when {
-                bearer.isBlank() -> listOf(false)
+                !hasAnyAuth -> listOf(false)
                 c.name == "VISIONOS" || c.name == "IOS_PRODUCER" -> listOf(false, true)
                 else -> listOf(true, false)
             }
@@ -461,11 +894,8 @@ object YtExtractor {
                         put("racyCheckOk", true)
                         put("context", ctxJson)
                     }
-                    val endpoint = if (c.musicOnly) {
-                        "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
-                    } else {
-                        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
-                    }
+                    val origin = if (c.musicOnly) "https://music.youtube.com" else "https://www.youtube.com"
+                    val endpoint = "$origin/youtubei/v1/player?prettyPrint=false"
                     val reqBuilder = Request.Builder()
                         .url(endpoint)
                         .header("User-Agent", c.userAgent)
@@ -475,17 +905,22 @@ object YtExtractor {
                         .post(payload.toString().toRequestBody(mediaType))
 
                     if (visitorData.isNotBlank()) reqBuilder.header("X-Goog-Visitor-Id", visitorData)
-                    if (useAuth && bearer.isNotBlank()) reqBuilder.header("Authorization", "Bearer $bearer")
+                    if (useAuth) {
+                        if (cookies.isNotBlank() && sapisid.isNotBlank()) {
+                            reqBuilder.header("Origin", origin)
+                            reqBuilder.header("X-Origin", origin)
+                            reqBuilder.header("X-Goog-AuthUser", "0")
+                            reqBuilder.header("Cookie", cookies)
+                            reqBuilder.header("Authorization", buildSapisidHash(sapisid, origin))
+                        } else if (bearer.isNotBlank()) {
+                            reqBuilder.header("Authorization", "Bearer $bearer")
+                        }
+                    }
 
                     val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, reqBuilder.build())
-                    var tokenExpired = false
                     val candidates = mutableListOf<YtPlayableStream>()
 
                     respObj.use { resp ->
-                        if (resp.code == 401 && useAuth) {
-                            tokenExpired = true
-                            return@use
-                        }
                         if (!resp.isSuccessful) {
                             Log.w(TAG, "${c.name} (auth=$useAuth) HTTP ${resp.code}")
                             return@use
@@ -567,14 +1002,8 @@ object YtExtractor {
                     for (cand in candidates) {
                         verifyStream(cand, skipUrls)?.let { return it }
                     }
-
-                    if (tokenExpired) {
-                        val fresh = GoogleAuthManager.refreshOAuthTokenBlocking(ctx)
-                        if (!fresh.isNullOrBlank()) {
-                            bearer = fresh
-                            activeBearerToken = fresh
-                        }
-                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "${c.name} error: ${e.message}")
                 }
@@ -676,12 +1105,10 @@ object YtExtractor {
         val videoId = extractVideoId(ytUrl)
         Log.i(TAG, "Resolving videoId=$videoId audioOnly=$audioOnly skipCount=${skipUrls.size}")
 
-        // Step 1: Verified Dec-2026 Native Innertube (VISIONOS -> IOS_PRODUCER -> WEB_EMBEDDED -> backups)
         if (!videoId.isNullOrBlank()) {
             fetchViaInnertube(ctx, videoId, audioOnly, skipUrls)?.let { return@withContext it }
         }
 
-        // Step 2: NewPipeExtractor v0.26.4 with exact matched `c=` User-Agent + Deep 2-Range Pre-Flight Probe
         try {
             val info = StreamInfo.getInfo(ServiceList.YouTube, ytUrl)
             val npCandidates = mutableListOf<YtPlayableStream>()
@@ -733,11 +1160,12 @@ object YtExtractor {
             for (cand in npCandidates) {
                 verifyStream(cand, skipUrls)?.let { return@withContext it }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "NPE fallback error: ${e.message}")
         }
 
-        // Step 3: Parallel Deep-Verified Piped + Invidious race
         if (!videoId.isNullOrBlank()) {
             fetchViaPipedAndInvidious(videoId, audioOnly, skipUrls)?.let { return@withContext it }
         }
