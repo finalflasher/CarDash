@@ -30,8 +30,9 @@ data class MediaEntry(
 )
 
 /**
- * 100% Native ExoPlayer Stream descriptor (zero WebView/webpage fallback).
- * Carries the exact client User-Agent & minimal CDN headers so googlevideo.com returns HTTP 206.
+ * 100% Pre-Flight Verified Native ExoPlayer Stream descriptor.
+ * Every returned stream has passed a fast HTTP 200/206 probe with its exact User-Agent
+ * so ExoPlayer never hits HTTP 403 (ERROR_CODE_IO_BAD_HTTP_STATUS)!
  */
 data class YtPlayableStream(
     val videoUrl: String,
@@ -42,6 +43,17 @@ data class YtPlayableStream(
 )
 
 object YtExtractor {
+
+    private const val UA_ANDROID_VR_165 =
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    private const val UA_ANDROID_VR_143 =
+        "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 10; Quest Build/QP1A.190711.020) gzip"
+    private const val UA_IOS =
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    private const val UA_ANDROID_MUSIC =
+        "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip"
+    private const val UA_ANDROID_CREATOR =
+        "com.google.android.apps.youtube.creator/24.47.100 (Linux; U; Android 14) gzip"
 
     private data class InnertubeClient(
         val name: String,
@@ -54,50 +66,31 @@ object YtExtractor {
         val osName: String? = null,
         val osVersion: String? = null,
         val musicOnly: Boolean = false,
-        val supportsOAuth: Boolean = true
+        val preferHlsFirst: Boolean = false
     )
 
-    // Verified 2026 native Innertube clients (NO spoofed Origin/Referer on mobile clients!)
     private val clients = listOf(
         InnertubeClient(
-            name = "ANDROID_VR",
-            id = "28",
-            version = "1.65.10",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            androidSdkVersion = 32,
-            deviceMake = "Oculus",
-            deviceModel = "Quest 3",
-            osName = "Android",
-            osVersion = "12L"
+            name = "ANDROID_VR", id = "28", version = "1.65.10", userAgent = UA_ANDROID_VR_165,
+            androidSdkVersion = 32, deviceMake = "Oculus", deviceModel = "Quest 3", osName = "Android", osVersion = "12L"
         ),
         InnertubeClient(
-            name = "ANDROID_MUSIC",
-            id = "21",
-            version = "7.29.52",
-            userAgent = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
-            androidSdkVersion = 34,
-            osName = "Android",
-            osVersion = "14",
-            musicOnly = true
+            name = "ANDROID_VR", id = "28", version = "1.43.32", userAgent = UA_ANDROID_VR_143,
+            androidSdkVersion = 29, deviceMake = "Oculus", deviceModel = "Quest", osName = "Android", osVersion = "10"
+        ),
+        // IOS HLS manifest works cleanly without PO Token even on music/VEVO videos where IOS adaptive URLs return 403!
+        InnertubeClient(
+            name = "IOS", id = "5", version = "20.10.4", userAgent = UA_IOS,
+            deviceMake = "Apple", deviceModel = "iPhone16,2", osName = "iPhone", osVersion = "18.3.2.22D82",
+            preferHlsFirst = true
         ),
         InnertubeClient(
-            name = "IOS",
-            id = "5",
-            version = "20.10.4",
-            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            deviceMake = "Apple",
-            deviceModel = "iPhone16,2",
-            osName = "iPhone",
-            osVersion = "18.3.2.22D82"
+            name = "ANDROID_MUSIC", id = "21", version = "7.29.52", userAgent = UA_ANDROID_MUSIC,
+            androidSdkVersion = 34, osName = "Android", osVersion = "14", musicOnly = true
         ),
         InnertubeClient(
-            name = "ANDROID_CREATOR",
-            id = "14",
-            version = "24.47.100",
-            userAgent = "com.google.android.apps.youtube.creator/24.47.100 (Linux; U; Android 14) gzip",
-            androidSdkVersion = 34,
-            osName = "Android",
-            osVersion = "14"
+            name = "ANDROID_CREATOR", id = "14", version = "24.47.100", userAgent = UA_ANDROID_CREATOR,
+            androidSdkVersion = 34, osName = "Android", osVersion = "14"
         )
     )
 
@@ -108,14 +101,16 @@ object YtExtractor {
         "https://pipedapi.leptons.xyz"
     )
 
-    @Volatile
-    private var initialized = false
-    @Volatile
-    private var activeBearerToken = ""
-    @Volatile
-    private var cachedVisitorData = ""
-    @Volatile
-    private var visitorFetchedAtMs = 0L
+    private val invidiousInstances = listOf(
+        "https://inv.nadeko.net",
+        "https://invidious.nerdvpn.de",
+        "https://yewtu.be"
+    )
+
+    @Volatile private var initialized = false
+    @Volatile private var activeBearerToken = ""
+    @Volatile private var cachedVisitorData = ""
+    @Volatile private var visitorFetchedAtMs = 0L
 
     fun refreshAuth(ctx: Context) {
         activeBearerToken = AppConfig.getMicroGOAuthToken(ctx)
@@ -163,23 +158,69 @@ object YtExtractor {
     }
 
     /**
-     * Ultra-fast live YouTube / Music search autocomplete suggestions (<80ms).
+     * Infers the exact matching client User-Agent from a googlevideo.com stream URL's `c=` parameter
+     * so NewPipeExtractor streams never fail with HTTP 403 due to UA mismatch!
      */
+    private fun inferUserAgentForUrl(url: String): String {
+        val cParam = Regex("[?&]c=([A-Z0-9_]+)", RegexOption.IGNORE_CASE)
+            .find(url)?.groupValues?.getOrNull(1)?.uppercase().orEmpty()
+        return when {
+            cParam.contains("ANDROID_VR") -> UA_ANDROID_VR_165
+            cParam.contains("IOS") -> UA_IOS
+            cParam.contains("ANDROID_MUSIC") -> UA_ANDROID_MUSIC
+            cParam.contains("ANDROID_CREATOR") -> UA_ANDROID_CREATOR
+            cParam.startsWith("ANDROID") -> "com.google.android.youtube/19.45.38 (Linux; U; Android 14) gzip"
+            else -> TurboNetwork.CHROME_DESKTOP_UA
+        }
+    }
+
+    /**
+     * Fast 100ms pre-flight HTTP 200/206 check: rejects HTTP 403 PO-Token-blocked URLs BEFORE ExoPlayer touches them!
+     */
+    private suspend fun verifyUrlPlayable(url: String, userAgent: String, isHls: Boolean): Boolean {
+        if (url.isBlank()) return false
+        return try {
+            val rb = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+            if (!isHls) rb.header("Range", "bytes=0-63")
+            val (call, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, rb.build())
+            respObj.use { resp ->
+                val ok = resp.code == 200 || resp.code == 206
+                if (ok && isHls) {
+                    val snippet = TurboNetwork.readBoundedString(resp, call, maxBytes = 64_000)
+                    snippet.contains("#EXTM3U")
+                } else {
+                    try { call.cancel() } catch (_: Exception) {}
+                    ok
+                }
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun verifyStream(stream: YtPlayableStream, skipUrls: Set<String>): YtPlayableStream? {
+        if (stream.videoUrl in skipUrls) return null
+        if (!verifyUrlPlayable(stream.videoUrl, stream.userAgent, stream.isHls)) return null
+        if (!stream.audioUrl.isNullOrBlank()) {
+            if (stream.audioUrl in skipUrls) return null
+            if (!verifyUrlPlayable(stream.audioUrl, stream.userAgent, isHls = false)) return null
+        }
+        return stream
+    }
+
     suspend fun fetchSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.length < 2) return@withContext emptyList()
         try {
             val encoded = URLEncoder.encode(q, "UTF-8")
             val url = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=$encoded"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
-                .build()
+            val req = Request.Builder().url(url).header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA).build()
             val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
             respObj.use { resp ->
                 if (!resp.isSuccessful) return@withContext emptyList()
-                val root = JSONArray(resp.body?.string().orEmpty())
-                val arr = root.optJSONArray(1) ?: return@withContext emptyList()
+                val arr = JSONArray(resp.body?.string().orEmpty()).optJSONArray(1) ?: return@withContext emptyList()
                 val out = ArrayList<String>(minOf(arr.length(), 6))
                 for (i in 0 until minOf(arr.length(), 6)) {
                     val s = arr.optString(i).trim()
@@ -192,9 +233,6 @@ object YtExtractor {
         }
     }
 
-    /**
-     * Fetches fresh Innertube visitorData (cached 30 min) so ANDROID_VR / IOS stay green.
-     */
     private suspend fun getVisitorData(): String {
         val now = System.currentTimeMillis()
         if (cachedVisitorData.isNotBlank() && now - visitorFetchedAtMs < 30L * 60L * 1000L) {
@@ -205,7 +243,7 @@ object YtExtractor {
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
             val req = Request.Builder()
                 .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
-                .header("User-Agent", clients[0].userAgent)
+                .header("User-Agent", UA_ANDROID_VR_165)
                 .header("X-YouTube-Client-Name", "28")
                 .header("X-YouTube-Client-Version", "1.65.10")
                 .post(body)
@@ -214,9 +252,7 @@ object YtExtractor {
             respObj.use { resp ->
                 if (resp.isSuccessful) {
                     val vd = JSONObject(resp.body?.string().orEmpty())
-                        .optJSONObject("responseContext")
-                        ?.optString("visitorData", "")
-                        .orEmpty()
+                        .optJSONObject("responseContext")?.optString("visitorData", "").orEmpty()
                     if (vd.isNotBlank()) {
                         cachedVisitorData = vd
                         visitorFetchedAtMs = now
@@ -239,23 +275,16 @@ object YtExtractor {
             .take(18)
             .map { item ->
                 val vid = extractVideoId(item.url).orEmpty()
-                // sddefault.jpg is 640x480 -> center-crops cleanly into crisp high-res 1:1 square album art!
-                val thumb = if (vid.isNotBlank()) {
-                    "https://i.ytimg.com/vi/$vid/sddefault.jpg"
-                } else ""
                 MediaEntry(
                     title = item.name ?: "Untitled",
                     subtitle = item.uploaderName ?: if (isMusic) "Music" else "YouTube",
                     url = item.url,
                     sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE,
-                    thumbUrl = thumb
+                    thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else ""
                 )
             }
     }
 
-    /**
-     * Fetches Up-Next Radio / Related songs for continuous highway Music Autoplay!
-     */
     suspend fun fetchRelatedSongs(ctx: Context, ytUrl: String, isMusic: Boolean): List<MediaEntry> =
         withContext(Dispatchers.IO) {
             init(ctx)
@@ -282,17 +311,16 @@ object YtExtractor {
     private suspend fun fetchViaInnertube(
         ctx: Context,
         videoId: String,
-        audioOnly: Boolean
+        audioOnly: Boolean,
+        skipUrls: Set<String>
     ): YtPlayableStream? {
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val visitorData = getVisitorData()
         var bearer = activeBearerToken.ifBlank { AppConfig.getMicroGOAuthToken(ctx) }
-
         val orderedClients = clients.filter { !it.musicOnly || audioOnly }
 
         for (c in orderedClients) {
-            // Try authenticated first when microG OAuth token is present, then anonymous fallback
-            val authModes = if (bearer.isNotBlank() && c.supportsOAuth) listOf(true, false) else listOf(false)
+            val authModes = if (bearer.isNotBlank()) listOf(true, false) else listOf(false)
             for (useAuth in authModes) {
                 try {
                     val clientJson = JSONObject().apply {
@@ -326,28 +354,31 @@ object YtExtractor {
                         .header("X-YouTube-Client-Version", c.version)
                         .post(payload.toString().toRequestBody(mediaType))
 
-                    if (visitorData.isNotBlank()) {
-                        reqBuilder.header("X-Goog-Visitor-Id", visitorData)
-                    }
-                    if (useAuth && bearer.isNotBlank()) {
-                        reqBuilder.header("Authorization", "Bearer $bearer")
-                    }
+                    if (visitorData.isNotBlank()) reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+                    if (useAuth && bearer.isNotBlank()) reqBuilder.header("Authorization", "Bearer $bearer")
 
                     val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, reqBuilder.build())
                     var tokenExpired = false
-                    val parsed: YtPlayableStream? = respObj.use { resp ->
+                    val candidates = mutableListOf<YtPlayableStream>()
+
+                    respObj.use { resp ->
                         if (resp.code == 401 && useAuth) {
                             tokenExpired = true
-                            return@use null
+                            return@use
                         }
-                        if (!resp.isSuccessful) return@use null
+                        if (!resp.isSuccessful) return@use
                         val root = JSONObject(resp.body?.string().orEmpty())
                         val status = root.optJSONObject("playabilityStatus")?.optString("status", "") ?: ""
-                        if (status != "OK" && status.isNotBlank()) return@use null
-                        val streaming = root.optJSONObject("streamingData") ?: return@use null
+                        if (status != "OK" && status.isNotBlank()) return@use
+                        val streaming = root.optJSONObject("streamingData") ?: return@use
 
-                        // Clean minimal stream headers matching the exact Innertube client UA (zero mismatched Origin/Referer!)
                         val streamHeaders = mapOf("User-Agent" to c.userAgent)
+                        val hls = streaming.optString("hlsManifestUrl", "")
+
+                        // On IOS, prefer HLS FIRST because IOS adaptive URLs often 403 without PO Token!
+                        if (c.preferHlsFirst && hls.isNotBlank()) {
+                            candidates.add(YtPlayableStream(videoUrl = hls, userAgent = c.userAgent, headers = streamHeaders, isHls = true))
+                        }
 
                         var bestAudioUrl = ""
                         var bestAudioScore = -1
@@ -362,11 +393,9 @@ object YtExtractor {
                                 if (u.isBlank()) continue
                                 val br = f.optInt("bitrate", 0)
                                 if (mime.startsWith("audio/")) {
-                                    // Prefer AAC/MP4 for universal hardware decoding on Android 9 headunits
                                     val bonus = if (mime.contains("mp4")) 500_000 else 0
-                                    val score = br + bonus
-                                    if (score > bestAudioScore) {
-                                        bestAudioScore = score
+                                    if (br + bonus > bestAudioScore) {
+                                        bestAudioScore = br + bonus
                                         bestAudioUrl = u
                                     }
                                 } else if (!audioOnly && mime.startsWith("video/")) {
@@ -383,19 +412,10 @@ object YtExtractor {
                             }
                         }
 
-                        if (audioOnly) {
-                            if (bestAudioUrl.isNotBlank()) {
-                                return@use YtPlayableStream(videoUrl = bestAudioUrl, userAgent = c.userAgent, headers = streamHeaders)
-                            }
-                        } else {
-                            if (bestVideoUrl.isNotBlank() && bestAudioUrl.isNotBlank()) {
-                                return@use YtPlayableStream(
-                                    videoUrl = bestVideoUrl,
-                                    audioUrl = bestAudioUrl,
-                                    userAgent = c.userAgent,
-                                    headers = streamHeaders
-                                )
-                            }
+                        if (audioOnly && bestAudioUrl.isNotBlank()) {
+                            candidates.add(YtPlayableStream(videoUrl = bestAudioUrl, userAgent = c.userAgent, headers = streamHeaders))
+                        } else if (!audioOnly && bestVideoUrl.isNotBlank() && bestAudioUrl.isNotBlank()) {
+                            candidates.add(YtPlayableStream(videoUrl = bestVideoUrl, audioUrl = bestAudioUrl, userAgent = c.userAgent, headers = streamHeaders))
                         }
 
                         val formats = streaming.optJSONArray("formats")
@@ -412,18 +432,19 @@ object YtExtractor {
                                 }
                             }
                             if (bestMuxUrl.isNotBlank()) {
-                                return@use YtPlayableStream(videoUrl = bestMuxUrl, userAgent = c.userAgent, headers = streamHeaders)
+                                candidates.add(YtPlayableStream(videoUrl = bestMuxUrl, userAgent = c.userAgent, headers = streamHeaders))
                             }
                         }
 
-                        val hls = streaming.optString("hlsManifestUrl", "")
-                        if (hls.isNotBlank()) {
-                            return@use YtPlayableStream(videoUrl = hls, userAgent = c.userAgent, headers = streamHeaders, isHls = true)
+                        if (!c.preferHlsFirst && hls.isNotBlank()) {
+                            candidates.add(YtPlayableStream(videoUrl = hls, userAgent = c.userAgent, headers = streamHeaders, isHls = true))
                         }
-                        null
                     }
 
-                    if (parsed != null) return parsed
+                    // Live pre-flight check: return ONLY a candidate that actually responds HTTP 200/206!
+                    for (cand in candidates) {
+                        verifyStream(cand, skipUrls)?.let { return it }
+                    }
 
                     if (tokenExpired) {
                         val fresh = GoogleAuthManager.refreshOAuthTokenBlocking(ctx)
@@ -439,15 +460,18 @@ object YtExtractor {
         return null
     }
 
-    private suspend fun fetchViaPiped(videoId: String, audioOnly: Boolean): YtPlayableStream? {
-        val blocks = pipedInstances.map { base ->
-            suspend {
-                val req = Request.Builder()
-                    .url("$base/streams/$videoId")
-                    .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
-                    .build()
+    private suspend fun fetchViaPipedAndInvidious(
+        videoId: String,
+        audioOnly: Boolean,
+        skipUrls: Set<String>
+    ): YtPlayableStream? {
+        val blocks = mutableListOf<suspend () -> YtPlayableStream?>()
+
+        pipedInstances.forEach { base ->
+            blocks.add {
+                val req = Request.Builder().url("$base/streams/$videoId").header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA).build()
                 val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
-                respObj.use { resp ->
+                val cand: YtPlayableStream? = respObj.use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val json = JSONObject(resp.body?.string().orEmpty())
                     val audioArr = json.optJSONArray("audioStreams")
@@ -465,48 +489,85 @@ object YtExtractor {
                         }
                     }
                     if (audioOnly && bestAudio.isNotBlank()) {
-                        return@use YtPlayableStream(videoUrl = bestAudio)
+                        return@use YtPlayableStream(videoUrl = bestAudio, userAgent = inferUserAgentForUrl(bestAudio))
                     }
                     val hls = json.optString("hls", "")
-                    if (hls.isNotBlank()) {
-                        return@use YtPlayableStream(videoUrl = hls, isHls = true)
-                    }
+                    if (hls.isNotBlank()) return@use YtPlayableStream(videoUrl = hls, isHls = true)
                     val videoArr = json.optJSONArray("videoStreams")
                     if (videoArr != null) {
                         for (i in 0 until videoArr.length()) {
                             val v = videoArr.getJSONObject(i)
                             val u = v.optString("url")
-                            val videoOnly = v.optBoolean("videoOnly", false)
-                            if (u.isNotBlank() && !videoOnly) {
-                                return@use YtPlayableStream(videoUrl = u)
+                            if (u.isNotBlank() && !v.optBoolean("videoOnly", false)) {
+                                return@use YtPlayableStream(videoUrl = u, userAgent = inferUserAgentForUrl(u))
                             }
                         }
                     }
                     null
                 }
+                if (cand != null) verifyStream(cand, skipUrls) else null
             }
         }
+
+        invidiousInstances.forEach { base ->
+            blocks.add {
+                val req = Request.Builder().url("$base/api/v1/videos/$videoId").header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA).build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                val cand: YtPlayableStream? = respObj.use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    val hls = json.optString("hlsUrl", "")
+                    if (!audioOnly && hls.isNotBlank()) return@use YtPlayableStream(videoUrl = hls, isHls = true)
+                    val af = json.optJSONArray("adaptiveFormats")
+                    if (audioOnly && af != null) {
+                        for (i in 0 until af.length()) {
+                            val f = af.getJSONObject(i)
+                            val u = f.optString("url")
+                            val type = f.optString("type")
+                            if (u.isNotBlank() && type.startsWith("audio/")) {
+                                return@use YtPlayableStream(videoUrl = u, userAgent = inferUserAgentForUrl(u))
+                            }
+                        }
+                    }
+                    val fs = json.optJSONArray("formatStreams")
+                    if (fs != null && fs.length() > 0) {
+                        val u = fs.getJSONObject(0).optString("url")
+                        if (u.isNotBlank()) return@use YtPlayableStream(videoUrl = u, userAgent = inferUserAgentForUrl(u))
+                    }
+                    null
+                }
+                if (cand != null) verifyStream(cand, skipUrls) else null
+            }
+        }
+
         return TurboNetwork.raceFirstNonNull(*blocks.toTypedArray())
     }
 
     suspend fun getPlayableStream(
         ctx: Context,
         ytUrl: String,
-        audioOnly: Boolean
+        audioOnly: Boolean,
+        skipUrls: Set<String> = emptySet()
     ): YtPlayableStream? = withContext(Dispatchers.IO) {
         init(ctx)
         val videoId = extractVideoId(ytUrl)
 
-        // Step 1: Fast native Innertube clients (ANDROID_VR, ANDROID_MUSIC, IOS, ANDROID_CREATOR)
+        // Step 1: Verified Native Innertube (ANDROID_VR, IOS HLS-first, ANDROID_MUSIC, ANDROID_CREATOR)
         if (!videoId.isNullOrBlank()) {
-            fetchViaInnertube(ctx, videoId, audioOnly)?.let {
-                return@withContext it
-            }
+            fetchViaInnertube(ctx, videoId, audioOnly, skipUrls)?.let { return@withContext it }
         }
 
-        // Step 2: NewPipeExtractor v0.26.1 (handles JS signature & n-param deciphering natively!)
+        // Step 2: NewPipeExtractor v0.26.1 with exact matched `c=` User-Agent + HTTP 200/206 pre-flight check!
         try {
             val info = StreamInfo.getInfo(ServiceList.YouTube, ytUrl)
+            val npCandidates = mutableListOf<YtPlayableStream>()
+
+            val hls = info.hlsUrl
+            if (!hls.isNullOrBlank()) {
+                val ua = inferUserAgentForUrl(hls)
+                npCandidates.add(YtPlayableStream(videoUrl = hls, userAgent = ua, headers = mapOf("User-Agent" to ua), isHls = true))
+            }
+
             val bestAudio = info.audioStreams
                 .filter { !it.content.isNullOrBlank() }
                 .maxByOrNull { it.averageBitrate + if (it.format?.mimeType?.contains("mp4") == true) 500_000 else 0 }
@@ -514,7 +575,8 @@ object YtExtractor {
 
             if (audioOnly) {
                 if (!bestAudio.isNullOrBlank()) {
-                    return@withContext YtPlayableStream(videoUrl = bestAudio)
+                    val ua = inferUserAgentForUrl(bestAudio)
+                    npCandidates.add(0, YtPlayableStream(videoUrl = bestAudio, userAgent = ua, headers = mapOf("User-Agent" to ua)))
                 }
             } else {
                 fun streamHeight(vs: VideoStream): Int {
@@ -530,7 +592,8 @@ object YtExtractor {
                     }
                     .firstOrNull()?.content
                 if (!bestVideoOnly.isNullOrBlank() && !bestAudio.isNullOrBlank()) {
-                    return@withContext YtPlayableStream(videoUrl = bestVideoOnly, audioUrl = bestAudio)
+                    val ua = inferUserAgentForUrl(bestVideoOnly)
+                    npCandidates.add(0, YtPlayableStream(videoUrl = bestVideoOnly, audioUrl = bestAudio, userAgent = ua, headers = mapOf("User-Agent" to ua)))
                 }
 
                 val muxed = info.videoStreams
@@ -538,19 +601,20 @@ object YtExtractor {
                     .firstOrNull { it.resolution in listOf("720p", "480p", "360p") }?.content
                     ?: info.videoStreams.firstOrNull { !it.content.isNullOrBlank() }?.content
                 if (!muxed.isNullOrBlank()) {
-                    return@withContext YtPlayableStream(videoUrl = muxed)
+                    val ua = inferUserAgentForUrl(muxed)
+                    npCandidates.add(YtPlayableStream(videoUrl = muxed, userAgent = ua, headers = mapOf("User-Agent" to ua)))
                 }
-                val hls = info.hlsUrl
-                if (!hls.isNullOrBlank()) {
-                    return@withContext YtPlayableStream(videoUrl = hls, isHls = true)
-                }
+            }
+
+            for (cand in npCandidates) {
+                verifyStream(cand, skipUrls)?.let { return@withContext it }
             }
         } catch (_: Exception) {
         }
 
-        // Step 3: Parallel cancelling Piped API race
+        // Step 3: Parallel pre-flight-verified Piped + Invidious race
         if (!videoId.isNullOrBlank()) {
-            fetchViaPiped(videoId, audioOnly)?.let { return@withContext it }
+            fetchViaPipedAndInvidious(videoId, audioOnly, skipUrls)?.let { return@withContext it }
         }
 
         null

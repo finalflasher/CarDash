@@ -64,7 +64,7 @@ data class Palette(
 )
 
 object AppConfig {
-    const val APP_VERSION = "1.6.0"
+    const val APP_VERSION = "1.6.1"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -99,7 +99,6 @@ object AppConfig {
     fun getVisualStyle(ctx: Context): VisualStyle = VisualStyle.fromId(prefs(ctx).getInt("visual_style", 0))
     fun setVisualStyle(ctx: Context, style: VisualStyle) = prefs(ctx).edit().putInt("visual_style", style.id).apply()
 
-    // Default to lightweight Native Google Maps + Live Traffic (ID 2) for instant 60fps performance
     fun getMapProvider(ctx: Context): MapProvider = MapProvider.fromId(prefs(ctx).getInt("map_provider", MapProvider.GOOGLE_TRAFFIC.id))
     fun setMapProvider(ctx: Context, provider: MapProvider) = prefs(ctx).edit().putInt("map_provider", provider.id).apply()
 
@@ -109,18 +108,22 @@ object AppConfig {
     fun isVoiceNavEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("voice_nav_tts", true)
     fun setVoiceNavEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("voice_nav_tts", enabled).apply()
 
-    // Highway Over-Speed Warning Alert (0 = Off, otherwise 40..140 km/h)
-    fun getSpeedLimitKmh(ctx: Context): Int = prefs(ctx).getInt("speed_limit_kmh", 80)
-    fun setSpeedLimitKmh(ctx: Context, limit: Int) = prefs(ctx).edit().putInt("speed_limit_kmh", limit.coerceIn(0, 140)).apply()
+    /**
+     * Road Speed Warning setting:
+     * -1 = Auto (Live Road Speed Limit via OSM Overpass + MoRTH India fallback) [DEFAULT]
+     *  0 = OFF
+     * >0 = Manual fixed override (40..140 km/h)
+     */
+    fun getSpeedLimitKmh(ctx: Context): Int = prefs(ctx).getInt("speed_limit_mode_v2", -1)
+    fun setSpeedLimitKmh(ctx: Context, limit: Int) = prefs(ctx).edit().putInt("speed_limit_mode_v2", limit.coerceIn(-1, 140)).apply()
 
-    // Phone/Wi-Fi Auto Location + Hotspot GPS Bridge: ON by default
     fun isHotspotGpsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("hotspot_gps", true)
     fun setHotspotGpsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("hotspot_gps", enabled).apply()
 
     fun getHotspotGpsPort(ctx: Context): Int = prefs(ctx).getInt("hotspot_gps_port", 11123)
     fun setHotspotGpsPort(ctx: Context, port: Int) = prefs(ctx).edit().putInt("hotspot_gps_port", port).apply()
 
-    // Native microG OAuth2 Session (Vanced/Morphe style — Zero WebView!)
+    // Native microG OAuth2 Session
     fun getMicroGOAuthToken(ctx: Context): String = prefs(ctx).getString("microg_oauth_token", "").orEmpty()
     fun setMicroGOAuthToken(ctx: Context, token: String) = prefs(ctx).edit().putString("microg_oauth_token", token).apply()
 
@@ -149,7 +152,6 @@ object AppConfig {
             .apply()
     }
 
-    // Persisted last captured GPS / Wi-Fi location
     fun saveLastLocation(ctx: Context, lat: Double, lon: Double, source: String) {
         prefs(ctx).edit()
             .putString("last_lat", lat.toString())
@@ -165,14 +167,12 @@ object AppConfig {
         return Triple(lat, lon, src)
     }
 
-    // Custom Saved Places (Long-Press Home / Work)
     fun getSavedPlace(ctx: Context, key: String, fallback: String): String =
         prefs(ctx).getString("place_$key", fallback).orEmpty().ifBlank { fallback }
 
     fun setSavedPlace(ctx: Context, key: String, value: String) =
         prefs(ctx).edit().putString("place_$key", value.trim()).apply()
 
-    // Last 5 Recent Map Places
     fun getRecentPlaces(ctx: Context): List<RecentPlace> {
         val raw = prefs(ctx).getString("recent_places_json", "").orEmpty()
         if (raw.isBlank()) return emptyList()
@@ -181,14 +181,7 @@ object AppConfig {
             val list = ArrayList<RecentPlace>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                list.add(
-                    RecentPlace(
-                        name = o.optString("n"),
-                        subtitle = o.optString("s"),
-                        lat = o.optDouble("lat"),
-                        lon = o.optDouble("lon")
-                    )
-                )
+                list.add(RecentPlace(o.optString("n"), o.optString("s"), o.optDouble("lat"), o.optDouble("lon")))
             }
             list
         } catch (_: Exception) {
@@ -201,9 +194,8 @@ object AppConfig {
             .filterNot { it.name.equals(place.name, ignoreCase = true) }
             .toMutableList()
         current.add(0, place)
-        val trimmed = current.take(5)
         val arr = JSONArray()
-        trimmed.forEach { p ->
+        current.take(5).forEach { p ->
             arr.put(JSONObject().apply {
                 put("n", p.name)
                 put("s", p.subtitle)
@@ -243,8 +235,7 @@ object AppConfig {
         val glass = getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS
         return when {
             glass && dark -> Palette(
-                isDark = true,
-                isGlass = true,
+                isDark = true, isGlass = true,
                 bgRoot = Color.parseColor("#090E1A"),
                 surface = Color.parseColor("#D91A2438"),
                 surfaceContainer = Color.parseColor("#CC24324B"),
@@ -256,8 +247,7 @@ object AppConfig {
                 highlight = Color.parseColor("#2AFFFFFF")
             )
             glass && !dark -> Palette(
-                isDark = false,
-                isGlass = true,
+                isDark = false, isGlass = true,
                 bgRoot = Color.parseColor("#D8E3F2"),
                 surface = Color.parseColor("#E6F4F8FF"),
                 surfaceContainer = Color.parseColor("#DCE6EFFC"),
@@ -269,8 +259,7 @@ object AppConfig {
                 highlight = Color.parseColor("#88FFFFFF")
             )
             dark -> Palette(
-                isDark = true,
-                isGlass = false,
+                isDark = true, isGlass = false,
                 bgRoot = Color.parseColor("#0F131A"),
                 surface = Color.parseColor("#181D26"),
                 surfaceContainer = Color.parseColor("#242B38"),
@@ -282,8 +271,7 @@ object AppConfig {
                 highlight = Color.TRANSPARENT
             )
             else -> Palette(
-                isDark = false,
-                isGlass = false,
+                isDark = false, isGlass = false,
                 bgRoot = Color.parseColor("#EDF2FA"),
                 surface = Color.parseColor("#FFFFFF"),
                 surfaceContainer = Color.parseColor("#E1E8F5"),
@@ -308,9 +296,7 @@ object AppConfig {
 
     fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 22): Drawable {
         val r = dp(ctx, radiusDp, applyUiScale = false).toFloat()
-        if (!p.isGlass) {
-            return roundedBg(ctx, p.surface, radiusDp)
-        }
+        if (!p.isGlass) return roundedBg(ctx, p.surface, radiusDp)
         val base = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(p.surface, p.surfaceContainer, p.surface)
@@ -342,9 +328,7 @@ object AppConfig {
         prefs(ctx).getLong("resume_${url.hashCode()}", 0L)
 
     fun saveResumePosition(ctx: Context, url: String, posMs: Long) {
-        if (posMs > 5000L) {
-            prefs(ctx).edit().putLong("resume_${url.hashCode()}", posMs).apply()
-        }
+        if (posMs > 5000L) prefs(ctx).edit().putLong("resume_${url.hashCode()}", posMs).apply()
     }
 
     fun dp(ctx: Context, dpVal: Int, applyUiScale: Boolean = true): Int {

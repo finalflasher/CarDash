@@ -3,8 +3,13 @@ package com.car.dash
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -46,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -72,6 +78,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URLEncoder
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -138,6 +145,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var speedText: TextView
     private lateinit var unitText: TextView
     private lateinit var speedCard: LinearLayout
+    private lateinit var speedLimitSign: TextView
     private lateinit var searchInput: EditText
     private lateinit var searchSuggestionsBox: LinearLayout
     private lateinit var navBannerCard: LinearLayout
@@ -169,9 +177,10 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var hotspotUdpJob: Job? = null
     private var wifiGeoIpJob: Job? = null
     private var placeSuggestJob: Job? = null
+    private var roadLimitJob: Job? = null
     private var suppressSearchWatch = false
 
-    // Turn-by-Turn Navigation + TTS + Auto-Reroute state
+    // Turn-by-Turn Navigation + TTS + Auto-Reroute + Live Road Speed Limit state
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var audioManager: AudioManager? = null
@@ -181,6 +190,13 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var activeStepIdx = 0
     private var lastSpokenKey = ""
     private var lastRerouteMs = 0L
+
+    // Live Road Speed Limit (OSM Overpass maxspeed + MoRTH India road-class fallback)
+    @Volatile private var detectedRoadLimitKmh: Int = 60
+    @Volatile private var lastRoadLimitLat: Double = 0.0
+    @Volatile private var lastRoadLimitLon: Double = 0.0
+    @Volatile private var lastRoadLimitFetchMs: Long = 0L
+    @Volatile private var lastOverspeedVoiceMs: Long = 0L
 
     @Volatile private var currentLat: Double = 28.6096
     @Volatile private var currentLon: Double = 77.4290
@@ -193,11 +209,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun makeGoogleTileSource(name: String, lyrs: String, ext: String): OnlineTileSourceBase {
         return object : OnlineTileSourceBase(
-            name,
-            1,
-            20,
-            256,
-            ext,
+            name, 1, 20, 256, ext,
             arrayOf(
                 "https://mt0.google.com/vt/lyrs=$lyrs&hl=en&",
                 "https://mt1.google.com/vt/lyrs=$lyrs&hl=en&",
@@ -219,6 +231,47 @@ class OsmMapFragment : Fragment(), LocationListener {
     private val googleSatTrafficTiles = makeGoogleTileSource("GoogleSatTraffic", "y,traffic", ".jpg")
     private val googleSatCleanTiles = makeGoogleTileSource("GoogleSatClean", "y", ".jpg")
 
+    /**
+     * Renders a crisp 3D-style Google Maps Navigation Arrow Gizmo bitmap (pointing North / Up).
+     */
+    private fun createNavArrowBitmap(ctx: Context): Bitmap {
+        val sz = AppConfig.dp(ctx, 44, applyUiScale = false).coerceAtLeast(64)
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = sz / 2f
+        val cy = sz / 2f
+        val r = sz * 0.44f
+
+        // Outer soft blue halo
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x442563EB
+            style = Paint.Style.FILL
+        }
+        c.drawCircle(cx, cy, r, haloPaint)
+
+        // Navigation chevron path pointing straight up
+        val arrowPath = Path().apply {
+            moveTo(cx, cy - r * 0.85f)             // Tip
+            lineTo(cx + r * 0.68f, cy + r * 0.62f) // Right wing
+            lineTo(cx, cy + r * 0.28f)             // Inner notch
+            lineTo(cx - r * 0.68f, cy + r * 0.62f) // Left wing
+            close()
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF1A73E8.toInt()
+            style = Paint.Style.FILL
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = sz * 0.075f
+            strokeJoin = Paint.Join.ROUND
+        }
+        c.drawPath(arrowPath, fillPaint)
+        c.drawPath(arrowPath, borderPaint)
+        return bmp
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -227,7 +280,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         val ctx = requireContext()
         audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-        // Initialize Android Text-To-Speech for Turn-by-Turn voice guidance
         tts = TextToSpeech(ctx) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 ttsReady = true
@@ -246,7 +298,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         currentLon = savedLoc.second
         currentLocSource = savedLoc.third
 
-        // CRITICAL FIX: Unique app User-Agent prevents OpenStreetMap "Access Blocked" tiles!
         val osmBase = File(ctx.cacheDir, "osmdroid").apply { mkdirs() }
         val osmTiles = File(osmBase, "tiles").apply { mkdirs() }
         Configuration.getInstance().apply {
@@ -264,13 +315,16 @@ class OsmMapFragment : Fragment(), LocationListener {
             controller.setCenter(GeoPoint(currentLat, currentLon))
         }
 
+        val navArrowBmp = createNavArrowBitmap(ctx)
         myLocationOverlay = MyLocationNewOverlay(unifiedLocationProvider, mapView).apply {
+            setDirectionArrow(navArrowBmp, navArrowBmp)
+            setPersonAnchor(0.5f, 0.5f)
+            setDirectionAnchor(0.5f, 0.5f)
             enableMyLocation()
             enableFollowLocation()
         }
         mapView.overlays.add(myLocationOverlay)
 
-        // Top Search Bar + Closest-First Autocomplete Dropdown
         searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -282,9 +336,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             ellipsize = TextUtils.TruncateAt.END
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus && text.isNullOrBlank()) {
-                    showRecentPlacesDropdown()
-                }
+                if (hasFocus && text.isNullOrBlank()) showRecentPlacesDropdown()
             }
             setOnClickListener {
                 if (text.isNullOrBlank()) showRecentPlacesDropdown()
@@ -303,11 +355,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 override fun afterTextChanged(s: Editable?) {
                     if (suppressSearchWatch) return
                     val q = s?.toString().orEmpty().trim()
-                    if (q.isEmpty()) {
-                        showRecentPlacesDropdown()
-                    } else {
-                        schedulePlaceSuggestions(q)
-                    }
+                    if (q.isEmpty()) showRecentPlacesDropdown() else schedulePlaceSuggestions(q)
                 }
             })
         }
@@ -326,19 +374,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             searchAndPreview(searchInput.text.toString())
         }
         searchBar.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        searchBar.addView(btnMic, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply {
-            marginStart = AppConfig.dp(ctx, 6)
-        })
-        searchBar.addView(btnGo, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply {
-            marginStart = AppConfig.dp(ctx, 6)
-        })
+        searchBar.addView(btnMic, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 6) })
+        searchBar.addView(btnGo, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 6) })
 
         searchSuggestionsBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
 
-        // Speedometer Card (flashes vivid red when exceeding configured speed limit!)
+        // Speedometer Card + Classic Red-Ring Live Road Speed Limit Sign
         speedCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -348,7 +392,21 @@ class OsmMapFragment : Fragment(), LocationListener {
         speedCard.addView(speedText)
         speedCard.addView(unitText)
 
-        // Active Turn-by-Turn Maneuver Banner (hidden until Start Navigation!)
+        speedLimitSign = TextView(ctx).apply {
+            text = "60"
+            gravity = Gravity.CENTER
+            setTextColor(Color.BLACK)
+        }
+
+        val speedCluster = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val signSz = AppConfig.dp(ctx, 42)
+        speedCluster.addView(speedLimitSign, LinearLayout.LayoutParams(signSz, signSz).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        speedCluster.addView(speedCard, LinearLayout.LayoutParams(-2, -2))
+
+        // Active Turn-by-Turn Maneuver Banner
         navBannerCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -377,7 +435,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         navBannerCard.addView(navTextCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
         navBannerCard.addView(btnStopNav, LinearLayout.LayoutParams(-2, -2))
 
-        // Bottom Location Preview Card (Name + Distance/ETA + Start Navigation + Close)
+        // Bottom Location Preview Card
         previewCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -411,7 +469,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewCard.addView(previewMeta)
         previewCard.addView(previewBtnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
 
-        // Bottom Quick Chips + Long-Press Home/Work Save + Traffic Toggle + Live GPS Source Badge
+        // Quick Row
         quickRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -419,28 +477,16 @@ class OsmMapFragment : Fragment(), LocationListener {
         val btnHome = makeIconBtn(ctx, R.drawable.ic_home, "Home (Long-press to edit)") {
             searchAndPreview(AppConfig.getSavedPlace(ctx, "home", "Gaur City 2, Greater Noida"))
         }.apply {
-            setOnLongClickListener {
-                showSavePlaceDialog("home", "Home")
-                true
-            }
+            setOnLongClickListener { showSavePlaceDialog("home", "Home"); true }
         }
         val btnWork = makeIconBtn(ctx, R.drawable.ic_work, "Work (Long-press to edit)") {
             searchAndPreview(AppConfig.getSavedPlace(ctx, "work", "Noida Sector 62"))
         }.apply {
-            setOnLongClickListener {
-                showSavePlaceDialog("work", "Work")
-                true
-            }
+            setOnLongClickListener { showSavePlaceDialog("work", "Work"); true }
         }
-        val btnCng = makeIconBtn(ctx, R.drawable.ic_fuel, "CNG") {
-            searchAndPreview("CNG Station")
-        }
-        val btnCache = makeIconBtn(ctx, R.drawable.ic_download, "Offline Cache") {
-            cacheCurrentAreaOffline()
-        }
-        val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Recenter") {
-            recenterOnActiveLocation(showSourceToast = true)
-        }
+        val btnCng = makeIconBtn(ctx, R.drawable.ic_fuel, "CNG") { searchAndPreview("CNG Station") }
+        val btnCache = makeIconBtn(ctx, R.drawable.ic_download, "Offline Cache") { cacheCurrentAreaOffline() }
+        val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Recenter") { recenterOnActiveLocation(showSourceToast = true) }
         btnTrafficToggle = Button(ctx).apply {
             isAllCaps = false
             minWidth = 0
@@ -474,12 +520,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val topRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
+            gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(searchBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = AppConfig.dp(ctx, 8)
-        })
-        topRow.addView(speedCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        topRow.addView(searchBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
+        topRow.addView(speedCluster, LinearLayout.LayoutParams(-2, -2))
         topOverlay.addView(topRow)
         topOverlay.addView(searchSuggestionsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4, false) })
         topOverlay.addView(navBannerCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6, false) })
@@ -510,7 +554,121 @@ class OsmMapFragment : Fragment(), LocationListener {
         startGpsUpdates()
         registerNetworkLocationMonitor()
         restartAutoLocationEngine()
+        refreshRoadSpeedLimitIfNeeded(currentLat, currentLon, force = true)
         return mapRoot
+    }
+
+    /**
+     * Fetches the real speed limit of the road we are driving on using OSM Overpass `maxspeed`
+     * with automatic Indian MoRTH highway-class fallback (Expressway 100, NH 80, Primary 60, City 50, Residential 40).
+     */
+    private fun refreshRoadSpeedLimitIfNeeded(lat: Double, lon: Double, force: Boolean = false) {
+        if (!isAdded) return
+        val mode = AppConfig.getSpeedLimitKmh(requireContext())
+        if (mode >= 0) {
+            // Manual fixed limit or OFF — no network query needed!
+            updateSpeedometerAndSign(currentSpeedKmh)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val movedKm = haversineKm(lastRoadLimitLat, lastRoadLimitLon, lat, lon)
+        if (!force && movedKm < 0.25 && (now - lastRoadLimitFetchMs) < 18_000L) return
+
+        lastRoadLimitLat = lat
+        lastRoadLimitLon = lon
+        lastRoadLimitFetchMs = now
+
+        roadLimitJob?.cancel()
+        roadLimitJob = lifecycleScope.launch(Dispatchers.IO) {
+            val resolved = queryOsmRoadSpeedLimit(lat, lon)
+            if (resolved != null && isAdded) {
+                detectedRoadLimitKmh = resolved
+                withContext(Dispatchers.Main) {
+                    updateSpeedometerAndSign(currentSpeedKmh)
+                }
+            }
+        }
+    }
+
+    private suspend fun queryOsmRoadSpeedLimit(lat: Double, lon: Double): Int? {
+        return try {
+            val q = "[out:json][timeout:4];way(around:35,$lat,$lon)[\"highway\"];out tags;"
+            val body = FormBody.Builder().add("data", q).build()
+            val req = Request.Builder()
+                .url("https://overpass-api.de/api/interpreter")
+                .header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                .post(body)
+                .build()
+            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+            respObj.use { resp ->
+                if (!resp.isSuccessful) return null
+                val elements = JSONObject(resp.body?.string().orEmpty()).optJSONArray("elements") ?: return null
+                var fallbackFromClass: Int? = null
+                for (i in 0 until elements.length()) {
+                    val tags = elements.getJSONObject(i).optJSONObject("tags") ?: continue
+                    val rawMax = tags.optString("maxspeed", "").trim()
+                    if (rawMax.isNotBlank()) {
+                        val num = Regex("(\\d+)").find(rawMax)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        if (num != null && num in 15..160) {
+                            return if (rawMax.contains("mph", ignoreCase = true)) (num * 1.609).roundToInt() else num
+                        }
+                    }
+                    if (fallbackFromClass == null) {
+                        val hw = tags.optString("highway", "").lowercase()
+                        fallbackFromClass = when {
+                            hw.startsWith("motorway") -> 100
+                            hw.startsWith("trunk") -> 80
+                            hw.startsWith("primary") -> 60
+                            hw.startsWith("secondary") || hw.startsWith("tertiary") -> 50
+                            hw == "residential" || hw == "unclassified" || hw == "living_street" || hw == "service" -> 40
+                            else -> null
+                        }
+                    }
+                }
+                fallbackFromClass
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun getActiveSpeedLimitKmh(ctx: Context): Int {
+        val setting = AppConfig.getSpeedLimitKmh(ctx)
+        return when {
+            setting == 0 -> 0
+            setting > 0 -> setting
+            else -> detectedRoadLimitKmh
+        }
+    }
+
+    private fun updateSpeedometerAndSign(speedKmh: Int) {
+        if (!isAdded || !::speedLimitSign.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val activeLimit = getActiveSpeedLimitKmh(ctx)
+
+        if (activeLimit > 0) {
+            speedLimitSign.isVisible = true
+            speedLimitSign.text = activeLimit.toString()
+        } else {
+            speedLimitSign.isVisible = false
+        }
+
+        // Trigger red flash + soft 1-time voice alert when exceeding road limit by >3 km/h grace buffer
+        if (activeLimit > 0 && speedKmh > activeLimit + 3) {
+            speedCard.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 20)
+            speedText.setTextColor(Color.WHITE)
+            unitText.setTextColor(0xFFFEE2E2.toInt())
+            val now = System.currentTimeMillis()
+            if (now - lastOverspeedVoiceMs > 30_000L) {
+                lastOverspeedVoiceMs = now
+                speakNav("Speed limit $activeLimit")
+            }
+        } else {
+            speedCard.background = AppConfig.surfaceBg(ctx, p, 20)
+            speedText.setTextColor(p.textPrimary)
+            unitText.setTextColor(p.textSecondary)
+        }
     }
 
     private fun updateTrafficChipLabel() {
@@ -545,9 +703,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             .show()
     }
 
-    /**
-     * Shows last 5 recent places when search bar is tapped while empty.
-     */
     private fun showRecentPlacesDropdown() {
         val ctx = requireContext()
         val recent = AppConfig.getRecentPlaces(ctx)
@@ -555,7 +710,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             searchSuggestionsBox.isVisible = false
             return
         }
-        val items = recent.map { r ->
+        renderPlaceSuggestions(recent.map { r ->
             PlaceSuggestion(
                 name = r.name,
                 subtitle = if (r.subtitle.isNotBlank()) "Recent • ${r.subtitle}" else "Recent place",
@@ -563,13 +718,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 lon = r.lon,
                 distKm = haversineKm(currentLat, currentLon, r.lat, r.lon)
             )
-        }
-        renderPlaceSuggestions(items)
+        })
     }
 
-    /**
-     * Live Closest-First Place Autocomplete using Photon API biased around currentLat/currentLon!
-     */
     private fun schedulePlaceSuggestions(query: String) {
         placeSuggestJob?.cancel()
         if (query.length < 2) {
@@ -580,11 +731,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             delay(250L)
             val results = fetchClosestPlaceSuggestions(query)
             if (!isAdded) return@launch
-            if (results.isEmpty()) {
-                searchSuggestionsBox.isVisible = false
-            } else {
-                renderPlaceSuggestions(results)
-            }
+            if (results.isEmpty()) searchSuggestionsBox.isVisible = false else renderPlaceSuggestions(results)
         }
     }
 
@@ -593,10 +740,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         try {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val url = "https://photon.komoot.io/api/?q=$encoded&lat=$currentLat&lon=$currentLon&limit=6"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)")
-                .build()
+            val req = Request.Builder().url(url).header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)").build()
             val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
             respObj.use { resp ->
                 if (resp.isSuccessful) {
@@ -611,13 +755,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                             if (lat.isNaN() || lon.isNaN()) continue
                             val name = props.optString("name").ifBlank { props.optString("street") }.ifBlank { query }
                             val parts = listOf(
-                                props.optString("street"),
-                                props.optString("district"),
-                                props.optString("city"),
-                                props.optString("state")
+                                props.optString("street"), props.optString("district"),
+                                props.optString("city"), props.optString("state")
                             ).filter { it.isNotBlank() && !it.equals(name, ignoreCase = true) }.distinct()
-                            val sub = parts.take(3).joinToString(", ")
-                            out.add(PlaceSuggestion(name, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+                            out.add(PlaceSuggestion(name, parts.take(3).joinToString(", "), lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
                         }
                     }
                 }
@@ -689,14 +830,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    /**
-     * Lightweight Native Map Switcher:
-     * - Google Maps + Live Traffic: native osmdroid Google Road + real-time Traffic tiles (1/10th RAM, 60fps!)
-     * - Google Satellite + Traffic: native osmdroid Google Hybrid Satellite + Traffic tiles
-     * - OSM Free: fixed UA CarDash/1.6.0 (zero "Access Blocked"!)
-     * - OpenTopo: native osmdroid OpenTopo
-     * - OpenFreeMap 3D: on-demand MapLibre GL 3D
-     */
     @SuppressLint("SetJavaScriptEnabled")
     fun applyMapProvider(provider: MapProvider, forceReload: Boolean = false) {
         if (!::mapView.isInitialized || (!forceReload && activeProvider == provider)) return
@@ -750,7 +883,6 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun applyMapTileTheme() {
         if (!isAdded || !::mapView.isInitialized) return
         val dark = AppConfig.isNightNow(requireContext())
-        // Do not color-invert real satellite photography!
         val allowInvert = dark && activeProvider != MapProvider.GOOGLE_SATELLITE
         if (allowInvert) {
             val inverseMatrix = floatArrayOf(
@@ -788,7 +920,7 @@ class OsmMapFragment : Fragment(), LocationListener {
               <script>
                 const map = new maplibregl.Map({
                   container: 'map', style: '$styleUrl',
-                  center: [$currentLon, $currentLat], zoom: 15.8, pitch: 52, bearing: 0, antialias: true
+                  center: [$currentLon, $currentLat], zoom: 16.5, pitch: 55, bearing: 0, antialias: true
                 });
                 const dotEl = document.createElement('div');
                 dotEl.className = 'car-dot';
@@ -801,7 +933,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 window.flyToDest = function(lat, lon) {
                   if (destMarker) destMarker.remove();
                   destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat([lon, lat]).addTo(map);
-                  map.flyTo({ center: [lon, lat], zoom: 15.5, pitch: 52, duration: 900 });
+                  map.flyTo({ center: [lon, lat], zoom: 16.5, pitch: 55, duration: 900 });
                 };
               </script>
             </body>
@@ -810,19 +942,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         wv.loadDataWithBaseURL("https://tiles.openfreemap.org/", html, "text/html", "UTF-8", null)
     }
 
-    /**
-     * Searches by text or direct "lat,lon" coordinates, then opens Location Preview + Start Navigation!
-     */
     private fun searchAndPreview(rawQuery: String) {
         val query = rawQuery.trim()
         if (query.isBlank()) return
 
-        // Direct lat,lon support (from saved GPS Home/Work)
         val coordMatch = Regex("^(-?\\d+\\.\\d+)\\s*,\\s*(-?\\d+\\.\\d+)$").find(query)
         if (coordMatch != null) {
-            val lat = coordMatch.groupValues[1].toDouble()
-            val lon = coordMatch.groupValues[2].toDouble()
-            previewRouteToPoint(GeoPoint(lat, lon), "Saved Location", query)
+            previewRouteToPoint(GeoPoint(coordMatch.groupValues[1].toDouble(), coordMatch.groupValues[2].toDouble()), "Saved Location", query)
             return
         }
 
@@ -839,13 +965,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                 previewRouteToPoint(GeoPoint(best.lat, best.lon), best.name, best.subtitle)
                 return@launch
             }
-            // Nominatim fallback
             val dest = withContext(Dispatchers.IO) {
                 try {
                     val encoded = URLEncoder.encode(query, "UTF-8")
-                    val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1"
                     val req = Request.Builder()
-                        .url(url)
+                        .url("https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1")
                         .header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)")
                         .build()
                     val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
@@ -916,8 +1040,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                     previewMeta.text = "${route.totalDurMin} min (${String.format(Locale.US, "%.1f", route.totalDistKm)} km)$subPart"
                     btnStartNav.isEnabled = true
                     previewCard.isVisible = true
-
-                    // Fit whole route nicely in preview
                     try {
                         val bb = BoundingBox.fromGeoPointsSafe(route.points)
                         mapView.zoomToBoundingBox(bb.increaseByScale(1.25f), true)
@@ -928,13 +1050,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             } else {
                 val directKm = haversineKm(origin.latitude, origin.longitude, destPt.latitude, destPt.longitude)
                 pendingRoute = ActiveRouteData(
-                    destName = destName,
-                    destSubtitle = destSubtitle,
-                    destPoint = destPt,
-                    points = listOf(origin, destPt),
-                    totalDistKm = directKm,
-                    totalDurMin = (directKm * 2.0).roundToInt().coerceAtLeast(1),
-                    steps = emptyList()
+                    destName = destName, destSubtitle = destSubtitle, destPoint = destPt,
+                    points = listOf(origin, destPt), totalDistKm = directKm,
+                    totalDurMin = (directKm * 2.0).roundToInt().coerceAtLeast(1), steps = emptyList()
                 )
                 previewTitle.text = destName
                 previewMeta.text = "${String.format(Locale.US, "%.1f", directKm)} km (direct)"
@@ -946,18 +1064,12 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private suspend fun fetchOsrmRouteWithSteps(
-        origin: GeoPoint,
-        destPt: GeoPoint,
-        destName: String,
-        destSubtitle: String
+        origin: GeoPoint, destPt: GeoPoint, destName: String, destSubtitle: String
     ): ActiveRouteData? = withContext(Dispatchers.IO) {
         try {
             val osrmUrl =
                 "https://router.project-osrm.org/route/v1/driving/${origin.longitude},${origin.latitude};${destPt.longitude},${destPt.latitude}?overview=full&geometries=geojson&steps=true"
-            val req = Request.Builder()
-                .url(osrmUrl)
-                .header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)")
-                .build()
+            val req = Request.Builder().url(osrmUrl).header("User-Agent", "CarDash/${AppConfig.APP_VERSION} (com.car.dash)").build()
             val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
             respObj.use { resp ->
                 if (!resp.isSuccessful) return@withContext null
@@ -973,7 +1085,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                     val c = coords.getJSONArray(i)
                     pts.add(GeoPoint(c.getDouble(1), c.getDouble(0)))
                 }
-
                 val steps = ArrayList<NavStep>()
                 val legs = r0.optJSONArray("legs")
                 if (legs != null && legs.length() > 0) {
@@ -984,12 +1095,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                             val man = st.optJSONObject("maneuver") ?: continue
                             val loc = man.optJSONArray("location") ?: continue
                             val pt = GeoPoint(loc.getDouble(1), loc.getDouble(0))
-                            val type = man.optString("type", "continue")
-                            val mod = man.optString("modifier", "")
-                            val road = st.optString("name", "").trim()
-                            val dMeters = st.optDouble("distance", 0.0)
-                            val (uiText, speech) = formatManeuver(type, mod, road)
-                            steps.add(NavStep(uiText, speech, pt, dMeters))
+                            val (uiText, speech) = formatManeuver(
+                                man.optString("type", "continue"),
+                                man.optString("modifier", ""),
+                                st.optString("name", "").trim()
+                            )
+                            steps.add(NavStep(uiText, speech, pt, st.optDouble("distance", 0.0)))
                         }
                     }
                 }
@@ -1026,6 +1137,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         return "$arrow $phrase" to phrase
     }
 
+    /**
+     * Start Navigation: Zooms tightly to 18.0 on our Blue Arrow Gizmo and offsets it to the lower-third
+     * so 2x more road ahead is visible (Google Maps / Waze driving view!).
+     */
     private fun startActiveNavigation() {
         val route = pendingRoute ?: return
         isNavigating = true
@@ -1034,7 +1149,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewCard.isVisible = false
         navBannerCard.isVisible = true
         myLocationOverlay?.enableFollowLocation()
-        mapView.controller.setZoom(17.2)
+
+        // Lower-third offset for 2x forward visibility ahead of the arrow gizmo
+        val offsetY = (mapView.height / 6).coerceAtLeast(0)
+        mapView.setMapCenterOffset(0, offsetY)
+        mapView.controller.setZoom(18.0)
         mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
 
         updateTurnByTurnProgress(GeoPoint(currentLat, currentLon))
@@ -1044,6 +1163,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun stopNavigation() {
         isNavigating = false
         navBannerCard.isVisible = false
+        mapView.setMapCenterOffset(0, 0)
         mapView.mapOrientation = 0f
         tts?.stop()
         releaseTtsAudioFocus()
@@ -1055,6 +1175,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewCard.isVisible = false
         navBannerCard.isVisible = false
         isNavigating = false
+        mapView.setMapCenterOffset(0, 0)
         mapView.mapOrientation = 0f
         routeLine?.let { mapView.overlays.remove(it) }
         destMarker?.let { mapView.overlays.remove(it) }
@@ -1071,11 +1192,11 @@ class OsmMapFragment : Fragment(), LocationListener {
             navSubText.text = "Destination reached"
             speakNav("You have arrived at ${route.destName}")
             isNavigating = false
+            mapView.setMapCenterOffset(0, 0)
             mapView.mapOrientation = 0f
             return
         }
 
-        // Auto-Reroute check: if deviated > 65m from active polyline (12s cooldown)
         val now = System.currentTimeMillis()
         if (route.points.size >= 2 && now - lastRerouteMs > 12_000L) {
             val minOffRouteM = route.points.minOf { pt ->
@@ -1091,7 +1212,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         if (route.steps.isNotEmpty()) {
-            // Advance step index when passing within 35m of current maneuver point
             while (activeStepIdx < route.steps.lastIndex) {
                 val dStepM = haversineKm(
                     curPt.latitude, curPt.longitude,
@@ -1108,7 +1228,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             val estMin = ((remKm / (currentSpeedKmh.coerceAtLeast(25).toDouble())) * 60.0).roundToInt().coerceAtLeast(1)
             navSubText.text = "${route.destName} • ${String.format(Locale.US, "%.1f", remKm)} km • $estMin min left"
 
-            // Voice prompts at 500m, 150m, and immediate turn (<40m)
             val bucket = when {
                 distM <= 40 -> "now"
                 distM in 110..180 -> "150m"
@@ -1118,8 +1237,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val key = "$activeStepIdx:$bucket"
             if (bucket.isNotBlank() && key != lastSpokenKey) {
                 lastSpokenKey = key
-                val spoken = if (bucket == "now") nextStep.spokenText else "In $bucket, ${nextStep.spokenText}"
-                speakNav(spoken)
+                speakNav(if (bucket == "now") nextStep.spokenText else "In $bucket, ${nextStep.spokenText}")
             }
         } else {
             navBannerText.text = "↑ Head towards ${route.destName}"
@@ -1152,16 +1270,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         ttsFocusRequest = null
     }
 
-    /**
-     * Updates map position, GPS source badge, Over-Speed flash, Heading-Up rotation & Speed Auto-Zoom!
-     */
     private fun applyCapturedLocation(
-        lat: Double,
-        lon: Double,
-        speedKmh: Int?,
-        bearingDeg: Float?,
-        source: String,
-        priority: Int // 3 = Phone Hotspot GPS, 2 = Hardware/microG GPS, 1 = Wi-Fi / GeoIP
+        lat: Double, lon: Double, speedKmh: Int?, bearingDeg: Float?, source: String, priority: Int
     ) {
         if (!isAdded) return
         val now = System.currentTimeMillis()
@@ -1179,7 +1289,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (speedKmh != null) currentSpeedKmh = speedKmh
         AppConfig.saveLastLocation(requireContext(), lat, lon, source)
 
-        // Compute bearing from movement if not explicitly provided
         val effectiveBearing = when {
             bearingDeg != null && bearingDeg > 0f -> bearingDeg
             haversineKm(prevLat, prevLon, lat, lon) > 0.008 -> computeBearing(prevLat, prevLon, lat, lon)
@@ -1197,28 +1306,30 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         unifiedLocationProvider.pushLocation(loc)
 
-        // Update Speedometer + Over-Speed Red Flash Alert
         if (speedKmh != null) {
             speedText.text = speedKmh.toString()
-            updateSpeedometerAlert(speedKmh)
+            updateSpeedometerAndSign(speedKmh)
         }
         gpsBadge.text = source
+
+        // Live Road Speed Limit update (throttled every 250m / 18s)
+        refreshRoadSpeedLimitIfNeeded(lat, lon)
 
         val pt = GeoPoint(lat, lon)
         if (mapView.isVisible) {
             if (isNavigating) {
                 mapView.controller.animateTo(pt)
-                // Heading-Up rotation when moving (> 6 km/h)
                 if (currentSpeedKmh >= 6) {
                     mapView.mapOrientation = -effectiveBearing
                 }
-                // Speed-based Auto-Zoom
+                // Ideal 4-tier Dynamic Speed Auto-Zoom (18.2 city -> 15.4 expressway)
                 val targetZoom = when {
-                    currentSpeedKmh >= 60 -> 15.2
-                    currentSpeedKmh >= 25 -> 16.4
-                    else -> 17.4
+                    currentSpeedKmh >= 85 -> 15.4
+                    currentSpeedKmh >= 55 -> 16.2
+                    currentSpeedKmh >= 25 -> 17.2
+                    else -> 18.2
                 }
-                if (kotlin.math.abs(mapView.zoomLevelDouble - targetZoom) > 0.6) {
+                if (abs(mapView.zoomLevelDouble - targetZoom) > 0.5) {
                     mapView.controller.setZoom(targetZoom)
                 }
                 updateTurnByTurnProgress(pt)
@@ -1231,27 +1342,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    private fun updateSpeedometerAlert(speedKmh: Int) {
-        if (!isAdded) return
-        val ctx = requireContext()
-        val limit = AppConfig.getSpeedLimitKmh(ctx)
-        val p = AppConfig.getPalette(ctx)
-        if (limit > 0 && speedKmh > limit) {
-            speedCard.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 20)
-            speedText.setTextColor(Color.WHITE)
-            unitText.setTextColor(0xFFFEE2E2.toInt())
-        } else {
-            speedCard.background = AppConfig.surfaceBg(ctx, p, 20)
-            speedText.setTextColor(p.textPrimary)
-            unitText.setTextColor(p.textSecondary)
-        }
-    }
-
     private fun recenterOnActiveLocation(showSourceToast: Boolean) {
         val pt = GeoPoint(currentLat, currentLon)
         if (mapView.isVisible) {
             mapView.controller.animateTo(pt)
-            mapView.controller.setZoom(16.0)
+            mapView.controller.setZoom(if (isNavigating) 18.0 else 16.0)
             myLocationOverlay?.enableFollowLocation()
         } else if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
             webMapView?.evaluateJavascript("window.updateCarLocation && window.updateCarLocation($currentLat, $currentLon);", null)
@@ -1264,12 +1359,9 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun registerNetworkLocationMonitor() {
         try {
-            val cm = requireContext().applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                ?: return
+            val cm = requireContext().applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             connectivityManager = cm
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
+            val req = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     if (isAdded) {
@@ -1291,12 +1383,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         val hosts = LinkedHashSet<String>()
         try {
             val cm = requireContext().applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val lp = cm?.getLinkProperties(cm.activeNetwork)
-            lp?.routes?.forEach { route ->
+            cm?.getLinkProperties(cm.activeNetwork)?.routes?.forEach { route ->
                 val gwAddr = route.gateway?.hostAddress
-                if (!gwAddr.isNullOrBlank() && !gwAddr.contains(":") && gwAddr != "0.0.0.0") {
-                    hosts.add(gwAddr)
-                }
+                if (!gwAddr.isNullOrBlank() && !gwAddr.contains(":") && gwAddr != "0.0.0.0") hosts.add(gwAddr)
             }
         } catch (_: Exception) {
         }
@@ -1368,8 +1457,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         while (isActive) {
                             try {
                                 ds.receive(pkt)
-                                val text = String(pkt.data, 0, pkt.length)
-                                text.lines().forEach { line ->
+                                String(pkt.data, 0, pkt.length).lines().forEach { line ->
                                     parseAnyNmea(line.trim())?.let { (pt, kmh, brg) ->
                                         withContext(Dispatchers.Main) {
                                             applyCapturedLocation(pt.latitude, pt.longitude, kmh, brg, "Hotspot GPS", priority = 3)
@@ -1497,18 +1585,27 @@ class OsmMapFragment : Fragment(), LocationListener {
         searchBar.background = AppConfig.surfaceBg(ctx, p, 22)
         searchBar.setPadding(padH, padV, padH, padV)
 
-        speedCard.setPadding(AppConfig.dp(ctx, 14), padV, AppConfig.dp(ctx, 14), padV)
-        updateSpeedometerAlert(currentSpeedKmh)
+        speedCard.setPadding(AppConfig.dp(ctx, 12), padV, AppConfig.dp(ctx, 12), padV)
+
+        // Classic Circular Red-Ring Road Speed Limit Sign
+        speedLimitSign.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+            setStroke(AppConfig.dp(ctx, 4, false), 0xFFDC2626.toInt())
+        }
+        speedLimitSign.textSize = AppConfig.sp(ctx, 13.5f)
+        speedLimitSign.typeface = tfBold
+        updateSpeedometerAndSign(currentSpeedKmh)
 
         navBannerCard.background = AppConfig.roundedBg(ctx, 0xF015803D.toInt(), 18)
-        navBannerCard.setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false))
+        navBannerCard.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 10, false))
         navBannerText.setTextColor(Color.WHITE)
-        navBannerText.textSize = AppConfig.sp(ctx, 15.5f)
+        navBannerText.textSize = AppConfig.sp(ctx, 14.5f)
         navBannerText.typeface = tfBold
         navSubText.setTextColor(0xFFDCFCE7.toInt())
-        navSubText.textSize = AppConfig.sp(ctx, 12f)
+        navSubText.textSize = AppConfig.sp(ctx, 11.5f)
         btnStopNav.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 12)
-        btnStopNav.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 6, false))
+        btnStopNav.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
 
         previewCard.background = AppConfig.surfaceBg(ctx, p, 20)
         previewCard.setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false))
@@ -1527,9 +1624,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         searchInput.textSize = AppConfig.sp(ctx, 14f)
         searchInput.typeface = tf
 
-        speedText.textSize = AppConfig.sp(ctx, 26f)
+        speedText.textSize = AppConfig.sp(ctx, 24f)
         speedText.typeface = tfBold
-        unitText.textSize = AppConfig.sp(ctx, 11f)
+        unitText.textSize = AppConfig.sp(ctx, 10.5f)
         unitText.typeface = tf
 
         val chipSz = AppConfig.dp(ctx, 38)
@@ -1645,6 +1742,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         hotspotUdpJob?.cancel()
         wifiGeoIpJob?.cancel()
         placeSuggestJob?.cancel()
+        roadLimitJob?.cancel()
         networkCallback?.let { cb ->
             try { connectivityManager?.unregisterNetworkCallback(cb) } catch (_: Exception) {}
         }

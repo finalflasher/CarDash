@@ -73,7 +73,7 @@ class MediaHubFragment : Fragment() {
     private lateinit var btnInPlayerFullscreen: ImageButton
     private lateinit var btnAudioTrack: Button
 
-    // Official YouTube Music-style Card: Big 1:1 Square Album Art -> Title/Artist -> Time+SeekBar -> Prev/Play/Next
+    // Official Music Card: Big 1:1 Square Album Art -> Title/Artist -> Time+SeekBar -> Prev/Play/Next
     private lateinit var musicControlCard: LinearLayout
     private lateinit var musicArt: ImageView
     private lateinit var musicTitle: TextView
@@ -109,7 +109,11 @@ class MediaHubFragment : Fragment() {
     private var kinoProgressiveFallbackAttempted = false
     private var radioFetching = false
 
-    // Android AudioFocus for seamless phone call pause & turn-by-turn TTS ducking
+    // Automatic backup-stream retry state for YouTube / Music (eliminates HTTP 403 stalls)
+    private val failedStreamUrls = mutableSetOf<String>()
+    private var lastLoadedStream: YtPlayableStream? = null
+    private var ytAutoRetryCount = 0
+
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var pausedByTransientFocusLoss = false
@@ -117,9 +121,7 @@ class MediaHubFragment : Fragment() {
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (!::player.isInitialized) return@OnAudioFocusChangeListener
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                player.volume = 0.22f
-            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player.volume = 0.22f
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 if (player.isPlaying) {
                     pausedByTransientFocusLoss = true
@@ -166,7 +168,6 @@ class MediaHubFragment : Fragment() {
         val ctx = requireContext()
         audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-        // Kino-grade Fast-Start LoadControl: playback starts at 500ms buffer!
         val fastLoadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 45_000, 500, 1_500)
             .build()
@@ -181,9 +182,7 @@ class MediaHubFragment : Fragment() {
                     .build()
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (playbackState == Player.STATE_ENDED) {
-                            handleTrackEnded()
-                        }
+                        if (playbackState == Player.STATE_ENDED) handleTrackEnded()
                         notifyMiniPlayerState()
                     }
 
@@ -208,6 +207,17 @@ class MediaHubFragment : Fragment() {
                             player.prepare()
                             player.play()
                             statusText.text = "Playing (Direct Fallback): ${entry.title}"
+                        } else if ((entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) && ytAutoRetryCount < 2) {
+                            ytAutoRetryCount++
+                            lastLoadedStream?.let { s ->
+                                failedStreamUrls.add(s.videoUrl)
+                                s.audioUrl?.let { failedStreamUrls.add(it) }
+                            }
+                            statusText.text = "Switching backup stream (${ytAutoRetryCount}/2)..."
+                            activePlayJob?.cancel()
+                            activePlayJob = lifecycleScope.launch {
+                                playYouTubeOrMusicNative(entry, audioOnly = entry.sourceType == MediaSourceType.YT_MUSIC)
+                            }
                         } else {
                             statusText.text = "Stream unavailable (${error.errorCodeName}) — tap retry or next"
                         }
@@ -222,7 +232,6 @@ class MediaHubFragment : Fragment() {
 
         mediaRoot = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
-        // Top 3 Tabs: Music | YouTube | Kino
         val tabBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -236,7 +245,6 @@ class MediaHubFragment : Fragment() {
         tabBar.addView(btnYt, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap })
         tabBar.addView(btnKino, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Search bar + live autocomplete dropdown
         searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -259,8 +267,7 @@ class MediaHubFragment : Fragment() {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     if (suppressSuggest || currentTab == MediaSourceType.KINO) return
-                    val q = s?.toString().orEmpty().trim()
-                    scheduleSuggestions(q)
+                    scheduleSuggestions(s?.toString().orEmpty().trim())
                 }
             })
         }
@@ -292,7 +299,6 @@ class MediaHubFragment : Fragment() {
             visibility = View.GONE
         }
 
-        // Pure Native ExoPlayer Video Window (ZERO WebView/webpage!) + Double-tap ±10s seek + Audio Track button + Fullscreen
         videoContainer = FrameLayout(ctx).apply { clipToOutline = true }
         playerView = PlayerView(ctx).apply {
             this.player = this@MediaHubFragment.player
@@ -353,7 +359,6 @@ class MediaHubFragment : Fragment() {
             }
         )
 
-        // Official YouTube Music-Style Card: Big 1:1 Square Thumbnail on top + Controls below
         musicControlCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -437,9 +442,7 @@ class MediaHubFragment : Fragment() {
         mediaRoot.addView(searchBar)
         mediaRoot.addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(videoContainer, LinearLayout.LayoutParams(-1, 0, 1.15f))
-        mediaRoot.addView(musicControlCard, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = AppConfig.dp(ctx, 6, false)
-        })
+        mediaRoot.addView(musicControlCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(statusText)
         mediaRoot.addView(recycler, LinearLayout.LayoutParams(-1, 0, 1.0f))
 
@@ -537,7 +540,6 @@ class MediaHubFragment : Fragment() {
             if (currentPlayingIndex + 1 < currentPlayingList.size) {
                 swcNext()
             } else if (!radioFetching) {
-                // Autoplay Radio Queue: automatically load related songs when reaching the end!
                 radioFetching = true
                 statusText.text = "Loading Radio Up Next..."
                 lifecycleScope.launch {
@@ -576,15 +578,11 @@ class MediaHubFragment : Fragment() {
 
     private fun formatTimeMs(ms: Long): String {
         val totalSec = (ms / 1000L).coerceAtLeast(0L)
-        val min = totalSec / 60L
-        val sec = totalSec % 60L
-        return String.format(Locale.US, "%d:%02d", min, sec)
+        return String.format(Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
     }
 
     fun onGoogleLoginUpdated() {
-        if (isAdded) {
-            YtExtractor.refreshAuth(requireContext())
-        }
+        if (isAdded) YtExtractor.refreshAuth(requireContext())
     }
 
     private fun hideKeyboard(v: View) {
@@ -698,9 +696,7 @@ class MediaHubFragment : Fragment() {
 
     fun reloadKinoFromConfig() {
         tabCache.remove(MediaSourceType.KINO)
-        if (currentTab == MediaSourceType.KINO) {
-            switchTab(MediaSourceType.KINO)
-        }
+        if (currentTab == MediaSourceType.KINO) switchTab(MediaSourceType.KINO)
     }
 
     private fun switchTab(tab: MediaSourceType) {
@@ -732,9 +728,7 @@ class MediaHubFragment : Fragment() {
             }
             MediaSourceType.KINO -> {
                 statusText.text = "Kino Turbo DASH • Hindi Priority + Auto-Resume"
-                if (cached.isEmpty()) {
-                    loadKinoLibrary()
-                }
+                if (cached.isEmpty()) loadKinoLibrary()
             }
         }
         suppressSuggest = false
@@ -752,10 +746,7 @@ class MediaHubFragment : Fragment() {
                     statusText.text = if (items.isEmpty()) "No movies found (check album URL in Settings)" else "${items.size} movies ready (Turbo DASH)"
                 }
 
-                // Background DASH Pre-Warming (<1s instant startup!)
-                launch {
-                    KinoParser.prewarmTopMovies(items, "", limit = 6)
-                }
+                launch { KinoParser.prewarmTopMovies(items, "", limit = 6) }
 
                 items.forEachIndexed { idx, entry ->
                     if (entry.title.startsWith("Kino Movie #")) {
@@ -763,9 +754,7 @@ class MediaHubFragment : Fragment() {
                             val real = KinoParser.resolveRealTitle(entry)
                             if (!real.isNullOrBlank()) {
                                 entry.title = real
-                                if (currentTab == MediaSourceType.KINO) {
-                                    listAdapter.notifyItemChanged(idx)
-                                }
+                                if (currentTab == MediaSourceType.KINO) listAdapter.notifyItemChanged(idx)
                             }
                         }
                     }
@@ -800,9 +789,6 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    /**
-     * Downloads high-res YouTube art and center-crops into an exact 1:1 square bitmap (zero black letterbox bars!).
-     */
     private fun loadSquareAlbumArt(thumbUrl: String) {
         if (thumbUrl.isBlank()) {
             musicArt.setImageResource(R.drawable.ic_music_note)
@@ -813,7 +799,6 @@ class MediaHubFragment : Fragment() {
                 val rawBmp = URL(thumbUrl).openStream().use { BitmapFactory.decodeStream(it) }
                     ?: URL(thumbUrl.replace("sddefault.jpg", "hqdefault.jpg")).openStream().use { BitmapFactory.decodeStream(it) }
                 if (rawBmp != null) {
-                    // Strip top/bottom black bars (YouTube 4:3 thumbnails have ~12.5% letterbox) and center-crop 1:1 square
                     val side = minOf(rawBmp.width, (rawBmp.height * 0.75f).toInt().coerceAtLeast(1))
                     val x = ((rawBmp.width - side) / 2).coerceAtLeast(0)
                     val y = ((rawBmp.height - side) / 2).coerceAtLeast(0)
@@ -838,12 +823,14 @@ class MediaHubFragment : Fragment() {
         activePlayJob?.cancel()
         saveCurrentResume()
         currentPlayingEntry = entry
+        failedStreamUrls.clear()
+        lastLoadedStream = null
+        ytAutoRetryCount = 0
+
         statusText.text = "Loading: ${entry.title}..."
         musicTitle.text = entry.title
         musicArtist.text = entry.subtitle
-        if (entry.sourceType == MediaSourceType.YT_MUSIC) {
-            loadSquareAlbumArt(entry.thumbUrl)
-        }
+        if (entry.sourceType == MediaSourceType.YT_MUSIC) loadSquareAlbumArt(entry.thumbUrl)
         notifyMiniPlayerState()
 
         activePlayJob = lifecycleScope.launch {
@@ -904,8 +891,9 @@ class MediaHubFragment : Fragment() {
 
     private suspend fun playYouTubeOrMusicNative(entry: MediaEntry, audioOnly: Boolean) {
         val ctx = requireContext()
-        val stream = YtExtractor.getPlayableStream(ctx, entry.url, audioOnly = audioOnly)
+        val stream = YtExtractor.getPlayableStream(ctx, entry.url, audioOnly = audioOnly, skipUrls = failedStreamUrls)
         if (stream != null) {
+            lastLoadedStream = stream
             videoContainer.isVisible = !audioOnly
             musicControlCard.isVisible = audioOnly
             btnAudioTrack.isVisible = false

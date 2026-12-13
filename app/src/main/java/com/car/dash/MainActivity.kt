@@ -60,7 +60,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dockClock: TextClock
     private lateinit var edgePill: ImageButton
 
-    // Floating Mini-Player Pill (Map-Only mode)
     private lateinit var miniPlayerPill: LinearLayout
     private lateinit var miniPlayerTitle: TextView
     private lateinit var btnMiniPrev: ImageButton
@@ -98,16 +97,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val hideDockRunnable = Runnable {
-        if (AppConfig.isDockAutoHide(this)) {
-            animateDock(false)
-        }
+        if (AppConfig.isDockAutoHide(this)) animateDock(false)
     }
 
     private val autoThemeTick = object : Runnable {
         override fun run() {
-            if (AppConfig.getThemeMode(this@MainActivity) == ThemeMode.AUTO) {
-                applyGlobalAppearance()
-            }
+            if (AppConfig.getThemeMode(this@MainActivity) == ThemeMode.AUTO) applyGlobalAppearance()
             handler.postDelayed(this, 60_000L)
         }
     }
@@ -274,9 +269,7 @@ class MainActivity : AppCompatActivity() {
                 lp.width = w
                 lp.marginEnd = if (w > 0) targetMargin else 0
                 leftDock.layoutParams = lp
-                if (w == 0 && !open) {
-                    edgePill.isVisible = true
-                }
+                if (w == 0 && !open) edgePill.isVisible = true
             }
             start()
         }
@@ -309,18 +302,9 @@ class MainActivity : AppCompatActivity() {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                 KeyEvent.KEYCODE_MEDIA_PLAY,
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                    media?.swcPlayPause()
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                    media?.swcNext()
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                    media?.swcPrev()
-                    return true
-                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> { media?.swcPlayPause(); return true }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> { media?.swcNext(); return true }
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { media?.swcPrev(); return true }
             }
         }
         return super.dispatchKeyEvent(event)
@@ -333,7 +317,6 @@ class MainActivity : AppCompatActivity() {
         edgePill.background = AppConfig.surfaceBg(this, p, 18)
         edgePill.setColorFilter(p.textPrimary)
 
-        // Style Floating Mini-Player Pill
         miniPlayerPill.background = AppConfig.surfaceBg(this, p, 24)
         miniPlayerTitle.setTextColor(p.textPrimary)
         btnMiniPrev.background = AppConfig.roundedBg(this, p.surfaceContainer, 17)
@@ -502,7 +485,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // 4. Live Sliders (UI Scale, Font Scale, Weight, Divider, Over-Speed Alert)
+        // 4. Live Sliders
         val uiLabel = addLabel("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%")
         box.addView(SeekBar(ctx).apply {
             max = 65
@@ -567,23 +550,38 @@ class MainActivity : AppCompatActivity() {
             })
         })
 
+        // Speed Warning Slider: 0 = Auto (Live Road Limit), 1 = OFF, 2..11 = 40..130 km/h manual
+        fun formatSpeedLimitSetting(v: Int): String = when {
+            v < 0 -> "Auto (Live Road Limit)"
+            v == 0 -> "OFF"
+            else -> "$v km/h (Manual)"
+        }
         val curLimit = AppConfig.getSpeedLimitKmh(ctx)
-        val speedLimitLabel = addLabel("Highway Over-Speed Alert: ${if (curLimit == 0) "OFF" else "$curLimit km/h"}")
+        val speedLimitLabel = addLabel("Speed Warning: ${formatSpeedLimitSetting(curLimit)}")
         box.addView(SeekBar(ctx).apply {
-            max = 14 // 0 = OFF, 1..14 -> 10..140 km/h
-            progress = (curLimit / 10).coerceIn(0, 14)
+            max = 11
+            progress = when {
+                curLimit < 0 -> 0
+                curLimit == 0 -> 1
+                else -> ((curLimit - 40) / 10 + 2).coerceIn(2, 11)
+            }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
-                    val kmh = prog * 10
-                    AppConfig.setSpeedLimitKmh(ctx, kmh)
-                    speedLimitLabel.text = "Highway Over-Speed Alert: ${if (kmh == 0) "OFF" else "$kmh km/h"}"
+                    val modeVal = when (prog) {
+                        0 -> -1
+                        1 -> 0
+                        else -> 40 + (prog - 2) * 10
+                    }
+                    AppConfig.setSpeedLimitKmh(ctx, modeVal)
+                    speedLimitLabel.text = "Speed Warning: ${formatSpeedLimitSetting(modeVal)}"
+                    applyGlobalAppearance()
                 }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         })
 
-        // 5. Map Engine Selector (Lightweight Native First!)
+        // 5. Map Engine Selector
         addLabel("Map Engine (Lightweight Native)")
         box.addView(Switch(ctx).apply {
             text = "Auto-Unload Previous Map Cache"
@@ -621,7 +619,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // 7. Native microG Login (ReVanced / Morphe Style — Zero WebView!)
+        // 7. Native microG Login
         addLabel("microG Login (YouTube + Music)")
         val microG = GoogleAuthManager.detectMicroG(ctx)
         val loggedIn = AppConfig.isGoogleLoggedIn(ctx)
@@ -749,21 +747,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun resetDockTimer() {
         handler.removeCallbacks(hideDockRunnable)
-        if (AppConfig.isDockAutoHide(this)) {
-            handler.postDelayed(hideDockRunnable, 5000)
-        }
+        if (AppConfig.isDockAutoHide(this)) handler.postDelayed(hideDockRunnable, 5000)
     }
 
     private fun requestLocationPermissions() {
         val needed = arrayOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION
-        ).filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (needed.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, needed.toTypedArray(), 1001)
-        }
+        ).filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (needed.isNotEmpty()) ActivityCompat.requestPermissions(this, needed.toTypedArray(), 1001)
     }
 
     @Suppress("DEPRECATION")
