@@ -27,7 +27,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * IPv4-first DNS resolver ported from Kino v4.5.2:
+ * IPv4-first DNS resolver:
  * Eliminates 15–20s IPv6 SYN blackholes on dual-stack ISPs/hotspots (JioFiber, Airtel, phone tether)
  * while preserving IPv6 fallback on IPv6-only networks.
  */
@@ -41,7 +41,7 @@ object Ipv4FirstDns : Dns {
 }
 
 /**
- * High-throughput SocketFactory ported from Kino v4.5.2:
+ * High-throughput SocketFactory:
  * Tunes SO_RCVBUF = 2 MB and TCP_NODELAY before connect() for fast initial buffering & scrubbing.
  */
 class TurboSocketFactory(
@@ -66,6 +66,8 @@ class TurboSocketFactory(
 
 /**
  * Shared Kino-grade fast-fail & high-throughput networking layer for Kino, YouTube, YT Music, and Maps.
+ * Separates foreground high-priority playback probes from low-priority background pre-warming/title tasks
+ * so active taps NEVER queue behind background requests on lh3.googleusercontent.com!
  */
 object TurboNetwork {
     const val CHROME_DESKTOP_UA =
@@ -73,44 +75,77 @@ object TurboNetwork {
     const val CHROME_MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
-    // Fast ALPN HTTP/2 + HTTP/1.1 client with 15s pingInterval for sub-300ms Google FIFE / Innertube probes
+    private fun fastDispatcher(maxReq: Int, maxPerHost: Int): Dispatcher =
+        Dispatcher(Executors.newCachedThreadPool()).apply {
+            maxRequests = maxReq
+            maxRequestsPerHost = maxPerHost
+        }
+
+    // High-concurrency foreground client (Innertube, OSRM, Overpass, album fetch)
     val playbackClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(fastDispatcher(64, 24))
         .dns(Ipv4FirstDns)
         .pingInterval(15, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(16, TimeUnit.SECONDS)
+        .callTimeout(14, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
 
-    val playbackNoRedirectClient: OkHttpClient = OkHttpClient.Builder()
+    // Ultra-snappy fail-fast probe client for Kino DASH/MP4 stream races (<5s cap)
+    val fastProbeClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(fastDispatcher(64, 24))
         .dns(Ipv4FirstDns)
         .pingInterval(15, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(16, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+        .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .followRedirects(true)
+        .build()
+
+    val playbackNoRedirectClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(fastDispatcher(64, 24))
+        .dns(Ipv4FirstDns)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
+    // Isolated low-priority background client for Kino pre-warming & title HEAD lookups
+    // Never blocks foreground taps or ExoPlayer sockets!
+    val backgroundClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(fastDispatcher(12, 4))
+        .dns(Ipv4FirstDns)
+        .connectionPool(ConnectionPool(6, 30, TimeUnit.SECONDS))
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .followRedirects(true)
+        .build()
+
     // Dedicated ExoPlayer OkHttpDataSource client with 2MB TCP receive buffer & 16-connection pool
     val mediaClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(Dispatcher(Executors.newCachedThreadPool()).apply {
-            maxRequests = 48
-            maxRequestsPerHost = 16
-        })
+        .dispatcher(fastDispatcher(48, 16))
         .dns(Ipv4FirstDns)
         .socketFactory(TurboSocketFactory())
         .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
         .pingInterval(15, TimeUnit.SECONDS)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
@@ -158,7 +193,7 @@ object TurboNetwork {
                 lastEx = e
                 if (attempt < maxAttempts) {
                     try { httpClient.connectionPool.evictAll() } catch (_: Exception) {}
-                    delay(180L)
+                    delay(150L)
                 }
             }
         }

@@ -10,14 +10,14 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
-import android.transition.AutoTransition
-import android.transition.TransitionManager
-import android.util.Log
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.transition.AutoTransition
+import android.transition.TransitionManager
+import android.util.Log
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -106,6 +106,7 @@ class MediaHubFragment : Fragment() {
     private var currentPlayingEntry: MediaEntry? = null
     private var currentPlayingUrl: String? = null
     private var activePlayJob: Job? = null
+    private var kinoBgJob: Job? = null
     private var suggestJob: Job? = null
     private var suppressSuggest = false
     private var isFullscreen = false
@@ -115,7 +116,7 @@ class MediaHubFragment : Fragment() {
     private var kinoProgressiveFallbackAttempted = false
     private var radioFetching = false
 
-    // Automatic backup-stream retry state for YouTube / Music (eliminates HTTP 403 stalls)
+    // Automatic backup-stream retry state for YouTube / Music
     private val failedStreamUrls = mutableSetOf<String>()
     private var lastLoadedStream: YtPlayableStream? = null
     private var ytAutoRetryCount = 0
@@ -174,8 +175,10 @@ class MediaHubFragment : Fragment() {
         val ctx = requireContext()
         audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+        // Ultra-snappy first-frame buffer profile (250ms initial playback threshold!)
         val fastLoadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 45_000, 500, 1_500)
+            .setBufferDurationsMs(12_000, 45_000, 250, 1_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         player = ExoPlayer.Builder(ctx)
@@ -621,6 +624,14 @@ class MediaHubFragment : Fragment() {
         if (isAdded) YtExtractor.refreshAuth(requireContext())
     }
 
+    fun clearKinoCacheAndReload() {
+        if (!isAdded) return
+        AppConfig.clearKinoCache(requireContext())
+        KinoParser.clearRamCache()
+        tabCache.remove(MediaSourceType.KINO)
+        if (currentTab == MediaSourceType.KINO) loadKinoLibrary()
+    }
+
     private fun hideKeyboard(v: View) {
         val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(v.windowToken, 0)
@@ -746,9 +757,7 @@ class MediaHubFragment : Fragment() {
         val cached = tabCache[tab].orEmpty()
         listAdapter.submit(cached)
 
-        val isMusic = (tab == MediaSourceType.YT_MUSIC)
         val isKino = (tab == MediaSourceType.KINO)
-
         searchBar.isVisible = !isKino
         btnAudioTrack.isVisible = isKino
         updatePlayerPanelVisibility(animate = true)
@@ -766,7 +775,7 @@ class MediaHubFragment : Fragment() {
                 statusText.text = "YouTube • Native Ad-Free Player"
             }
             MediaSourceType.KINO -> {
-                statusText.text = "Kino Turbo DASH • Hindi Priority + Auto-Resume"
+                statusText.text = "Kino Turbo • Hindi Priority + Auto-Resume"
                 if (cached.isEmpty()) loadKinoLibrary()
             }
         }
@@ -774,32 +783,61 @@ class MediaHubFragment : Fragment() {
     }
 
     private fun loadKinoLibrary() {
-        val albumUrl = AppConfig.getKinoAlbumUrl(requireContext())
-        statusText.text = "Loading Kino Library..."
+        val ctx = requireContext()
+        val albumUrl = AppConfig.getKinoAlbumUrl(ctx)
+        kinoBgJob?.cancel()
+
+        // Step 1: Instant 0 ms restore from disk cache if available
+        val diskCached = KinoParser.loadCachedLibrary(ctx, albumUrl)
+        if (diskCached.isNotEmpty()) {
+            tabCache[MediaSourceType.KINO] = diskCached
+            if (currentTab == MediaSourceType.KINO) {
+                listAdapter.submit(diskCached)
+                statusText.text = "${diskCached.size} movies ready (Instant Cache)"
+            }
+            // Pre-warm streams immediately on isolated backgroundClient!
+            kinoBgJob = lifecycleScope.launch {
+                KinoParser.prewarmTopMovies(diskCached, "", limit = 12)
+            }
+        } else {
+            statusText.text = "Loading Kino Library..."
+        }
+
+        // Step 2: Silent live refresh + throttled background title resolution + pre-warming
         lifecycleScope.launch {
             try {
-                val items = KinoParser.loadFromLink(albumUrl)
-                tabCache[MediaSourceType.KINO] = items
-                if (currentTab == MediaSourceType.KINO) {
-                    listAdapter.submit(items)
-                    statusText.text = if (items.isEmpty()) "No movies found (check album URL in Settings)" else "${items.size} movies ready (Turbo DASH)"
-                }
-
-                launch { KinoParser.prewarmTopMovies(items, "", limit = 6) }
-
-                items.forEachIndexed { idx, entry ->
-                    if (entry.title.startsWith("Kino Movie #")) {
-                        launch {
-                            val real = KinoParser.resolveRealTitle(entry)
-                            if (!real.isNullOrBlank()) {
-                                entry.title = real
-                                if (currentTab == MediaSourceType.KINO) listAdapter.notifyItemChanged(idx)
+                val items = KinoParser.loadFromLink(ctx, albumUrl)
+                if (!isAdded) return@launch
+                if (items.isNotEmpty()) {
+                    tabCache[MediaSourceType.KINO] = items
+                    if (currentTab == MediaSourceType.KINO) {
+                        listAdapter.submit(items)
+                        statusText.text = "${items.size} movies ready (Turbo DASH)"
+                    }
+                    kinoBgJob?.cancel()
+                    kinoBgJob = launch {
+                        // Priority 1: Pre-warm top 12 movies first so any tap starts in 0ms
+                        launch { KinoParser.prewarmTopMovies(items, "", limit = 12) }
+                        // Priority 2: Gently resolve unknown titles (throttled Semaphore(2) on backgroundClient)
+                        items.forEachIndexed { idx, entry ->
+                            if (entry.title.startsWith("Kino Movie #")) {
+                                launch {
+                                    val real = KinoParser.resolveRealTitle(ctx, entry)
+                                    if (!real.isNullOrBlank() && isAdded) {
+                                        entry.title = real
+                                        if (currentTab == MediaSourceType.KINO) listAdapter.notifyItemChanged(idx)
+                                    }
+                                }
                             }
                         }
                     }
+                } else if (diskCached.isEmpty()) {
+                    statusText.text = "No movies found (check album URL in Settings)"
                 }
             } catch (e: Exception) {
-                statusText.text = "Kino error: ${e.localizedMessage ?: "Check internet"}"
+                if (diskCached.isEmpty()) {
+                    statusText.text = "Kino error: ${e.localizedMessage ?: "Check internet"}"
+                }
             }
         }
     }
@@ -815,7 +853,7 @@ class MediaHubFragment : Fragment() {
                 val items = when (activeTab) {
                     MediaSourceType.YT_MUSIC -> YtExtractor.search(requireContext(), query, isMusic = true)
                     MediaSourceType.YOUTUBE -> YtExtractor.search(requireContext(), query, isMusic = false)
-                    MediaSourceType.KINO -> KinoParser.loadFromLink(AppConfig.getKinoAlbumUrl(requireContext()))
+                    MediaSourceType.KINO -> KinoParser.loadFromLink(requireContext(), AppConfig.getKinoAlbumUrl(requireContext()))
                 }
                 tabCache[activeTab] = items
                 if (currentTab == activeTab) {
@@ -890,7 +928,7 @@ class MediaHubFragment : Fragment() {
         lastLoadedStream = null
         ytAutoRetryCount = 0
 
-        statusText.text = "Loading: ${entry.title}..."
+        statusText.text = "Starting: ${entry.title}..."
         musicTitle.text = entry.title
         musicArtist.text = entry.subtitle
         if (entry.sourceType == MediaSourceType.YT_MUSIC) loadSquareAlbumArt(entry.thumbUrl)
@@ -948,7 +986,7 @@ class MediaHubFragment : Fragment() {
         val resumeMs = AppConfig.getResumePosition(ctx, entry.url)
         if (resumeMs > 5000L) player.seekTo(resumeMs)
         player.play()
-        val tag = if (resolved.isDash) "DASH Instant" else "Direct"
+        val tag = if (resolved.isDash) "DASH Instant" else "Turbo Direct"
         statusText.text = "Playing ($tag): ${entry.title}"
         notifyMiniPlayerState()
     }
@@ -1041,6 +1079,7 @@ class MediaHubFragment : Fragment() {
     override fun onDestroy() {
         super.onDestroy()
         activePlayJob?.cancel()
+        kinoBgJob?.cancel()
         suggestJob?.cancel()
         uiHandler.removeCallbacksAndMessages(null)
         audioFocusRequest?.let { req ->

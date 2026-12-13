@@ -11,8 +11,8 @@ android {
         applicationId = "com.car.dash"
         minSdk = 28
         targetSdk = 34
-        versionCode = 11
-        versionName = "2.0.0"
+        versionCode = 12
+        versionName = "2.1.0"
     }
 
     signingConfigs {
@@ -59,7 +59,7 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Lightweight 2D Map (osmdroid — Google Live Traffic, Google Satellite, OSM, OpenTopo)
+    // Lightweight Native Map (osmdroid — Google Live Traffic, Google Satellite, OSM, OpenTopo)
     implementation("org.osmdroid:osmdroid-android:6.1.18")
 
     // Media3 ExoPlayer (YouTube + Music + Kino Fast DASH + HLS + OkHttpDataSource + Session)

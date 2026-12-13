@@ -1,14 +1,19 @@
 package com.car.dash
 
+import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URLDecoder
 import java.util.concurrent.ConcurrentHashMap
 
@@ -21,18 +26,25 @@ data class KinoResolvedStream(
 )
 
 /**
- * Ported Kino v4.5.2 Ultra-Fast Streaming Engine for CarDash:
- * - Probes MPEG-DASH (=mm,dash-vm vs =mm,dash) FIRST via true cancelling raceFirstNonNull (<300ms!).
- * - Keeps RAM pre-warm cache (20 min TTL) so tapped movies launch in <1s just like the Kino app.
- * - Uses IPv4-first DNS + ALPN HTTP/2 + 15s pingInterval + bounded 1.5 MB manifest read guard.
- * - Instant progressive fallback race (=m37 1080p vs =m22 720p vs =dv original) if DASH isn't ready yet.
+ * Vektor v2.1.0 Hyper-Fast Kino Engine:
+ * - Instant 0 ms cached library restore on tab open + silent background refresh.
+ * - Isolated background OkHttpClient + Semaphore(2) title resolution (NEVER blocks movie taps!).
+ * - Unified staggered stream race: DASH (=mm,dash-vm & =mm,dash) starts at 0ms for Hindi multi-audio,
+ *   while progressive (=m37 1080p & =m22 720p) joins at 300ms so non-DASH items start instantly without stalling!
+ * - Caches BOTH DASH & progressive winners in RAM (20 min TTL) + pre-warms top 12 movies in background.
  */
 object KinoParser {
 
-    private data class CachedDash(val stream: KinoResolvedStream, val cachedAtMs: Long)
-    private val dashPrewarmCache = ConcurrentHashMap<String, CachedDash>()
-    private val dashPrewarmInFlight = ConcurrentHashMap.newKeySet<String>()
-    private const val DASH_CACHE_TTL_MS = 20L * 60L * 1000L
+    private data class CachedStream(val stream: KinoResolvedStream, val cachedAtMs: Long)
+    private val streamPrewarmCache = ConcurrentHashMap<String, CachedStream>()
+    private val prewarmInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val titleResolveSemaphore = Semaphore(2)
+    private const val STREAM_CACHE_TTL_MS = 20L * 60L * 1000L
+
+    fun clearRamCache() {
+        streamPrewarmCache.clear()
+        prewarmInFlight.clear()
+    }
 
     private fun cleanMovieTitle(raw: String): String {
         val decoded = try { URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { raw }
@@ -46,20 +58,62 @@ object KinoParser {
             .trim()
     }
 
-    fun getPrewarmedDash(baseKey: String): KinoResolvedStream? {
-        val entry = dashPrewarmCache[baseKey] ?: return null
-        if (System.currentTimeMillis() - entry.cachedAtMs > DASH_CACHE_TTL_MS) {
-            dashPrewarmCache.remove(baseKey)
+    fun getPrewarmedStream(baseKey: String): KinoResolvedStream? {
+        val entry = streamPrewarmCache[baseKey] ?: return null
+        if (System.currentTimeMillis() - entry.cachedAtMs > STREAM_CACHE_TTL_MS) {
+            streamPrewarmCache.remove(baseKey)
             return null
         }
         return entry.stream
     }
 
+    fun loadCachedLibrary(ctx: Context, albumUrl: String): List<MediaEntry> {
+        val raw = AppConfig.getKinoCachedLibraryJson(ctx, albumUrl)
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<MediaEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val base = o.optString("b")
+                val cachedTitle = AppConfig.getKinoCachedTitle(ctx, base) ?: o.optString("t")
+                out.add(
+                    MediaEntry(
+                        title = cachedTitle.ifBlank { "Kino Movie #${i + 1}" },
+                        subtitle = "Kino Turbo • Hindi Priority",
+                        url = o.optString("u"),
+                        sourceType = MediaSourceType.KINO,
+                        thumbUrl = o.optString("th"),
+                        baseMediaUrl = base
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveCachedLibrary(ctx: Context, albumUrl: String, entries: List<MediaEntry>) {
+        try {
+            val arr = JSONArray()
+            entries.forEach { e ->
+                arr.put(JSONObject().apply {
+                    put("t", e.title)
+                    put("u", e.url)
+                    put("th", e.thumbUrl)
+                    put("b", e.baseMediaUrl)
+                })
+            }
+            AppConfig.saveKinoCachedLibraryJson(ctx, albumUrl, arr.toString())
+        } catch (_: Exception) {
+        }
+    }
+
     /**
-     * Fast initial album parse using IPv4-first OkHttp (no blocking HEAD requests).
-     * Stores canonical FIFE baseMediaUrl so DASH & progressive resolvers can race cleanly.
+     * Fast album parse using IPv4-first OkHttp + instant cached title restoration.
      */
-    suspend fun loadFromLink(inputUrl: String): List<MediaEntry> = withContext(Dispatchers.IO) {
+    suspend fun loadFromLink(ctx: Context, inputUrl: String): List<MediaEntry> = withContext(Dispatchers.IO) {
         val clean = inputUrl.trim()
         if (clean.endsWith(".mpd", true) || clean.endsWith(".mp4", true) || clean.endsWith(".mkv", true)) {
             val name = cleanMovieTitle(clean.substringAfterLast("/").ifBlank { "Kino Stream" })
@@ -98,12 +152,18 @@ object KinoParser {
             val directVideo = Regex("https://video-downloads\\.googleusercontent\\.com/[A-Za-z0-9_\\-=%&?/.]+")
                 .find(window)?.value
 
-            val inlineTitle = fileTitleRegex.find(window)?.groupValues?.getOrNull(1)?.let { cleanMovieTitle(it) }
+            val savedTitle = AppConfig.getKinoCachedTitle(ctx, baseUrl)
+            val inlineTitle = savedTitle
+                ?: fileTitleRegex.find(window)?.groupValues?.getOrNull(1)?.let { cleanMovieTitle(it) }
+
+            if (!inlineTitle.isNullOrBlank() && savedTitle == null) {
+                AppConfig.saveKinoCachedTitle(ctx, baseUrl, inlineTitle)
+            }
 
             results.add(
                 MediaEntry(
                     title = inlineTitle?.takeIf { it.isNotBlank() } ?: "Kino Movie #${results.size + 1}",
-                    subtitle = "Kino Turbo DASH • Hindi Priority",
+                    subtitle = "Kino Turbo • Hindi Priority",
                     url = directVideo ?: "$baseUrl=m37",
                     sourceType = MediaSourceType.KINO,
                     thumbUrl = "$baseUrl=w400-h225-no",
@@ -112,55 +172,60 @@ object KinoParser {
             )
         }
 
+        if (results.isNotEmpty()) saveCachedLibrary(ctx, clean, results)
         results
     }
 
     /**
-     * Background pre-warmer: silently fetches ~6 KB MPEG-DASH MPD manifests for the top movies
-     * right after library load so tapping Play hits RAM cache in 0 ms!
+     * Background pre-warmer on isolated backgroundClient: silently resolves top 12 movies
+     * (DASH first, fast progressive fallback) so tapping Play hits RAM cache in 0 ms!
      */
-    suspend fun prewarmTopMovies(entries: List<MediaEntry>, cookie: String = "", limit: Int = 6) =
+    suspend fun prewarmTopMovies(entries: List<MediaEntry>, cookie: String = "", limit: Int = 12) =
         withContext(Dispatchers.IO) {
-            val sem = Semaphore(2)
+            val sem = Semaphore(3)
             coroutineScope {
                 entries.take(limit).forEach { entry ->
                     val baseClean = entry.baseMediaUrl.substringBefore("=").trim()
                     if (!baseClean.startsWith("https://lh3.googleusercontent.com")) return@forEach
-                    if (getPrewarmedDash(baseClean) != null) return@forEach
-                    if (!dashPrewarmInFlight.add(baseClean)) return@forEach
+                    if (getPrewarmedStream(baseClean) != null) return@forEach
+                    if (!prewarmInFlight.add(baseClean)) return@forEach
                     launch {
                         try {
                             sem.withPermit {
                                 val winner = TurboNetwork.raceFirstNonNull(
-                                    { probeDashManifest("$baseClean=mm,dash-vm", cookie, "prewarm=mm,dash-vm") },
-                                    { probeDashManifest("$baseClean=mm,dash", cookie, "prewarm=mm,dash") }
+                                    { probeDashManifest("$baseClean=mm,dash-vm", cookie, "prewarm-dash-vm", TurboNetwork.backgroundClient) },
+                                    { probeDashManifest("$baseClean=mm,dash", cookie, "prewarm-dash", TurboNetwork.backgroundClient) },
+                                    {
+                                        delay(450L)
+                                        probeDirectPlayable("$baseClean=m37", cookie, "prewarm-m37")
+                                    }
                                 )
-                                if (winner != null) {
-                                    cacheDash(baseClean, winner)
-                                }
+                                if (winner != null) cacheStream(baseClean, winner)
                             }
                         } catch (_: Exception) {
                         } finally {
-                            dashPrewarmInFlight.remove(baseClean)
+                            prewarmInFlight.remove(baseClean)
                         }
                     }
                 }
             }
         }
 
-    private fun cacheDash(baseKey: String, stream: KinoResolvedStream) {
-        if (dashPrewarmCache.size >= 24) {
-            val oldest = dashPrewarmCache.entries.minByOrNull { it.value.cachedAtMs }?.key
-            if (oldest != null) dashPrewarmCache.remove(oldest)
+    private fun cacheStream(baseKey: String, stream: KinoResolvedStream) {
+        if (streamPrewarmCache.size >= 36) {
+            val oldest = streamPrewarmCache.entries.minByOrNull { it.value.cachedAtMs }?.key
+            if (oldest != null) streamPrewarmCache.remove(oldest)
         }
-        dashPrewarmCache[baseKey] = CachedDash(stream, System.currentTimeMillis())
+        streamPrewarmCache[baseKey] = CachedStream(stream, System.currentTimeMillis())
     }
 
     /**
-     * Ultra-fast stream resolver (Kino v4.5.2 architecture):
-     * 1. RAM Pre-Warm Hit -> 0 ms instant playback!
-     * 2. True first-winner cancelling DASH race (=mm,dash-vm vs =mm,dash) -> <300 ms!
-     * 3. Fast progressive race (=m37 1080p vs =m22 720p vs =dv/direct) -> instant start fallback!
+     * Hyper-Fast Stream Resolver (sub-second launch):
+     * 1. 0 ms RAM cache hit if already pre-warmed.
+     * 2. Single unified staggered race on dedicated fastProbeClient:
+     *    - t = 0 ms:   =mm,dash-vm & =mm,dash (Hindi multi-audio priority)
+     *    - t = 300 ms: =m37 (1080p MP4) & =m22 (720p MP4) join in parallel!
+     *    - First verified playable stream wins & immediately cancels all other sockets!
      */
     suspend fun resolveFastStream(entry: MediaEntry, cookie: String = ""): KinoResolvedStream =
         withContext(Dispatchers.IO) {
@@ -177,33 +242,33 @@ object KinoParser {
             val baseClean = entry.baseMediaUrl.substringBefore("=").trim()
             if (baseClean.startsWith("https://lh3.googleusercontent.com")) {
                 // 0 ms RAM pre-warm hit
-                getPrewarmedDash(baseClean)?.let { return@withContext it }
+                getPrewarmedStream(baseClean)?.let { return@withContext it }
 
-                // Step 1: Cancelling parallel race for Google Photos MPEG-DASH MPD
-                val dashWinner = TurboNetwork.raceFirstNonNull(
-                    { probeDashManifest("$baseClean=mm,dash-vm", cookie, "dash=mm,dash-vm") },
-                    { probeDashManifest("$baseClean=mm,dash", cookie, "dash=mm,dash") }
+                // Unified staggered race: DASH gets 300ms priority head-start, then MP4 joins seamlessly
+                val winner = TurboNetwork.raceFirstNonNull(
+                    { probeDashManifest("$baseClean=mm,dash-vm", cookie, "dash-vm", TurboNetwork.fastProbeClient) },
+                    { probeDashManifest("$baseClean=mm,dash", cookie, "dash", TurboNetwork.fastProbeClient) },
+                    {
+                        delay(300L)
+                        probeDirectPlayable("$baseClean=m37", cookie, "mp4-1080")
+                    },
+                    {
+                        delay(350L)
+                        probeDirectPlayable("$baseClean=m22", cookie, "mp4-720")
+                    }
                 )
-                if (dashWinner != null) {
-                    cacheDash(baseClean, dashWinner)
-                    return@withContext dashWinner
+                if (winner != null) {
+                    cacheStream(baseClean, winner)
+                    return@withContext winner
                 }
 
-                // Step 2: Cancelling parallel race for fast-start progressive streams (=m37 1080p / =m22 720p)
-                val progressiveWinner = TurboNetwork.raceFirstNonNull(
-                    { probeDirectPlayable("$baseClean=m37", cookie, "mp4=m37") },
-                    { probeDirectPlayable("$baseClean=m22", cookie, "mp4=m22") }
-                )
-                if (progressiveWinner != null) {
-                    return@withContext progressiveWinner
-                }
-
-                // Step 3: Original quality fallback (=dv or direct download URL)
+                // Final original fallback (=dv or direct download URL)
                 val origWinner = TurboNetwork.raceFirstNonNull(
-                    { probeDirectPlayable("$baseClean=dv", cookie, "orig=dv") },
+                    { probeDirectPlayable("$baseClean=dv", cookie, "orig-dv") },
                     { if (direct.startsWith("http")) probeDirectPlayable(direct, cookie, "orig-direct") else null }
                 )
                 if (origWinner != null) {
+                    cacheStream(baseClean, origWinner)
                     return@withContext origWinner
                 }
             }
@@ -229,58 +294,51 @@ object KinoParser {
     private suspend fun probeDashManifest(
         startUrl: String,
         cookie: String,
-        sourceTag: String
+        sourceTag: String,
+        client: OkHttpClient
     ): KinoResolvedStream? {
-        val cookieModes = if (cookie.isNotBlank()) listOf(false, true) else listOf(false)
-        for (sendCookie in cookieModes) {
-            var activeCall: Call? = null
-            try {
-                val rb = Request.Builder()
-                    .url(startUrl)
-                    .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
-                    .header("Origin", "https://photos.google.com")
-                    .header("Referer", "https://photos.google.com/")
-                if (sendCookie && cookie.isNotBlank()) rb.header("Cookie", cookie)
+        var activeCall: Call? = null
+        try {
+            val rb = Request.Builder()
+                .url(startUrl)
+                .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+                .header("Origin", "https://photos.google.com")
+                .header("Referer", "https://photos.google.com/")
+            if (cookie.isNotBlank()) rb.header("Cookie", cookie)
 
-                val (callObj, respObj) = TurboNetwork.executeFastWithRetry(
-                    TurboNetwork.playbackClient,
-                    rb.build(),
-                    maxAttempts = 2
-                )
-                activeCall = callObj
-                respObj.use { resp ->
-                    val ct = (resp.header("Content-Type") ?: "").lowercase()
-                    val isBinaryOrPage = ct.startsWith("video/") || ct.startsWith("audio/") ||
-                        ct.startsWith("image/") || ct.startsWith("application/octet-stream") ||
-                        ct.startsWith("text/html")
-                    if (!resp.isSuccessful || isBinaryOrPage) {
-                        try { callObj.cancel() } catch (_: Exception) {}
-                        return@use
-                    }
-                    val extraCk = resp.headers("Set-Cookie")
-                        .map { it.substringBefore(";").trim() }
-                        .filter { it.contains("=") }
-                        .joinToString("; ")
-                    val bodyStr = TurboNetwork.readBoundedString(resp, callObj, maxBytes = 1_500_000)
-                    if (bodyStr.contains("<MPD", ignoreCase = true) &&
-                        (bodyStr.contains("googlevideo.com", ignoreCase = true) || bodyStr.contains("<BaseURL", ignoreCase = true))
-                    ) {
-                        return KinoResolvedStream(
-                            url = resp.request.url.toString(),
-                            isDash = true,
-                            dashManifestXml = bodyStr,
-                            headers = defaultPhotoHeaders(if (sendCookie) cookie else "", extraCk),
-                            sourceTag = sourceTag
-                        )
-                    }
+            val (callObj, respObj) = TurboNetwork.executeCancellable(client, rb.build())
+            activeCall = callObj
+            respObj.use { resp ->
+                val ct = (resp.header("Content-Type") ?: "").lowercase()
+                val isBinaryOrPage = ct.startsWith("video/") || ct.startsWith("audio/") ||
+                    ct.startsWith("image/") || ct.startsWith("application/octet-stream") ||
+                    ct.startsWith("text/html")
+                if (!resp.isSuccessful || isBinaryOrPage) {
+                    try { callObj.cancel() } catch (_: Exception) {}
+                    return null
                 }
-            } catch (e: CancellationException) {
-                try { activeCall?.cancel() } catch (_: Exception) {}
-                throw e
-            } catch (_: Exception) {
-                try { activeCall?.cancel() } catch (_: Exception) {}
-                break
+                val extraCk = resp.headers("Set-Cookie")
+                    .map { it.substringBefore(";").trim() }
+                    .filter { it.contains("=") }
+                    .joinToString("; ")
+                val bodyStr = TurboNetwork.readBoundedString(resp, callObj, maxBytes = 1_500_000)
+                if (bodyStr.contains("<MPD", ignoreCase = true) &&
+                    (bodyStr.contains("googlevideo.com", ignoreCase = true) || bodyStr.contains("<BaseURL", ignoreCase = true))
+                ) {
+                    return KinoResolvedStream(
+                        url = resp.request.url.toString(),
+                        isDash = true,
+                        dashManifestXml = bodyStr,
+                        headers = defaultPhotoHeaders(cookie, extraCk),
+                        sourceTag = sourceTag
+                    )
+                }
             }
+        } catch (e: CancellationException) {
+            try { activeCall?.cancel() } catch (_: Exception) {}
+            throw e
+        } catch (_: Exception) {
+            try { activeCall?.cancel() } catch (_: Exception) {}
         }
         return null
     }
@@ -293,7 +351,7 @@ object KinoParser {
         var current = startUrl
         var hops = 0
         val redirectCookies = LinkedHashMap<String, String>()
-        while (hops < 6) {
+        while (hops < 5) {
             val isFife = current.contains("lh3.googleusercontent.com") ||
                 current.contains("photos.fife.usercontent.google.com") ||
                 current.contains("photos.google.com")
@@ -364,27 +422,36 @@ object KinoParser {
     }
 
     /**
-     * Background title resolver via Content-Disposition header (non-blocking, IPv4-first).
+     * Throttled background title resolver on isolated backgroundClient + permanent SharedPrefs cache.
+     * Never competes with active movie stream resolution!
      */
-    suspend fun resolveRealTitle(entry: MediaEntry): String? = withContext(Dispatchers.IO) {
-        try {
-            val base = entry.baseMediaUrl.substringBefore("=").trim()
-            val probeUrl = if (base.startsWith("https://lh3.googleusercontent.com")) "$base=dv" else entry.url
-            val req = Request.Builder()
-                .url(probeUrl)
-                .head()
-                .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
-                .build()
-            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
-            respObj.use { resp ->
-                val cd = resp.header("Content-Disposition").orEmpty()
-                val m1 = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(cd)
-                val m2 = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(cd)
-                val raw = m1?.groupValues?.getOrNull(1) ?: m2?.groupValues?.getOrNull(1)
-                if (!raw.isNullOrBlank()) cleanMovieTitle(raw) else null
+    suspend fun resolveRealTitle(ctx: Context, entry: MediaEntry): String? = withContext(Dispatchers.IO) {
+        val base = entry.baseMediaUrl.substringBefore("=").trim()
+        AppConfig.getKinoCachedTitle(ctx, base)?.let { return@withContext it }
+
+        titleResolveSemaphore.withPermit {
+            try {
+                val probeUrl = if (base.startsWith("https://lh3.googleusercontent.com")) "$base=dv" else entry.url
+                val req = Request.Builder()
+                    .url(probeUrl)
+                    .head()
+                    .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+                    .build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.backgroundClient, req)
+                respObj.use { resp ->
+                    val cd = resp.header("Content-Disposition").orEmpty()
+                    val m1 = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(cd)
+                    val m2 = Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(cd)
+                    val raw = m1?.groupValues?.getOrNull(1) ?: m2?.groupValues?.getOrNull(1)
+                    val cleaned = if (!raw.isNullOrBlank()) cleanMovieTitle(raw) else null
+                    if (!cleaned.isNullOrBlank()) {
+                        AppConfig.saveKinoCachedTitle(ctx, base, cleaned)
+                    }
+                    cleaned
+                }
+            } catch (_: Exception) {
+                null
             }
-        } catch (_: Exception) {
-            null
         }
     }
 }

@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -49,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private var dockAnimator: ValueAnimator? = null
     private var voiceCallback: ((String) -> Unit)? = null
     private var accountPickerCallback: ((Account?) -> Unit)? = null
+    private var lastSettingsCategory = 0
 
     private lateinit var rootFrame: View
     private lateinit var splitRoot: LinearLayout
@@ -176,7 +178,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnSettings).setOnClickListener {
-            showSettingsDialog()
+            showSettingsDialog(lastSettingsCategory)
             resetDockTimer()
         }
 
@@ -357,29 +359,45 @@ class MainActivity : AppCompatActivity() {
         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
     }
 
-    private fun showSettingsDialog() {
+    // ==================== CLEAN 2-PANE CATEGORIZED SETTINGS DASHBOARD ====================
+
+    private fun showSettingsDialog(initialTab: Int = 0) {
         val ctx = this
         val p = AppConfig.getPalette(ctx)
+        val tf = AppConfig.getTypeface(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
         val dialog = Dialog(ctx)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
-        val container = LinearLayout(ctx).apply {
+        var selectedTab = initialTab.coerceIn(0, 3)
+        var kinoInputRef: EditText? = null
+
+        val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = AppConfig.surfaceBg(ctx, p, 24)
-            val pad = AppConfig.dp(ctx, 18, false)
+            val pad = AppConfig.dp(ctx, 16, false)
             setPadding(pad, pad, pad, pad)
         }
 
+        // Top Header Bar
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, AppConfig.dp(ctx, 10, false))
+            setPadding(4, 0, 4, AppConfig.dp(ctx, 12, false))
         }
         val titleTv = TextView(ctx).apply {
             text = "Vektor Settings"
-            textSize = AppConfig.sp(ctx, 18f)
+            textSize = AppConfig.sp(ctx, 18.5f)
             setTextColor(p.textPrimary)
-            typeface = AppConfig.getTypeface(ctx, extraBold = true)
+            typeface = tfBold
+        }
+        val verPill = TextView(ctx).apply {
+            text = "v${AppConfig.APP_VERSION}"
+            textSize = 11.5f
+            setTextColor(p.primary)
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
+            setPadding(12, 5, 12, 5)
         }
         val btnClose = ImageButton(ctx).apply {
             setImageResource(R.drawable.ic_close)
@@ -389,389 +407,573 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { dialog.dismiss() }
         }
         header.addView(titleTv, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(btnClose, LinearLayout.LayoutParams(AppConfig.dp(ctx, 38, false), AppConfig.dp(ctx, 38, false)))
-        container.addView(header)
+        header.addView(verPill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 10, false) })
+        header.addView(btnClose, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36, false), AppConfig.dp(ctx, 36, false)))
+        root.addView(header)
 
-        val scroll = ScrollView(ctx)
-        val box = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(box)
-        container.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        // Two-Pane Split: Left Category Rail + Right Content Scroll Pane
+        val bodySplit = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
 
-        fun addLabel(txt: String): TextView {
-            val tv = TextView(ctx).apply {
-                text = txt
+        val leftRail = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, AppConfig.dp(ctx, 12, false), 0)
+        }
+
+        val rightScroll = ScrollView(ctx)
+        val rightPane = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false))
+        }
+        rightScroll.addView(rightPane)
+
+        bodySplit.addView(leftRail, LinearLayout.LayoutParams(AppConfig.dp(ctx, 150, false), -1))
+        bodySplit.addView(rightScroll, LinearLayout.LayoutParams(0, -1, 1f))
+        root.addView(bodySplit, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        fun addCard(parent: LinearLayout, title: String? = null): LinearLayout {
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, if (p.isGlass) p.outline else 0)
+                val cp = AppConfig.dp(ctx, 12, false)
+                setPadding(cp, cp, cp, cp)
+            }
+            if (!title.isNullOrBlank()) {
+                card.addView(TextView(ctx).apply {
+                    text = title
+                    textSize = AppConfig.sp(ctx, 13.5f)
+                    setTextColor(p.textPrimary)
+                    typeface = tfBold
+                    setPadding(0, 0, 0, AppConfig.dp(ctx, 8, false))
+                })
+            }
+            parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
+            return card
+        }
+
+        fun addToggle(parent: LinearLayout, label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+            parent.addView(Switch(ctx).apply {
+                text = label
+                textSize = AppConfig.sp(ctx, 13f)
+                typeface = tf
+                setTextColor(p.textPrimary)
+                isChecked = checked
+                setPadding(2, AppConfig.dp(ctx, 6, false), 2, AppConfig.dp(ctx, 6, false))
+                setOnCheckedChangeListener { _, c -> onChange(c) }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        fun mapFragment() = supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment
+        fun mediaFragment() = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
+
+        // ---- TAB 0: VEHICLE & 3D ----
+        fun renderVehicleTab() {
+            val previewCard = addCard(rightPane, "3D Vehicle Preview (Drag to Rotate)")
+            val preview3D = Car3DPreviewView(ctx).apply {
+                background = AppConfig.roundedBg(ctx, 0xFF0B1220.toInt(), 14)
+            }
+            previewCard.addView(preview3D, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 132, false)))
+
+            // Model Selector
+            val modelCard = addCard(rightPane, "3D Car Model")
+            val modelButtons = mutableListOf<Pair<CarAvatarStyle, Button>>()
+            val mRow1 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val mRow2 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            fun refreshModelBtns() {
+                val cur = AppConfig.getCarAvatarStyle(ctx)
+                modelButtons.forEach { (st, btn) ->
+                    val sel = st == cur
+                    btn.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12)
+                    btn.setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                }
+            }
+            CarAvatarStyle.entries.forEachIndexed { idx, st ->
+                val btn = Button(ctx).apply {
+                    text = st.label
+                    isAllCaps = false
+                    minWidth = 0
+                    minimumWidth = 0
+                    textSize = 12f
+                    typeface = tfBold
+                    setPadding(8, 8, 8, 8)
+                    setOnClickListener {
+                        AppConfig.setCarAvatarStyle(ctx, st)
+                        refreshModelBtns()
+                        preview3D.updateVehicle(st, AppConfig.getCarPaintColor(ctx))
+                        mapFragment()?.reloadCarAvatar()
+                    }
+                }
+                modelButtons.add(st to btn)
+                (if (idx < 3) mRow1 else mRow2).addView(
+                    btn,
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) }
+                )
+            }
+            refreshModelBtns()
+            modelCard.addView(mRow1)
+            modelCard.addView(mRow2)
+
+            // Preset Paint Color Swatches
+            val colorCard = addCard(rightPane)
+            val colorTitle = TextView(ctx).apply {
+                text = "Paint Color: ${AppConfig.getCarPaintColor(ctx).label}"
                 textSize = AppConfig.sp(ctx, 13.5f)
                 setTextColor(p.textPrimary)
-                typeface = AppConfig.getTypeface(ctx, extraBold = true)
-                setPadding(0, 14, 0, 4)
+                typeface = tfBold
+                setPadding(0, 0, 0, AppConfig.dp(ctx, 8, false))
             }
-            box.addView(tv)
-            return tv
-        }
+            colorCard.addView(colorTitle)
 
-        // 1. Visual Style
-        addLabel("Visual Style")
-        val styleRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        VisualStyle.entries.forEach { st ->
-            val b = Button(ctx).apply {
-                text = st.label
-                isAllCaps = false
-                background = AppConfig.roundedBg(ctx, if (AppConfig.getVisualStyle(ctx) == st) p.primary else p.surfaceContainer, 16)
-                setTextColor(if (AppConfig.getVisualStyle(ctx) == st) p.onPrimary else p.textPrimary)
-                setOnClickListener {
-                    AppConfig.setVisualStyle(ctx, st)
-                    applyGlobalAppearance()
-                    dialog.dismiss()
-                    showSettingsDialog()
+            val swatchViews = mutableListOf<Pair<CarPaintColor, View>>()
+            val swatchRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            fun refreshSwatches() {
+                val cur = AppConfig.getCarPaintColor(ctx)
+                colorTitle.text = "Paint Color: ${cur.label}"
+                swatchViews.forEach { (c, v) ->
+                    val sel = c == cur
+                    v.background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(c.hex)
+                        setStroke(
+                            AppConfig.dp(ctx, if (sel) 3 else 1, false),
+                            if (sel) Color.WHITE else p.outline
+                        )
+                    }
+                    v.scaleX = if (sel) 1.15f else 1.0f
+                    v.scaleY = if (sel) 1.15f else 1.0f
                 }
             }
-            styleRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 8 })
-        }
-        box.addView(styleRow)
+            val swSz = AppConfig.dp(ctx, 34, false)
+            CarPaintColor.entries.forEach { paint ->
+                val sw = View(ctx).apply {
+                    contentDescription = paint.label
+                    setOnClickListener {
+                        AppConfig.setCarPaintColor(ctx, paint)
+                        refreshSwatches()
+                        preview3D.updateVehicle(AppConfig.getCarAvatarStyle(ctx), paint)
+                        mapFragment()?.reloadCarAvatar()
+                    }
+                }
+                swatchViews.add(paint to sw)
+                swatchRow.addView(sw, LinearLayout.LayoutParams(swSz, swSz).apply {
+                    marginEnd = AppConfig.dp(ctx, 8, false)
+                })
+            }
+            refreshSwatches()
+            colorCard.addView(swatchRow)
 
-        // 2. Day / Night Mode
-        addLabel("Day / Night Mode")
-        val themeRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        ThemeMode.entries.forEach { mode ->
-            val b = Button(ctx).apply {
-                text = mode.label
-                isAllCaps = false
-                background = AppConfig.roundedBg(ctx, if (AppConfig.getThemeMode(ctx) == mode) p.primary else p.surfaceContainer, 16)
-                setTextColor(if (AppConfig.getThemeMode(ctx) == mode) p.onPrimary else p.textPrimary)
-                setOnClickListener {
-                    AppConfig.setThemeMode(ctx, mode)
-                    applyGlobalAppearance()
-                    dialog.dismiss()
-                    showSettingsDialog()
+            // Driving Effects Card
+            val fxCard = addCard(rightPane, "3D Driving Effects")
+            addToggle(fxCard, "3D Tilted Chase Camera during Navigation", AppConfig.isNav3DTiltEnabled(ctx)) { on ->
+                AppConfig.setNav3DTiltEnabled(ctx, on)
+                mapFragment()?.reloadCarAvatar()
+            }
+            addToggle(fxCard, "GPS Speed Tire Dirt & Exhaust Smoke", AppConfig.isCarParticlesEnabled(ctx)) { on ->
+                AppConfig.setCarParticlesEnabled(ctx, on)
+                mapFragment()?.reloadCarAvatar()
+            }
+        }
+
+        // ---- TAB 1: NAVIGATION & GPS ----
+        fun renderNavigationTab() {
+            val mapCard = addCard(rightPane, "Map Engine")
+            val mBtns = mutableListOf<Pair<MapProvider, Button>>()
+            fun refreshMapBtns() {
+                val cur = AppConfig.getMapProvider(ctx)
+                mBtns.forEach { (mp, b) ->
+                    val sel = mp == cur
+                    b.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12)
+                    b.setTextColor(if (sel) p.onPrimary else p.textPrimary)
                 }
             }
-            themeRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
-        }
-        box.addView(themeRow)
+            var row: LinearLayout? = null
+            MapProvider.entries.forEachIndexed { idx, mp ->
+                if (idx % 2 == 0) {
+                    row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                    mapCard.addView(row)
+                }
+                val b = Button(ctx).apply {
+                    text = mp.label
+                    isAllCaps = false
+                    minWidth = 0
+                    minimumWidth = 0
+                    textSize = 12f
+                    typeface = tfBold
+                    setOnClickListener {
+                        AppConfig.setMapProvider(ctx, mp)
+                        refreshMapBtns()
+                        mapFragment()?.applyMapProvider(mp, forceReload = true)
+                        Toast.makeText(ctx, "Loaded: ${mp.label}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                mBtns.add(mp to b)
+                row?.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+            }
+            refreshMapBtns()
 
-        // 3. Toggles
-        box.addView(Switch(ctx).apply {
-            text = "Auto-Hide Left Dock"
-            setTextColor(p.textPrimary)
-            isChecked = AppConfig.isDockAutoHide(ctx)
-            setPadding(0, 14, 0, 6)
-            setOnCheckedChangeListener { _, checked ->
+            val guidanceCard = addCard(rightPane, "Guidance & Speed Warning")
+            addToggle(guidanceCard, "Turn-by-Turn Voice Guidance (TTS)", AppConfig.isVoiceNavEnabled(ctx)) {
+                AppConfig.setVoiceNavEnabled(ctx, it)
+            }
+            addToggle(guidanceCard, "Show Map Zoom (+/-) Buttons", AppConfig.isMapZoomButtonsEnabled(ctx)) {
+                AppConfig.setMapZoomButtonsEnabled(ctx, it)
+                applyGlobalAppearance()
+            }
+            addToggle(guidanceCard, "Auto-Unload Previous Map Cache", AppConfig.isAutoUnloadPreviousMap(ctx)) {
+                AppConfig.setAutoUnloadPreviousMap(ctx, it)
+            }
+
+            fun formatLimit(v: Int): String = when {
+                v < 0 -> "Auto (Live Road Limit)"
+                v == 0 -> "OFF"
+                else -> "$v km/h (Manual)"
+            }
+            val curLimit = AppConfig.getSpeedLimitKmh(ctx)
+            val limitTv = TextView(ctx).apply {
+                text = "Speed Limit Alert: ${formatLimit(curLimit)}"
+                textSize = AppConfig.sp(ctx, 12.5f)
+                setTextColor(p.textPrimary)
+                typeface = tfBold
+                setPadding(0, 8, 0, 2)
+            }
+            guidanceCard.addView(limitTv)
+            guidanceCard.addView(SeekBar(ctx).apply {
+                max = 11
+                progress = when {
+                    curLimit < 0 -> 0
+                    curLimit == 0 -> 1
+                    else -> ((curLimit - 40) / 10 + 2).coerceIn(2, 11)
+                }
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
+                        val v = when (prog) {
+                            0 -> -1
+                            1 -> 0
+                            else -> 40 + (prog - 2) * 10
+                        }
+                        AppConfig.setSpeedLimitKmh(ctx, v)
+                        limitTv.text = "Speed Limit Alert: ${formatLimit(v)}"
+                        applyGlobalAppearance()
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            })
+
+            val gpsCard = addCard(rightPane, "Hardware GPS & Offline Maps")
+            gpsCard.addView(TextView(ctx).apply {
+                text = "Strict Hardware GNSS lock active (Wi-Fi/IP city jumps disabled)."
+                textSize = 11.5f
+                setTextColor(p.textSecondary)
+                setPadding(0, 0, 0, 6)
+            })
+            addToggle(gpsCard, "Phone NMEA GPS Bridge (TCP/UDP)", AppConfig.isHotspotGpsEnabled(ctx)) { on ->
+                AppConfig.setHotspotGpsEnabled(ctx, on)
+                mapFragment()?.restartAutoLocationEngine()
+            }
+            val btnOffline = Button(ctx).apply {
+                text = "Download Visible Map Area Offline"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                setTextColor(p.textPrimary)
+                setOnClickListener {
+                    dialog.dismiss()
+                    mapFragment()?.triggerOfflineAreaDownload()
+                }
+            }
+            gpsCard.addView(btnOffline, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
+        }
+
+        // ---- TAB 2: APPEARANCE ----
+        fun renderAppearanceTab() {
+            val themeCard = addCard(rightPane, "Theme & Visual Style")
+            val styleRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            VisualStyle.entries.forEach { st ->
+                val b = Button(ctx).apply {
+                    text = st.label
+                    isAllCaps = false
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, if (AppConfig.getVisualStyle(ctx) == st) p.primary else p.surface, 12)
+                    setTextColor(if (AppConfig.getVisualStyle(ctx) == st) p.onPrimary else p.textPrimary)
+                    setOnClickListener {
+                        AppConfig.setVisualStyle(ctx, st)
+                        applyGlobalAppearance()
+                        dialog.dismiss()
+                        showSettingsDialog(2)
+                    }
+                }
+                styleRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
+            }
+            themeCard.addView(styleRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 })
+
+            val modeRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            ThemeMode.entries.forEach { mode ->
+                val b = Button(ctx).apply {
+                    text = mode.label
+                    isAllCaps = false
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, if (AppConfig.getThemeMode(ctx) == mode) p.primary else p.surface, 12)
+                    setTextColor(if (AppConfig.getThemeMode(ctx) == mode) p.onPrimary else p.textPrimary)
+                    setOnClickListener {
+                        AppConfig.setThemeMode(ctx, mode)
+                        applyGlobalAppearance()
+                        dialog.dismiss()
+                        showSettingsDialog(2)
+                    }
+                }
+                modeRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
+            }
+            themeCard.addView(modeRow)
+
+            val dockCard = addCard(rightPane, "Layout & Animations")
+            addToggle(dockCard, "Auto-Hide Left Dock", AppConfig.isDockAutoHide(ctx)) { checked ->
                 AppConfig.setDockAutoHide(ctx, checked)
                 if (!checked) showDock() else resetDockTimer()
             }
-        })
-        box.addView(Switch(ctx).apply {
-            text = "Smooth Animations"
-            setTextColor(p.textPrimary)
-            isChecked = AppConfig.isSmoothAnimations(ctx)
-            setPadding(0, 6, 0, 6)
-            setOnCheckedChangeListener { _, checked -> AppConfig.setSmoothAnimations(ctx, checked) }
-        })
-        box.addView(Switch(ctx).apply {
-            text = "Turn-by-Turn Voice Guidance (TTS)"
-            setTextColor(p.textPrimary)
-            isChecked = AppConfig.isVoiceNavEnabled(ctx)
-            setPadding(0, 6, 0, 6)
-            setOnCheckedChangeListener { _, checked -> AppConfig.setVoiceNavEnabled(ctx, checked) }
-        })
-        box.addView(Switch(ctx).apply {
-            text = "Show Map Zoom (+/-) Buttons"
-            setTextColor(p.textPrimary)
-            isChecked = AppConfig.isMapZoomButtonsEnabled(ctx)
-            setPadding(0, 6, 0, 10)
-            setOnCheckedChangeListener { _, checked ->
-                AppConfig.setMapZoomButtonsEnabled(ctx, checked)
+            addToggle(dockCard, "Smooth Animations", AppConfig.isSmoothAnimations(ctx)) {
+                AppConfig.setSmoothAnimations(ctx, it)
+            }
+
+            val scaleCard = addCard(rightPane, "Display Sizing")
+            fun addSlider(labelInit: String, maxVal: Int, initProg: Int, onProg: (Int, TextView) -> Unit) {
+                val tv = TextView(ctx).apply {
+                    text = labelInit
+                    textSize = AppConfig.sp(ctx, 12.5f)
+                    setTextColor(p.textPrimary)
+                    typeface = tfBold
+                    setPadding(0, 6, 0, 0)
+                }
+                scaleCard.addView(tv)
+                scaleCard.addView(SeekBar(ctx).apply {
+                    max = maxVal
+                    progress = initProg
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
+                            onProg(prog, tv)
+                        }
+                        override fun onStartTrackingTouch(s: SeekBar?) {}
+                        override fun onStopTrackingTouch(s: SeekBar?) {}
+                    })
+                })
+            }
+
+            addSlider("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%", 65, ((AppConfig.getUiScale(ctx) - 0.75f) * 100).toInt()) { prog, tv ->
+                val v = 0.75f + (prog / 100f)
+                AppConfig.setUiScale(ctx, v)
+                tv.text = "UI Scale: ${(v * 100).toInt()}%"
                 applyGlobalAppearance()
             }
-        })
-
-        // 4. Live Sliders
-        val uiLabel = addLabel("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%")
-        box.addView(SeekBar(ctx).apply {
-            max = 65
-            progress = ((AppConfig.getUiScale(ctx) - 0.75f) * 100).toInt()
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
-                    val v = 0.75f + (prog / 100f)
-                    AppConfig.setUiScale(ctx, v)
-                    uiLabel.text = "UI Scale: ${(v * 100).toInt()}%"
-                    applyGlobalAppearance()
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
-
-        val fontLabel = addLabel("Font Scale: ${(AppConfig.getFontScale(ctx) * 100).toInt()}%")
-        box.addView(SeekBar(ctx).apply {
-            max = 70
-            progress = ((AppConfig.getFontScale(ctx) - 0.80f) * 100).toInt()
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
-                    val v = 0.80f + (prog / 100f)
-                    AppConfig.setFontScale(ctx, v)
-                    fontLabel.text = "Font Scale: ${(v * 100).toInt()}%"
-                    applyGlobalAppearance()
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
-
-        val weightNames = arrayOf("Regular", "Medium", "Bold")
-        val weightLabel = addLabel("Font Thickness: ${weightNames[AppConfig.getFontWeightLevel(ctx)]}")
-        box.addView(SeekBar(ctx).apply {
-            max = 2
-            progress = AppConfig.getFontWeightLevel(ctx)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
-                    AppConfig.setFontWeightLevel(ctx, prog)
-                    weightLabel.text = "Font Thickness: ${weightNames[prog]}"
-                    applyGlobalAppearance()
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
-
-        val divLabel = addLabel("Divider Gap Width: ${AppConfig.getDividerWidthDp(ctx)}dp")
-        box.addView(SeekBar(ctx).apply {
-            max = 32
-            progress = AppConfig.getDividerWidthDp(ctx) - 8
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
-                    val dpVal = 8 + prog
-                    AppConfig.setDividerWidthDp(ctx, dpVal)
-                    divLabel.text = "Divider Gap Width: ${dpVal}dp"
-                    applyGlobalAppearance()
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
-
-        // Speed Warning Slider: 0 = Auto (Live Road Limit), 1 = OFF, 2..11 = 40..130 km/h manual
-        fun formatSpeedLimitSetting(v: Int): String = when {
-            v < 0 -> "Auto (Live Road Limit)"
-            v == 0 -> "OFF"
-            else -> "$v km/h (Manual)"
-        }
-        val curLimit = AppConfig.getSpeedLimitKmh(ctx)
-        val speedLimitLabel = addLabel("Speed Warning: ${formatSpeedLimitSetting(curLimit)}")
-        box.addView(SeekBar(ctx).apply {
-            max = 11
-            progress = when {
-                curLimit < 0 -> 0
-                curLimit == 0 -> 1
-                else -> ((curLimit - 40) / 10 + 2).coerceIn(2, 11)
+            addSlider("Font Scale: ${(AppConfig.getFontScale(ctx) * 100).toInt()}%", 70, ((AppConfig.getFontScale(ctx) - 0.80f) * 100).toInt()) { prog, tv ->
+                val v = 0.80f + (prog / 100f)
+                AppConfig.setFontScale(ctx, v)
+                tv.text = "Font Scale: ${(v * 100).toInt()}%"
+                applyGlobalAppearance()
             }
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
-                    val modeVal = when (prog) {
-                        0 -> -1
-                        1 -> 0
-                        else -> 40 + (prog - 2) * 10
-                    }
-                    AppConfig.setSpeedLimitKmh(ctx, modeVal)
-                    speedLimitLabel.text = "Speed Warning: ${formatSpeedLimitSetting(modeVal)}"
-                    applyGlobalAppearance()
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
-
-        // 4b. 3D Low-Poly Vehicle Avatar Preset
-        addLabel("Navigation Vehicle Avatar (3D Low-Poly)")
-        val avatarButtons = mutableListOf<Pair<CarAvatarStyle, Button>>()
-        val avatarRow1 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        val avatarRow2 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        fun refreshAvatarButtons() {
-            val cur = AppConfig.getCarAvatarStyle(ctx)
-            avatarButtons.forEach { (st, btn) ->
-                val sel = (st == cur)
-                btn.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surfaceContainer, 14)
-                btn.setTextColor(if (sel) p.onPrimary else p.textPrimary)
+            val weightNames = arrayOf("Regular", "Medium", "Bold")
+            addSlider("Font Thickness: ${weightNames[AppConfig.getFontWeightLevel(ctx)]}", 2, AppConfig.getFontWeightLevel(ctx)) { prog, tv ->
+                AppConfig.setFontWeightLevel(ctx, prog)
+                tv.text = "Font Thickness: ${weightNames[prog]}"
+                applyGlobalAppearance()
+            }
+            addSlider("Split Divider Gap: ${AppConfig.getDividerWidthDp(ctx)}dp", 32, AppConfig.getDividerWidthDp(ctx) - 8) { prog, tv ->
+                val dpVal = 8 + prog
+                AppConfig.setDividerWidthDp(ctx, dpVal)
+                tv.text = "Split Divider Gap: ${dpVal}dp"
+                applyGlobalAppearance()
             }
         }
-        CarAvatarStyle.entries.forEachIndexed { idx, st ->
-            val btn = Button(ctx).apply {
-                text = st.label
+
+        // ---- TAB 3: MEDIA & SYSTEM ----
+        fun renderMediaSystemTab() {
+            val kinoCard = addCard(rightPane, "Kino Movie Library")
+            val kinoInput = EditText(ctx).apply {
+                setText(AppConfig.getKinoAlbumUrl(ctx))
+                setTextColor(p.textPrimary)
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                setPadding(14, 10, 14, 10)
+                isSingleLine = true
+                textSize = 12.5f
+            }
+            kinoInputRef = kinoInput
+            kinoCard.addView(kinoInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 })
+
+            val kinoBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val btnSaveKino = Button(ctx).apply {
+                text = "Save & Reload"
                 isAllCaps = false
-                minWidth = 0
-                minimumWidth = 0
-                textSize = 12f
-                setPadding(12, 10, 12, 10)
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.primary, 12)
+                setTextColor(p.onPrimary)
                 setOnClickListener {
-                    AppConfig.setCarAvatarStyle(ctx, st)
-                    refreshAvatarButtons()
-                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.reloadCarAvatar()
-                    Toast.makeText(ctx, "Avatar: ${st.label}", Toast.LENGTH_SHORT).show()
+                    AppConfig.setKinoAlbumUrl(ctx, kinoInput.text.toString())
+                    mediaFragment()?.reloadKinoFromConfig()
+                    Toast.makeText(ctx, "Kino library reloading...", Toast.LENGTH_SHORT).show()
                 }
             }
-            avatarButtons.add(st to btn)
-            val targetRow = if (idx < 3) avatarRow1 else avatarRow2
-            targetRow.addView(btn, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
-        }
-        refreshAvatarButtons()
-        box.addView(avatarRow1, LinearLayout.LayoutParams(-1, -2))
-        box.addView(avatarRow2, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 })
-
-        // 5. Map Engine Selector
-        addLabel("Map Engine (Lightweight Native)")
-        box.addView(Switch(ctx).apply {
-            text = "Auto-Unload Previous Map Cache"
-            setTextColor(p.textPrimary)
-            isChecked = AppConfig.isAutoUnloadPreviousMap(ctx)
-            setPadding(0, 4, 0, 8)
-            setOnCheckedChangeListener { _, checked -> AppConfig.setAutoUnloadPreviousMap(ctx, checked) }
-        })
-        MapProvider.entries.forEach { mp ->
-            val b = Button(ctx).apply {
-                text = mp.label
+            val btnClearKino = Button(ctx).apply {
+                text = "Clear Cache"
                 isAllCaps = false
-                background = AppConfig.roundedBg(ctx, if (AppConfig.getMapProvider(ctx) == mp) p.primary else p.surfaceContainer, 14)
-                setTextColor(if (AppConfig.getMapProvider(ctx) == mp) p.onPrimary else p.textPrimary)
-                setOnClickListener {
-                    AppConfig.setMapProvider(ctx, mp)
-                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyMapProvider(mp, forceReload = true)
-                    Toast.makeText(ctx, "Loaded: ${mp.label}", Toast.LENGTH_SHORT).show()
-                    dialog.dismiss()
-                    showSettingsDialog()
-                }
-            }
-            box.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 6 })
-        }
-
-        // 6. Auto Wi-Fi / Phone Hotspot GPS Capture
-        box.addView(Switch(ctx).apply {
-            text = "Auto Wi-Fi & Phone Hotspot GPS Capture"
-            setTextColor(p.textPrimary)
-            isChecked = AppConfig.isHotspotGpsEnabled(ctx)
-            setPadding(0, 12, 0, 6)
-            setOnCheckedChangeListener { _, checked ->
-                AppConfig.setHotspotGpsEnabled(ctx, checked)
-                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.restartAutoLocationEngine()
-            }
-        })
-
-        // 7. Native microG Login
-        addLabel("microG Login (YouTube + Music)")
-        val microG = GoogleAuthManager.detectMicroG(ctx)
-        val loggedIn = AppConfig.isGoogleLoggedIn(ctx)
-        val accName = AppConfig.getGoogleAccountName(ctx)
-        val hasOAuth = AppConfig.getMicroGOAuthToken(ctx).isNotBlank()
-        val loginStatus = TextView(ctx).apply {
-            text = buildString {
-                append(if (microG.installed) "microG: ${microG.label}\n" else "microG: Not installed\n")
-                append(
-                    when {
-                        hasOAuth && accName.isNotBlank() -> "Signed In (OAuth2): $accName"
-                        loggedIn && accName.isNotBlank() -> "Account Linked: $accName"
-                        else -> "Not Signed In (Native microG OAuth2 — zero WebView)"
-                    }
-                )
-            }
-            setTextColor(p.textSecondary)
-            setPadding(0, 2, 0, 8)
-        }
-        val authBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnGoogleLogin = Button(ctx).apply {
-            text = if (loggedIn) "Switch / Refresh microG" else "Sign in via microG"
-            isAllCaps = false
-            background = AppConfig.roundedBg(ctx, p.primary, 16)
-            setTextColor(p.onPrimary)
-            setOnClickListener {
-                dialog.dismiss()
-                requestNativeMicroGLogin()
-            }
-        }
-        authBtnRow.addView(btnGoogleLogin, LinearLayout.LayoutParams(0, -2, 1f))
-        if (loggedIn) {
-            val btnSignOut = Button(ctx).apply {
-                text = "Sign Out"
-                isAllCaps = false
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16)
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
                 setTextColor(p.textPrimary)
                 setOnClickListener {
-                    GoogleAuthManager.signOutAll(ctx)
-                    Toast.makeText(ctx, "Signed out from microG session", Toast.LENGTH_SHORT).show()
-                    dialog.dismiss()
-                    showSettingsDialog()
+                    mediaFragment()?.clearKinoCacheAndReload()
+                    Toast.makeText(ctx, "Kino cache cleared!", Toast.LENGTH_SHORT).show()
                 }
             }
-            authBtnRow.addView(btnSignOut, LinearLayout.LayoutParams(-2, -2).apply { marginStart = 8 })
-        }
-        box.addView(loginStatus)
-        box.addView(authBtnRow)
+            kinoBtnRow.addView(btnSaveKino, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 8 })
+            kinoBtnRow.addView(btnClearKino, LinearLayout.LayoutParams(-2, -2))
+            kinoCard.addView(kinoBtnRow)
 
-        // 8. Kino Album URL
-        addLabel("Kino Google Photos Album URL")
-        val kinoInput = EditText(ctx).apply {
-            setText(AppConfig.getKinoAlbumUrl(ctx))
-            setTextColor(p.textPrimary)
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
-            setPadding(16, 10, 16, 10)
-            isSingleLine = true
-        }
-        box.addView(kinoInput)
+            // microG Account Card
+            val authCard = addCard(rightPane, "microG Account (YouTube + Music)")
+            val microG = GoogleAuthManager.detectMicroG(ctx)
+            val loggedIn = AppConfig.isGoogleLoggedIn(ctx)
+            val accName = AppConfig.getGoogleAccountName(ctx)
+            authCard.addView(TextView(ctx).apply {
+                text = "${if (microG.installed) microG.label else "microG not detected"} • ${if (loggedIn && accName.isNotBlank()) accName else "Guest mode"}"
+                textSize = 12f
+                setTextColor(p.textSecondary)
+                setPadding(0, 0, 0, 8)
+            })
+            val authBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val btnLogin = Button(ctx).apply {
+                text = if (loggedIn) "Switch Account" else "Sign in via microG"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.primary, 12)
+                setTextColor(p.onPrimary)
+                setOnClickListener {
+                    dialog.dismiss()
+                    requestNativeMicroGLogin()
+                }
+            }
+            authBtnRow.addView(btnLogin, LinearLayout.LayoutParams(0, -2, 1f))
+            if (loggedIn) {
+                val btnSignOut = Button(ctx).apply {
+                    text = "Sign Out"
+                    isAllCaps = false
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                    setTextColor(p.textPrimary)
+                    setOnClickListener {
+                        GoogleAuthManager.signOutAll(ctx)
+                        Toast.makeText(ctx, "Signed out", Toast.LENGTH_SHORT).show()
+                        dialog.dismiss()
+                        showSettingsDialog(3)
+                    }
+                }
+                authBtnRow.addView(btnSignOut, LinearLayout.LayoutParams(-2, -2).apply { marginStart = 8 })
+            }
+            authCard.addView(authBtnRow)
 
-        // 9. OTA Updates
-        addLabel("App Updates (v${AppConfig.APP_VERSION})")
-        val updateStatus = TextView(ctx).apply {
-            text = "Repo: ${AppConfig.GITHUB_REPO}"
-            setTextColor(p.textSecondary)
-        }
-        val updateProgress = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            visibility = View.GONE
-        }
-        val btnCheckUpdate = Button(ctx).apply {
-            text = "Check & Install Update"
-            isAllCaps = false
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16)
-            setTextColor(p.textPrimary)
-            setOnClickListener {
-                updateStatus.text = "Checking GitHub Releases..."
-                lifecycleScope.launch {
-                    try {
-                        val rel = OtaUpdater.checkLatest()
-                        if (rel == null) {
-                            updateStatus.text = "No release found yet."
-                            return@launch
+            // OTA Updates Card
+            val otaCard = addCard(rightPane, "Vektor OTA Updates (v${AppConfig.APP_VERSION})")
+            val updateStatus = TextView(ctx).apply {
+                text = "GitHub: ${AppConfig.GITHUB_REPO}"
+                textSize = 12f
+                setTextColor(p.textSecondary)
+                setPadding(0, 0, 0, 6)
+            }
+            val updateProgress = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 100
+                visibility = View.GONE
+            }
+            val btnCheckUpdate = Button(ctx).apply {
+                text = "Check & Install Update"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                setTextColor(p.textPrimary)
+                setOnClickListener {
+                    updateStatus.text = "Checking GitHub Releases..."
+                    lifecycleScope.launch {
+                        try {
+                            val rel = OtaUpdater.checkLatest()
+                            if (rel == null) {
+                                updateStatus.text = "No release found yet."
+                                return@launch
+                            }
+                            if (!OtaUpdater.isNewer(rel.version)) {
+                                updateStatus.text = "Up to date (v${AppConfig.APP_VERSION})"
+                                return@launch
+                            }
+                            updateStatus.text = "Downloading v${rel.version}..."
+                            updateProgress.visibility = View.VISIBLE
+                            val apk = OtaUpdater.downloadApk(ctx, rel.apkUrl) { pct ->
+                                runOnUiThread { updateProgress.progress = pct }
+                            }
+                            updateStatus.text = "Downloaded v${rel.version}. Opening installer..."
+                            OtaUpdater.installApk(ctx, apk)
+                        } catch (e: Exception) {
+                            updateStatus.text = "Update error: ${e.localizedMessage}"
                         }
-                        if (!OtaUpdater.isNewer(rel.version)) {
-                            updateStatus.text = "Up to date (v${AppConfig.APP_VERSION})"
-                            return@launch
-                        }
-                        updateStatus.text = "Downloading v${rel.version}..."
-                        updateProgress.visibility = View.VISIBLE
-                        val apk = OtaUpdater.downloadApk(ctx, rel.apkUrl) { pct ->
-                            runOnUiThread { updateProgress.progress = pct }
-                        }
-                        updateStatus.text = "Downloaded v${rel.version}. Opening installer..."
-                        OtaUpdater.installApk(ctx, apk)
-                    } catch (e: Exception) {
-                        updateStatus.text = "Update error: ${e.localizedMessage}"
                     }
                 }
             }
+            otaCard.addView(updateStatus)
+            otaCard.addView(updateProgress)
+            otaCard.addView(btnCheckUpdate, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 4 })
         }
-        box.addView(updateStatus)
-        box.addView(updateProgress)
-        box.addView(btnCheckUpdate)
+
+        val tabLabels = listOf("Vehicle & 3D", "Navigation", "Appearance", "Media & App")
+        val tabBtns = mutableListOf<Button>()
+
+        fun selectTab(idx: Int) {
+            selectedTab = idx
+            lastSettingsCategory = idx
+            tabBtns.forEachIndexed { i, b ->
+                val sel = i == idx
+                b.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surfaceContainer, 14)
+                b.setTextColor(if (sel) p.onPrimary else p.textPrimary)
+            }
+            rightPane.removeAllViews()
+            rightScroll.scrollTo(0, 0)
+            when (idx) {
+                0 -> renderVehicleTab()
+                1 -> renderNavigationTab()
+                2 -> renderAppearanceTab()
+                else -> renderMediaSystemTab()
+            }
+        }
+
+        tabLabels.forEachIndexed { idx, label ->
+            val b = Button(ctx).apply {
+                text = label
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                textSize = AppConfig.sp(ctx, 13f)
+                typeface = tfBold
+                setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 12, false))
+                setOnClickListener { selectTab(idx) }
+            }
+            tabBtns.add(b)
+            leftRail.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+        }
+
+        selectTab(selectedTab)
 
         dialog.setOnDismissListener {
-            AppConfig.setKinoAlbumUrl(ctx, kinoInput.text.toString())
-            (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.reloadKinoFromConfig()
+            kinoInputRef?.let { inp ->
+                val newUrl = inp.text.toString().trim()
+                if (newUrl.isNotBlank() && newUrl != AppConfig.getKinoAlbumUrl(ctx)) {
+                    AppConfig.setKinoAlbumUrl(ctx, newUrl)
+                    mediaFragment()?.reloadKinoFromConfig()
+                }
+            }
         }
 
-        dialog.setContentView(container)
+        dialog.setContentView(root)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setDimAmount(0.20f)
-            setGravity(Gravity.END or Gravity.CENTER_VERTICAL)
-            setLayout((resources.displayMetrics.widthPixels * 0.48).toInt(), (resources.displayMetrics.heightPixels * 0.90).toInt())
+            setDimAmount(0.32f)
+            setGravity(Gravity.CENTER)
+            setLayout((resources.displayMetrics.widthPixels * 0.72).toInt(), (resources.displayMetrics.heightPixels * 0.86).toInt())
         }
         dialog.show()
     }
@@ -800,10 +1002,10 @@ class MainActivity : AppCompatActivity() {
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 or View.SYSTEM_UI_FLAG_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        )
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            )
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -813,7 +1015,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        dockAnimator?.cancel()
         handler.removeCallbacksAndMessages(null)
     }
 }

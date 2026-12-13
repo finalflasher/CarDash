@@ -23,7 +23,7 @@ enum class ThemeMode(val id: Int, val label: String) {
 
 enum class VisualStyle(val id: Int, val label: String) {
     MATERIAL_YOU(0, "Material You"),
-    LIQUID_GLASS(1, "Frosted Liquid Glass");
+    LIQUID_GLASS(1, "Liquid Glass");
 
     companion object {
         fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: MATERIAL_YOU
@@ -33,8 +33,8 @@ enum class VisualStyle(val id: Int, val label: String) {
 enum class MapProvider(val id: Int, val label: String) {
     OSM_STANDARD(0, "OSM Free"),
     OPEN_TOPO(1, "OpenTopo"),
-    GOOGLE_TRAFFIC(2, "Google Maps + Live Traffic (Fast)"),
-    GOOGLE_SATELLITE(3, "Google Satellite + Traffic"),
+    GOOGLE_TRAFFIC(2, "Google Traffic"),
+    GOOGLE_SATELLITE(3, "Google Satellite"),
     OPEN_FREE_MAP(4, "OpenFreeMap 3D");
 
     companion object {
@@ -43,14 +43,29 @@ enum class MapProvider(val id: Int, val label: String) {
 }
 
 enum class CarAvatarStyle(val id: Int, val label: String) {
-    HATCHBACK(0, "Hatchback (3D)"),
-    SPORTS_COUPE(1, "Sports Coupe (3D)"),
-    SEDAN(2, "Sedan (3D)"),
-    SUV(3, "SUV (3D)"),
-    ARROW(4, "Classic Arrow");
+    HATCHBACK(0, "Hatchback"),
+    SPORTS_COUPE(1, "Sports Coupe"),
+    SEDAN(2, "Sedan"),
+    SUV(3, "SUV"),
+    ARROW(4, "3D Arrow");
 
     companion object {
         fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: HATCHBACK
+    }
+}
+
+enum class CarPaintColor(val id: Int, val label: String, val hex: Int, val accentHex: Int) {
+    CRIMSON_RED(0, "Crimson Red", 0xFFE53935.toInt(), 0xFFFF8A80.toInt()),
+    ELECTRIC_CYAN(1, "Electric Cyan", 0xFF06B6D4.toInt(), 0xFF67E8F9.toInt()),
+    COBALT_BLUE(2, "Cobalt Blue", 0xFF2563EB.toInt(), 0xFF60A5FA.toInt()),
+    PEARL_WHITE(3, "Pearl White", 0xFFE2E8F0.toInt(), 0xFF38BDF8.toInt()),
+    OBSIDIAN_MATTE(4, "Obsidian Matte", 0xFF334155.toInt(), 0xFF38BDF8.toInt()),
+    SOLAR_YELLOW(5, "Solar Yellow", 0xFFFACC15.toInt(), 0xFFFEF08A.toInt()),
+    EMERALD_GREEN(6, "Emerald Green", 0xFF10B981.toInt(), 0xFF6EE7B7.toInt()),
+    SUNSET_ORANGE(7, "Sunset Orange", 0xFFF97316.toInt(), 0xFFFDBA74.toInt());
+
+    companion object {
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: PEARL_WHITE
     }
 }
 
@@ -77,7 +92,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "2.0.0"
+    const val APP_VERSION = "2.1.0"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -115,11 +130,24 @@ object AppConfig {
     fun getMapProvider(ctx: Context): MapProvider = MapProvider.fromId(prefs(ctx).getInt("map_provider", MapProvider.GOOGLE_TRAFFIC.id))
     fun setMapProvider(ctx: Context, provider: MapProvider) = prefs(ctx).edit().putInt("map_provider", provider.id).apply()
 
+    // 3D Vehicle Model + Paint Color + Tilt & Particle FX
     fun getCarAvatarStyle(ctx: Context): CarAvatarStyle =
         CarAvatarStyle.fromId(prefs(ctx).getInt("car_avatar_style", CarAvatarStyle.HATCHBACK.id))
 
     fun setCarAvatarStyle(ctx: Context, style: CarAvatarStyle) =
         prefs(ctx).edit().putInt("car_avatar_style", style.id).apply()
+
+    fun getCarPaintColor(ctx: Context): CarPaintColor =
+        CarPaintColor.fromId(prefs(ctx).getInt("car_paint_color", CarPaintColor.PEARL_WHITE.id))
+
+    fun setCarPaintColor(ctx: Context, color: CarPaintColor) =
+        prefs(ctx).edit().putInt("car_paint_color", color.id).apply()
+
+    fun isNav3DTiltEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("nav_3d_tilt", true)
+    fun setNav3DTiltEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("nav_3d_tilt", enabled).apply()
+
+    fun isCarParticlesEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("car_particles_fx", true)
+    fun setCarParticlesEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("car_particles_fx", enabled).apply()
 
     fun isTrafficLayerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_traffic_layer", true)
     fun setTrafficLayerEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_traffic_layer", enabled).apply()
@@ -136,8 +164,9 @@ object AppConfig {
     fun getSpeedLimitKmh(ctx: Context): Int = prefs(ctx).getInt("speed_limit_mode_v2", -1)
     fun setSpeedLimitKmh(ctx: Context, limit: Int) = prefs(ctx).edit().putInt("speed_limit_mode_v2", limit.coerceIn(-1, 140)).apply()
 
-    fun isHotspotGpsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("hotspot_gps", true)
-    fun setHotspotGpsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("hotspot_gps", enabled).apply()
+    // Optional Phone NMEA GPS Bridge (real satellite NMEA stream only — default OFF; zero IP geolocation)
+    fun isHotspotGpsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("hotspot_nmea_bridge_v2", false)
+    fun setHotspotGpsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("hotspot_nmea_bridge_v2", enabled).apply()
 
     fun getHotspotGpsPort(ctx: Context): Int = prefs(ctx).getInt("hotspot_gps_port", 11123)
     fun setHotspotGpsPort(ctx: Context, port: Int) = prefs(ctx).edit().putInt("hotspot_gps_port", port).apply()
@@ -182,7 +211,7 @@ object AppConfig {
     fun getLastLocation(ctx: Context): Triple<Double, Double, String> {
         val lat = prefs(ctx).getString("last_lat", null)?.toDoubleOrNull() ?: 28.6096
         val lon = prefs(ctx).getString("last_lon", null)?.toDoubleOrNull() ?: 77.4290
-        val src = prefs(ctx).getString("last_loc_src", "Default").orEmpty().ifBlank { "Default" }
+        val src = prefs(ctx).getString("last_loc_src", "GPS Waiting").orEmpty().ifBlank { "GPS Waiting" }
         return Triple(lat, lon, src)
     }
 
@@ -223,6 +252,33 @@ object AppConfig {
             })
         }
         prefs(ctx).edit().putString("recent_places_json", arr.toString()).apply()
+    }
+
+    // Kino Fast Disk Cache (instant 0ms library & permanent title cache)
+    fun getKinoCachedTitle(ctx: Context, baseUrl: String): String? {
+        val v = prefs(ctx).getString("kino_title_${baseUrl.hashCode()}", null)
+        return v?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveKinoCachedTitle(ctx: Context, baseUrl: String, title: String) {
+        if (title.isNotBlank()) {
+            prefs(ctx).edit().putString("kino_title_${baseUrl.hashCode()}", title).apply()
+        }
+    }
+
+    fun getKinoCachedLibraryJson(ctx: Context, albumUrl: String): String {
+        return prefs(ctx).getString("kino_lib_${albumUrl.hashCode()}", "").orEmpty()
+    }
+
+    fun saveKinoCachedLibraryJson(ctx: Context, albumUrl: String, json: String) {
+        prefs(ctx).edit().putString("kino_lib_${albumUrl.hashCode()}", json).apply()
+    }
+
+    fun clearKinoCache(ctx: Context) {
+        val p = prefs(ctx)
+        val ed = p.edit()
+        p.all.keys.filter { it.startsWith("kino_lib_") || it.startsWith("kino_title_") }.forEach { ed.remove(it) }
+        ed.apply()
     }
 
     fun getTypeface(ctx: Context, extraBold: Boolean = false): Typeface {
