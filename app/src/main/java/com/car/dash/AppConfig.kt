@@ -6,6 +6,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Calendar
 import kotlin.math.roundToInt
 
@@ -31,14 +33,21 @@ enum class VisualStyle(val id: Int, val label: String) {
 enum class MapProvider(val id: Int, val label: String) {
     OSM_STANDARD(0, "OSM Free"),
     OPEN_TOPO(1, "OpenTopo"),
-    GOOGLE_MAPS(2, "Google Maps (MicroG/Web)"),
-    GOOGLE_MAPS_LITE(3, "Google Maps Lite"),
+    GOOGLE_TRAFFIC(2, "Google Maps + Live Traffic (Fast)"),
+    GOOGLE_SATELLITE(3, "Google Satellite + Traffic"),
     OPEN_FREE_MAP(4, "OpenFreeMap 3D");
 
     companion object {
-        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: OSM_STANDARD
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: GOOGLE_TRAFFIC
     }
 }
+
+data class RecentPlace(
+    val name: String,
+    val subtitle: String,
+    val lat: Double,
+    val lon: Double
+)
 
 data class Palette(
     val isDark: Boolean,
@@ -55,7 +64,7 @@ data class Palette(
 )
 
 object AppConfig {
-    const val APP_VERSION = "1.5.0"
+    const val APP_VERSION = "1.6.0"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -72,7 +81,7 @@ object AppConfig {
     fun getFontWeightLevel(ctx: Context): Int = prefs(ctx).getInt("font_weight", 1).coerceIn(0, 2)
     fun setFontWeightLevel(ctx: Context, level: Int) = prefs(ctx).edit().putInt("font_weight", level.coerceIn(0, 2)).apply()
 
-    fun getDividerWidthDp(ctx: Context): Int = prefs(ctx).getInt("divider_dp", 18).coerceIn(8, 40)
+    fun getDividerWidthDp(ctx: Context): Int = prefs(ctx).getInt("divider_dp", 16).coerceIn(8, 40)
     fun setDividerWidthDp(ctx: Context, dpVal: Int) = prefs(ctx).edit().putInt("divider_dp", dpVal.coerceIn(8, 40)).apply()
 
     fun isDockAutoHide(ctx: Context): Boolean = prefs(ctx).getBoolean("dock_auto_hide", false)
@@ -81,19 +90,28 @@ object AppConfig {
     fun isSmoothAnimations(ctx: Context): Boolean = prefs(ctx).getBoolean("smooth_anim", true)
     fun setSmoothAnimations(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("smooth_anim", enabled).apply()
 
-    // Map Zoom (+/-) buttons: OFF by default (pinch zoom is active)
     fun isMapZoomButtonsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_zoom_btns", false)
     fun setMapZoomButtonsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_zoom_btns", enabled).apply()
 
-    // Auto-unload / uninstall previous map cache when switching maps: ON by default
     fun isAutoUnloadPreviousMap(ctx: Context): Boolean = prefs(ctx).getBoolean("auto_unload_map", true)
     fun setAutoUnloadPreviousMap(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("auto_unload_map", enabled).apply()
 
     fun getVisualStyle(ctx: Context): VisualStyle = VisualStyle.fromId(prefs(ctx).getInt("visual_style", 0))
     fun setVisualStyle(ctx: Context, style: VisualStyle) = prefs(ctx).edit().putInt("visual_style", style.id).apply()
 
-    fun getMapProvider(ctx: Context): MapProvider = MapProvider.fromId(prefs(ctx).getInt("map_provider", 0))
+    // Default to lightweight Native Google Maps + Live Traffic (ID 2) for instant 60fps performance
+    fun getMapProvider(ctx: Context): MapProvider = MapProvider.fromId(prefs(ctx).getInt("map_provider", MapProvider.GOOGLE_TRAFFIC.id))
     fun setMapProvider(ctx: Context, provider: MapProvider) = prefs(ctx).edit().putInt("map_provider", provider.id).apply()
+
+    fun isTrafficLayerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_traffic_layer", true)
+    fun setTrafficLayerEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_traffic_layer", enabled).apply()
+
+    fun isVoiceNavEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("voice_nav_tts", true)
+    fun setVoiceNavEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("voice_nav_tts", enabled).apply()
+
+    // Highway Over-Speed Warning Alert (0 = Off, otherwise 40..140 km/h)
+    fun getSpeedLimitKmh(ctx: Context): Int = prefs(ctx).getInt("speed_limit_kmh", 80)
+    fun setSpeedLimitKmh(ctx: Context, limit: Int) = prefs(ctx).edit().putInt("speed_limit_kmh", limit.coerceIn(0, 140)).apply()
 
     // Phone/Wi-Fi Auto Location + Hotspot GPS Bridge: ON by default
     fun isHotspotGpsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("hotspot_gps", true)
@@ -102,30 +120,32 @@ object AppConfig {
     fun getHotspotGpsPort(ctx: Context): Int = prefs(ctx).getInt("hotspot_gps_port", 11123)
     fun setHotspotGpsPort(ctx: Context, port: Int) = prefs(ctx).edit().putInt("hotspot_gps_port", port).apply()
 
-    // Unified Google / microG Account Session (shared across Maps, YouTube, YT Music)
-    fun getGoogleCookies(ctx: Context): String = prefs(ctx).getString("google_cookies", "").orEmpty()
-    fun setGoogleCookies(ctx: Context, cookies: String) = prefs(ctx).edit().putString("google_cookies", cookies).apply()
-
-    fun getGoogleMapsCookies(ctx: Context): String = prefs(ctx).getString("google_maps_cookies", "").orEmpty()
-    fun setGoogleMapsCookies(ctx: Context, cookies: String) = prefs(ctx).edit().putString("google_maps_cookies", cookies).apply()
+    // Native microG OAuth2 Session (Vanced/Morphe style — Zero WebView!)
+    fun getMicroGOAuthToken(ctx: Context): String = prefs(ctx).getString("microg_oauth_token", "").orEmpty()
+    fun setMicroGOAuthToken(ctx: Context, token: String) = prefs(ctx).edit().putString("microg_oauth_token", token).apply()
 
     fun getGoogleAccountName(ctx: Context): String = prefs(ctx).getString("google_account_name", "").orEmpty()
     fun setGoogleAccountName(ctx: Context, name: String) = prefs(ctx).edit().putString("google_account_name", name).apply()
 
+    fun getGoogleAccountType(ctx: Context): String = prefs(ctx).getString("google_account_type", "com.google").orEmpty()
+    fun setGoogleAccountType(ctx: Context, type: String) = prefs(ctx).edit().putString("google_account_type", type).apply()
+
+    fun getGoogleCookies(ctx: Context): String = prefs(ctx).getString("google_cookies", "").orEmpty()
+    fun setGoogleCookies(ctx: Context, cookies: String) = prefs(ctx).edit().putString("google_cookies", cookies).apply()
+
+    fun getGoogleMapsCookies(ctx: Context): String = prefs(ctx).getString("google_maps_cookies", "").orEmpty()
+
     fun isGoogleLoggedIn(ctx: Context): Boolean {
-        val yt = getGoogleCookies(ctx)
-        val gm = getGoogleMapsCookies(ctx)
-        val hasAuthCookie = listOf("SAPISID=", "SID=", "__Secure-3PAPISID=", "__Secure-1PSID=").any {
-            yt.contains(it) || gm.contains(it)
-        }
-        return hasAuthCookie || getGoogleAccountName(ctx).isNotBlank()
+        return getMicroGOAuthToken(ctx).isNotBlank() || getGoogleAccountName(ctx).isNotBlank()
     }
 
     fun clearGoogleSession(ctx: Context) {
         prefs(ctx).edit()
+            .remove("microg_oauth_token")
+            .remove("google_account_name")
+            .remove("google_account_type")
             .remove("google_cookies")
             .remove("google_maps_cookies")
-            .remove("google_account_name")
             .apply()
     }
 
@@ -143,6 +163,55 @@ object AppConfig {
         val lon = prefs(ctx).getString("last_lon", null)?.toDoubleOrNull() ?: 77.4290
         val src = prefs(ctx).getString("last_loc_src", "Default").orEmpty().ifBlank { "Default" }
         return Triple(lat, lon, src)
+    }
+
+    // Custom Saved Places (Long-Press Home / Work)
+    fun getSavedPlace(ctx: Context, key: String, fallback: String): String =
+        prefs(ctx).getString("place_$key", fallback).orEmpty().ifBlank { fallback }
+
+    fun setSavedPlace(ctx: Context, key: String, value: String) =
+        prefs(ctx).edit().putString("place_$key", value.trim()).apply()
+
+    // Last 5 Recent Map Places
+    fun getRecentPlaces(ctx: Context): List<RecentPlace> {
+        val raw = prefs(ctx).getString("recent_places_json", "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val list = ArrayList<RecentPlace>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(
+                    RecentPlace(
+                        name = o.optString("n"),
+                        subtitle = o.optString("s"),
+                        lat = o.optDouble("lat"),
+                        lon = o.optDouble("lon")
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addRecentPlace(ctx: Context, place: RecentPlace) {
+        val current = getRecentPlaces(ctx)
+            .filterNot { it.name.equals(place.name, ignoreCase = true) }
+            .toMutableList()
+        current.add(0, place)
+        val trimmed = current.take(5)
+        val arr = JSONArray()
+        trimmed.forEach { p ->
+            arr.put(JSONObject().apply {
+                put("n", p.name)
+                put("s", p.subtitle)
+                put("lat", p.lat)
+                put("lon", p.lon)
+            })
+        }
+        prefs(ctx).edit().putString("recent_places_json", arr.toString()).apply()
     }
 
     fun getTypeface(ctx: Context, extraBold: Boolean = false): Typeface {
@@ -263,17 +332,11 @@ object AppConfig {
     fun getSplitWeight(ctx: Context): Float = prefs(ctx).getFloat("split_weight", 55f).coerceIn(25f, 75f)
     fun setSplitWeight(ctx: Context, w: Float) = prefs(ctx).edit().putFloat("split_weight", w.coerceIn(25f, 75f)).apply()
 
-    fun isSwapped(ctx: Context): Boolean = prefs(ctx).getBoolean("is_swapped", false)
-    fun setSwapped(ctx: Context, swapped: Boolean) = prefs(ctx).edit().putBoolean("is_swapped", swapped).apply()
-
     fun getKinoAlbumUrl(ctx: Context): String =
         prefs(ctx).getString("kino_album_url", DEFAULT_KINO_ALBUM).orEmpty().ifBlank { DEFAULT_KINO_ALBUM }
 
     fun setKinoAlbumUrl(ctx: Context, url: String) =
         prefs(ctx).edit().putString("kino_album_url", url.trim().ifBlank { DEFAULT_KINO_ALBUM }).apply()
-
-    fun getSavedPlace(ctx: Context, key: String, fallback: String): String =
-        prefs(ctx).getString("place_$key", fallback).orEmpty().ifBlank { fallback }
 
     fun getResumePosition(ctx: Context, url: String): Long =
         prefs(ctx).getLong("resume_${url.hashCode()}", 0L)

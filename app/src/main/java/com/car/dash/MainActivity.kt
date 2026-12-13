@@ -60,6 +60,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dockClock: TextClock
     private lateinit var edgePill: ImageButton
 
+    // Floating Mini-Player Pill (Map-Only mode)
+    private lateinit var miniPlayerPill: LinearLayout
+    private lateinit var miniPlayerTitle: TextView
+    private lateinit var btnMiniPrev: ImageButton
+    private lateinit var btnMiniPlayPause: ImageButton
+    private lateinit var btnMiniNext: ImageButton
+    private var lastMiniTitle = ""
+    private var lastMiniPlaying = false
+    private var lastMiniHasMedia = false
+
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
@@ -119,6 +129,12 @@ class MainActivity : AppCompatActivity() {
         dockClock = findViewById(R.id.dockClock)
         edgePill = findViewById(R.id.edgePill)
 
+        miniPlayerPill = findViewById(R.id.miniPlayerPill)
+        miniPlayerTitle = findViewById(R.id.miniPlayerTitle)
+        btnMiniPrev = findViewById(R.id.btnMiniPrev)
+        btnMiniPlayPause = findViewById(R.id.btnMiniPlayPause)
+        btnMiniNext = findViewById(R.id.btnMiniNext)
+
         leftWeight = AppConfig.getSplitWeight(this)
 
         if (savedInstanceState == null) {
@@ -133,13 +149,16 @@ class MainActivity : AppCompatActivity() {
 
         edgePill.setOnClickListener { showDock() }
 
-        findViewById<View>(R.id.btnSplit).setOnClickListener {
+        fun openSplitView() {
             panelA.isVisible = true
             panelB.isVisible = true
             divider.isVisible = true
             applySplitState()
+            refreshMiniPlayerVisibility()
             resetDockTimer()
         }
+
+        findViewById<View>(R.id.btnSplit).setOnClickListener { openSplitView() }
 
         findViewById<View>(R.id.btnMapOnly).setOnClickListener {
             panelA.isVisible = true
@@ -147,6 +166,7 @@ class MainActivity : AppCompatActivity() {
             divider.isVisible = false
             (panelA.layoutParams as LinearLayout.LayoutParams).weight = 100f
             splitRoot.requestLayout()
+            refreshMiniPlayerVisibility()
             resetDockTimer()
         }
 
@@ -156,6 +176,7 @@ class MainActivity : AppCompatActivity() {
             divider.isVisible = false
             (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f
             splitRoot.requestLayout()
+            refreshMiniPlayerVisibility()
             resetDockTimer()
         }
 
@@ -168,6 +189,11 @@ class MainActivity : AppCompatActivity() {
             handler.removeCallbacks(hideDockRunnable)
             animateDock(false)
         }
+
+        miniPlayerTitle.setOnClickListener { openSplitView() }
+        btnMiniPrev.setOnClickListener { (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.swcPrev() }
+        btnMiniPlayPause.setOnClickListener { (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.swcPlayPause() }
+        btnMiniNext.setOnClickListener { (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.swcNext() }
 
         divider.setOnTouchListener { _, ev ->
             if (ev.action == MotionEvent.ACTION_MOVE && splitRoot.width > 0) {
@@ -188,6 +214,20 @@ class MainActivity : AppCompatActivity() {
         handler.postDelayed(autoThemeTick, 60_000L)
     }
 
+    fun updateMiniPlayer(title: String, isPlaying: Boolean, hasMedia: Boolean) {
+        lastMiniTitle = title
+        lastMiniPlaying = isPlaying
+        lastMiniHasMedia = hasMedia
+        miniPlayerTitle.text = title.ifBlank { "Now Playing" }
+        btnMiniPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
+        refreshMiniPlayerVisibility()
+    }
+
+    private fun refreshMiniPlayerVisibility() {
+        val mapOnlyMode = panelA.isVisible && !panelB.isVisible
+        miniPlayerPill.isVisible = mapOnlyMode && lastMiniHasMedia
+    }
+
     fun launchMicroGAccountPicker(onPicked: (Account?) -> Unit) {
         accountPickerCallback = onPicked
         try {
@@ -198,13 +238,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Single unified login via microG — automatically shared across Google Maps, YouTube, and YT Music.
-     */
-    fun requestUnifiedMicroGLogin(reason: String, onDone: (Boolean) -> Unit = {}) {
-        GoogleAuthManager.showUnifiedLoginDialog(this, reason) { loggedIn ->
+    fun requestNativeMicroGLogin(onDone: (Boolean) -> Unit = {}) {
+        GoogleAuthManager.showNativeMicroGDialog(this) { loggedIn ->
             if (loggedIn) {
-                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.onGoogleLoginUpdated()
                 (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.onGoogleLoginUpdated()
             }
             onDone(loggedIn)
@@ -296,6 +332,16 @@ class MainActivity : AppCompatActivity() {
         leftDock.background = AppConfig.surfaceBg(this, p, 22)
         edgePill.background = AppConfig.surfaceBg(this, p, 18)
         edgePill.setColorFilter(p.textPrimary)
+
+        // Style Floating Mini-Player Pill
+        miniPlayerPill.background = AppConfig.surfaceBg(this, p, 24)
+        miniPlayerTitle.setTextColor(p.textPrimary)
+        btnMiniPrev.background = AppConfig.roundedBg(this, p.surfaceContainer, 17)
+        btnMiniPrev.setColorFilter(p.textPrimary)
+        btnMiniPlayPause.background = AppConfig.roundedBg(this, p.primary, 19)
+        btnMiniPlayPause.setColorFilter(p.onPrimary)
+        btnMiniNext.background = AppConfig.roundedBg(this, p.surfaceContainer, 17)
+        btnMiniNext.setColorFilter(p.textPrimary)
 
         val divLp = divider.layoutParams as LinearLayout.LayoutParams
         divLp.width = AppConfig.dp(this, AppConfig.getDividerWidthDp(this), applyUiScale = false)
@@ -420,7 +466,7 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(themeRow)
 
-        // 3. Toggles: Auto-Hide Dock, Smooth Animations, Map Zoom (+/-) Buttons
+        // 3. Toggles
         box.addView(Switch(ctx).apply {
             text = "Auto-Hide Left Dock"
             setTextColor(p.textPrimary)
@@ -439,6 +485,13 @@ class MainActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, checked -> AppConfig.setSmoothAnimations(ctx, checked) }
         })
         box.addView(Switch(ctx).apply {
+            text = "Turn-by-Turn Voice Guidance (TTS)"
+            setTextColor(p.textPrimary)
+            isChecked = AppConfig.isVoiceNavEnabled(ctx)
+            setPadding(0, 6, 0, 6)
+            setOnCheckedChangeListener { _, checked -> AppConfig.setVoiceNavEnabled(ctx, checked) }
+        })
+        box.addView(Switch(ctx).apply {
             text = "Show Map Zoom (+/-) Buttons"
             setTextColor(p.textPrimary)
             isChecked = AppConfig.isMapZoomButtonsEnabled(ctx)
@@ -449,7 +502,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // 4. Live Sliders
+        // 4. Live Sliders (UI Scale, Font Scale, Weight, Divider, Over-Speed Alert)
         val uiLabel = addLabel("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%")
         box.addView(SeekBar(ctx).apply {
             max = 65
@@ -514,8 +567,24 @@ class MainActivity : AppCompatActivity() {
             })
         })
 
-        // 5. Map Engine Selector (OSM, OpenTopo, Google Maps microG, Google Maps Lite Tiles, OpenFreeMap 3D)
-        addLabel("Map Engine (On-Demand)")
+        val curLimit = AppConfig.getSpeedLimitKmh(ctx)
+        val speedLimitLabel = addLabel("Highway Over-Speed Alert: ${if (curLimit == 0) "OFF" else "$curLimit km/h"}")
+        box.addView(SeekBar(ctx).apply {
+            max = 14 // 0 = OFF, 1..14 -> 10..140 km/h
+            progress = (curLimit / 10).coerceIn(0, 14)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
+                    val kmh = prog * 10
+                    AppConfig.setSpeedLimitKmh(ctx, kmh)
+                    speedLimitLabel.text = "Highway Over-Speed Alert: ${if (kmh == 0) "OFF" else "$kmh km/h"}"
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+
+        // 5. Map Engine Selector (Lightweight Native First!)
+        addLabel("Map Engine (Lightweight Native)")
         box.addView(Switch(ctx).apply {
             text = "Auto-Unload Previous Map Cache"
             setTextColor(p.textPrimary)
@@ -531,18 +600,16 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(if (AppConfig.getMapProvider(ctx) == mp) p.onPrimary else p.textPrimary)
                 setOnClickListener {
                     AppConfig.setMapProvider(ctx, mp)
-                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyMapProvider(mp)
+                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyMapProvider(mp, forceReload = true)
                     Toast.makeText(ctx, "Loaded: ${mp.label}", Toast.LENGTH_SHORT).show()
                     dialog.dismiss()
-                    if (mp != MapProvider.GOOGLE_MAPS || AppConfig.isGoogleLoggedIn(ctx)) {
-                        showSettingsDialog()
-                    }
+                    showSettingsDialog()
                 }
             }
             box.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 6 })
         }
 
-        // 6. Auto Wi-Fi / Phone Hotspot GPS Capture (ON by default)
+        // 6. Auto Wi-Fi / Phone Hotspot GPS Capture
         box.addView(Switch(ctx).apply {
             text = "Auto Wi-Fi & Phone Hotspot GPS Capture"
             setTextColor(p.textPrimary)
@@ -554,20 +621,20 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // 7. Single Unified microG / Google Login (Maps + YouTube + YT Music)
-        addLabel("Single microG Login (Maps + YouTube + YT Music)")
+        // 7. Native microG Login (ReVanced / Morphe Style — Zero WebView!)
+        addLabel("microG Login (YouTube + Music)")
         val microG = GoogleAuthManager.detectMicroG(ctx)
         val loggedIn = AppConfig.isGoogleLoggedIn(ctx)
         val accName = AppConfig.getGoogleAccountName(ctx)
+        val hasOAuth = AppConfig.getMicroGOAuthToken(ctx).isNotBlank()
         val loginStatus = TextView(ctx).apply {
             text = buildString {
-                append(if (microG.installed) "microG: ${microG.label}\n" else "microG: Not installed (Unified Web Login)\n")
+                append(if (microG.installed) "microG: ${microG.label}\n" else "microG: Not installed\n")
                 append(
-                    if (loggedIn) {
-                        if (accName.isNotBlank()) "Signed In: $accName (Maps + YT + YT Music)"
-                        else "Signed In: Active for Maps + YT + YT Music"
-                    } else {
-                        "Not Signed In (1 login covers Maps, YouTube & YT Music)"
+                    when {
+                        hasOAuth && accName.isNotBlank() -> "Signed In (OAuth2): $accName"
+                        loggedIn && accName.isNotBlank() -> "Account Linked: $accName"
+                        else -> "Not Signed In (Native microG OAuth2 — zero WebView)"
                     }
                 )
             }
@@ -576,13 +643,13 @@ class MainActivity : AppCompatActivity() {
         }
         val authBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         val btnGoogleLogin = Button(ctx).apply {
-            text = if (loggedIn) "Re-Sync microG Login" else "Sign in via microG"
+            text = if (loggedIn) "Switch / Refresh microG" else "Sign in via microG"
             isAllCaps = false
             background = AppConfig.roundedBg(ctx, p.primary, 16)
             setTextColor(p.onPrimary)
             setOnClickListener {
                 dialog.dismiss()
-                requestUnifiedMicroGLogin("Maps + YouTube + YT Music")
+                requestNativeMicroGLogin()
             }
         }
         authBtnRow.addView(btnGoogleLogin, LinearLayout.LayoutParams(0, -2, 1f))
@@ -594,7 +661,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(p.textPrimary)
                 setOnClickListener {
                     GoogleAuthManager.signOutAll(ctx)
-                    Toast.makeText(ctx, "Signed out from Maps, YouTube & YT Music", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "Signed out from microG session", Toast.LENGTH_SHORT).show()
                     dialog.dismiss()
                     showSettingsDialog()
                 }

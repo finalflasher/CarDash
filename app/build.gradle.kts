@@ -11,8 +11,8 @@ android {
         applicationId = "com.car.dash"
         minSdk = 28
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.5.0"
+        versionCode = 9
+        versionName = "1.6.0"
     }
 
     signingConfigs {
@@ -59,10 +59,10 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Lightweight 2D Map (osmdroid — OSM, OpenTopo, Google Maps Lite Tiles)
+    // Lightweight 2D Map (osmdroid — Google Live Traffic, Google Satellite, OSM, OpenTopo)
     implementation("org.osmdroid:osmdroid-android:6.1.18")
 
-    // Media3 ExoPlayer (YouTube + YT Music + Kino Fast DASH + HLS + OkHttpDataSource)
+    // Media3 ExoPlayer (YouTube + Music + Kino Fast DASH + HLS + OkHttpDataSource + Session)
     val media3 = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
@@ -71,7 +71,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
 
-    // NewPipeExtractor v0.26.1 (2026 YouTube fixes) + OkHttp
+    // NewPipeExtractor v0.26.1 + OkHttp
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
