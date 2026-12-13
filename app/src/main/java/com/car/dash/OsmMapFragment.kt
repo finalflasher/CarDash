@@ -72,7 +72,9 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
+import org.osmdroid.views.Projection
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Overlay
 import org.osmdroid.views.overlay.Polyline
 import org.osmdroid.views.overlay.mylocation.IMyLocationConsumer
 import org.osmdroid.views.overlay.mylocation.IMyLocationProvider
@@ -158,7 +160,9 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var mapViewportContainer: FrameLayout
     private lateinit var mapView: MapView
     private lateinit var horizonFadeView: View
-    private lateinit var car3DChaseOverlay: Car3DChaseOverlayView
+    private lateinit var car3DRoadRenderer: Car3DRoadRenderer
+    private var car3DMapOverlay: Overlay? = null
+    private val carGeoScratch = GeoPoint(0.0, 0.0)
     private var webMapView: WebView? = null
     private lateinit var speedText: TextView
     private lateinit var unitText: TextView
@@ -296,8 +300,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     fun reloadCarAvatar() {
         if (!isAdded || myLocationOverlay == null) return
         val ctx = requireContext()
-        if (::car3DChaseOverlay.isInitialized) {
-            car3DChaseOverlay.refreshAppearance(ctx)
+        if (::car3DRoadRenderer.isInitialized) {
+            car3DRoadRenderer.refreshAppearance(ctx)
         }
         if (isNavigating && !isOverviewMode) {
             applyNav3DTiltMode(AppConfig.isNav3DTiltEnabled(ctx))
@@ -462,11 +466,57 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         myLocationOverlay = MyLocationNewOverlay(unifiedLocationProvider, mapView).apply {
+            setDrawAccuracyEnabled(false)
             enableMyLocation()
             enableFollowLocation()
         }
         applyFlatMapCarBitmap()
         mapView.overlays.add(myLocationOverlay)
+
+        // Same-Universe 3D Car Overlay: drawn DIRECTLY inside MapView's own Canvas + Projection
+        // so car and road tiles share the exact same transform matrix (0.000px drift on pan/fling/zoom/rotate/tilt!)
+        car3DRoadRenderer = Car3DRoadRenderer(ctx)
+        val carOverlay = object : Overlay() {
+            override fun draw(canvas: Canvas, projection: Projection) {
+                if (!isAdded || !is3DChaseActive || !mapView.isVisible || !car3DRoadRenderer.active) return
+                val w = mapView.width
+                val h = mapView.height
+                if (w <= 0 || h <= 0) return
+
+                carGeoScratch.setCoords(currentLat, currentLon)
+                projection.toPixels(carGeoScratch, carProjPt)
+                val px = carProjPt.x.toFloat()
+                val py = carProjPt.y.toFloat()
+
+                // Rotation-safe viewport cull so car never disappears near rotated corners
+                val halfW = w * 0.5f
+                val halfH = h * 0.5f
+                val maxDist = kotlin.math.hypot(halfW.toDouble(), halfH.toDouble()).toFloat() + 220f
+                if (abs(px - halfW) > maxDist || abs(py - halfH) > maxDist) return
+
+                val density = resources.displayMetrics.density
+                val mapScale = mapView.scaleX.coerceAtLeast(0.5f)
+                val realCarLenPx = projection.metersToPixels(5.0f)
+                val minPx = (13f * density) / mapScale
+                val maxPx = (44f * density) / mapScale
+                val carScalePx = (realCarLenPx / 1.58f).coerceIn(minPx, maxPx)
+
+                val needsAnim = car3DRoadRenderer.drawOnRoadPlane(
+                    canvas = canvas,
+                    px = px,
+                    py = py,
+                    carScalePx = carScalePx,
+                    bearingDeg = currentBearing,
+                    mapOrientationDeg = mapView.mapOrientation,
+                    tiltDeg = mapView.rotationX
+                )
+                if (needsAnim) {
+                    mapView.postInvalidateOnAnimation()
+                }
+            }
+        }
+        car3DMapOverlay = carOverlay
+        mapView.overlays.add(carOverlay)
 
         horizonFadeView = View(ctx).apply {
             visibility = View.GONE
@@ -474,26 +524,18 @@ class OsmMapFragment : Fragment(), LocationListener {
             isFocusable = false
         }
 
-        car3DChaseOverlay = Car3DChaseOverlayView(ctx).apply {
-            visibility = View.GONE
-        }
-
         mapViewportContainer.addView(mapView, FrameLayout.LayoutParams(-1, -1))
         mapViewportContainer.addView(
             horizonFadeView,
             FrameLayout.LayoutParams(-1, AppConfig.dp(ctx, 110, false), Gravity.TOP)
         )
-        mapViewportContainer.addView(car3DChaseOverlay, FrameLayout.LayoutParams(-1, -1))
-        car3DChaseOverlay.anchorProvider = { computeRoadCarAnchor() }
 
         mapView.addMapListener(object : MapListener {
             override fun onScroll(event: ScrollEvent?): Boolean {
-                car3DChaseOverlay.invalidate()
                 scheduleGlassBackdropRefresh()
                 return false
             }
             override fun onZoom(event: ZoomEvent?): Boolean {
-                car3DChaseOverlay.invalidate()
                 scheduleGlassBackdropRefresh()
                 return false
             }
@@ -975,8 +1017,16 @@ class OsmMapFragment : Fragment(), LocationListener {
         return targetZoom to anchorY
     }
 
+    private fun bringCar3DOverlayToTop() {
+        if (!::mapView.isInitialized) return
+        car3DMapOverlay?.let { ov ->
+            mapView.overlays.remove(ov)
+            mapView.overlays.add(ov)
+        }
+    }
+
     private fun updateDynamicChaseAnchor(speedKmh: Int) {
-        if (!isAdded || !::mapView.isInitialized || !::car3DChaseOverlay.isInitialized) return
+        if (!isAdded || !::mapView.isInitialized || !::car3DRoadRenderer.isInitialized) return
         val chaseEngaged = is3DChaseActive && !isOverviewMode && (isNavigating || (myLocationOverlay?.isFollowLocationEnabled == true && userTiltDeg > 8f))
         if (!chaseEngaged) return
         val (_, desiredAnchorY) = computeDynamicChaseParams(speedKmh)
@@ -988,11 +1038,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         val offsetY = (pivotScreenY - h * 0.5f).roundToInt().coerceAtLeast(0)
         mapView.pivotY = pivotScreenY
         mapView.setMapCenterOffset(0, offsetY)
-        car3DChaseOverlay.setAnchorRatioY(activeAnchorYRatio)
+        mapView.invalidate()
     }
 
     private fun applyNav3DTiltMode(enable3DChase: Boolean) {
-        if (!isAdded || !::mapView.isInitialized || !::car3DChaseOverlay.isInitialized) return
+        if (!isAdded || !::mapView.isInitialized || !::car3DRoadRenderer.isInitialized) return
         val ctx = requireContext()
         val targetTilt = if (enable3DChase && mapView.isVisible && AppConfig.isNav3DTiltEnabled(ctx)) 42f else 0f
         userTiltDeg = targetTilt
@@ -1000,7 +1050,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun applyTiltAngle(tiltDeg: Float, animate: Boolean) {
-        if (!isAdded || !::mapView.isInitialized || !::car3DChaseOverlay.isInitialized) return
+        if (!isAdded || !::mapView.isInitialized || !::car3DRoadRenderer.isInitialized) return
         val ctx = requireContext()
         val clampedTilt = tiltDeg.coerceIn(0f, 55f)
         val use3DOverlay = mapView.isVisible && AppConfig.isNav3DTiltEnabled(ctx)
@@ -1035,8 +1085,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 .scaleX(targetScale)
                 .scaleY(targetScale)
                 .setDuration(dur)
+                .setUpdateListener { mapView.invalidate() }
                 .withEndAction {
-                    syncCarOverlayPosition()
+                    mapView.invalidate()
                     scheduleGlassBackdropRefresh(immediate = true)
                 }
                 .start()
@@ -1058,71 +1109,20 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (use3DOverlay) {
             val dot = getTransparentDot()
             myLocationOverlay?.apply {
+                setDrawAccuracyEnabled(false)
                 setDirectionArrow(dot, dot)
                 setPersonAnchor(0.5f, 0.5f)
                 setDirectionAnchor(0.5f, 0.5f)
             }
-            car3DChaseOverlay.setAnchorRatioY(anchorYRatio)
-            car3DChaseOverlay.refreshAppearance(ctx)
-            car3DChaseOverlay.setChaseActive(true)
-            car3DChaseOverlay.updateTelemetry(currentSpeedKmh, 0f)
-            syncCarOverlayPosition()
+            car3DRoadRenderer.refreshAppearance(ctx)
+            car3DRoadRenderer.setActive(true)
+            car3DRoadRenderer.updateTelemetry(currentSpeedKmh, 0f)
+            bringCar3DOverlayToTop()
         } else {
-            car3DChaseOverlay.setChaseActive(false)
+            car3DRoadRenderer.setActive(false)
             applyFlatMapCarBitmap()
         }
         mapView.invalidate()
-    }
-
-    private fun computeRoadCarAnchor(): Car3DChaseOverlayView.RoadCarAnchor? {
-        if (!isAdded || !::mapView.isInitialized || !is3DChaseActive || !mapView.isVisible) return null
-        val w = mapView.width
-        val h = mapView.height
-        if (w <= 0 || h <= 0) return null
-
-        val geoPt = GeoPoint(currentLat, currentLon)
-        mapView.projection.toPixels(geoPt, carProjPt)
-
-        // Exact closed-form Android RenderNode perspective transform matching mapView.rotationX + scaleX/Y
-        val px = carProjPt.x.toFloat()
-        val py = carProjPt.y.toFloat()
-        val pivX = mapView.pivotX
-        val pivY = mapView.pivotY
-        val rotX = mapView.rotationX
-        val sc = mapView.scaleX.coerceAtLeast(0.5f)
-        val camDistPx = mapView.cameraDistance.coerceAtLeast(1000f)
-
-        val dx = (px - pivX) * sc
-        val dy = (py - pivY) * sc
-        val rad = Math.toRadians(rotX.toDouble())
-        val y3d = (dy * cos(rad)).toFloat()
-        val z3d = (-dy * sin(rad)).toFloat()
-        val persp = camDistPx / (camDistPx + z3d).coerceAtLeast(200f)
-
-        val screenX = pivX + dx * persp
-        val screenY = pivY + y3d * persp
-
-        // True road-lane scale using osmdroid's own exact metersToPixels()
-        val density = resources.displayMetrics.density
-        val realCarLenPx = mapView.projection.metersToPixels(5.0f) * sc * persp
-        val roadCarScalePx = (realCarLenPx / 1.66f).coerceIn(11f * density, 44f * density)
-
-        val screenYaw = ((currentBearing + mapView.mapOrientation) % 360f + 360f) % 360f
-        return Car3DChaseOverlayView.RoadCarAnchor(
-            screenX = screenX,
-            screenY = screenY,
-            scalePx = roadCarScalePx,
-            yawDeg = screenYaw,
-            tiltDeg = rotX
-        )
-    }
-
-    private fun syncCarOverlayPosition() {
-        if (isAdded && ::car3DChaseOverlay.isInitialized && is3DChaseActive) {
-            computeRoadCarAnchor()?.let { a ->
-                car3DChaseOverlay.setRoadAnchor(a.screenX, a.screenY, a.scalePx, a.yawDeg, a.tiltDeg)
-            }
-        }
     }
 
     private fun openSystemLocationSettings() {
@@ -1339,6 +1339,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             stopMarkers.add(m)
             mapView.overlays.add(m)
         }
+        bringCar3DOverlayToTop()
     }
 
     private fun updateViaStopBar() {
@@ -1865,6 +1866,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             mapView.overlays.remove(it)
             mapView.overlays.add(it)
         }
+        bringCar3DOverlayToTop()
         mapView.invalidate()
     }
 
@@ -1951,6 +1953,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
             }
             mapView.overlays.add(destMarker)
+            bringCar3DOverlayToTop()
 
             if (routes.isNotEmpty()) {
                 previewRoutes = routes
@@ -2380,10 +2383,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         updateGpsBadgeUi()
 
-        // Feed real GPS speed & turn delta directly to 3D Car Chase Overlay (pullback + particles + body lean)
-        if (::car3DChaseOverlay.isInitialized && is3DChaseActive) {
-            car3DChaseOverlay.updateTelemetry(currentSpeedKmh, if (currentSpeedKmh >= 4) bearingDelta else 0f)
-            syncCarOverlayPosition()
+        // Feed real GPS speed & turn delta directly to Same-Plane 3D Road Car Overlay
+        if (::car3DRoadRenderer.isInitialized && is3DChaseActive) {
+            car3DRoadRenderer.updateTelemetry(currentSpeedKmh, if (currentSpeedKmh >= 4) bearingDelta else 0f)
+            if (::mapView.isInitialized && mapView.isVisible) mapView.invalidate()
         }
 
         refreshRoadSpeedLimitIfNeeded(lat, lon)
@@ -2628,7 +2631,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 CustomZoomButtonsController.Visibility.NEVER
         )
         applyMapTileTheme()
-        if (::car3DChaseOverlay.isInitialized) car3DChaseOverlay.refreshAppearance(ctx)
+        if (::car3DRoadRenderer.isInitialized) car3DRoadRenderer.refreshAppearance(ctx)
         if (!is3DChaseActive) applyFlatMapCarBitmap()
         mapView.invalidate()
 
@@ -2925,8 +2928,9 @@ class OsmMapFragment : Fragment(), LocationListener {
     override fun onResume() {
         super.onResume()
         if (mapView.isVisible) mapView.onResume()
-        if (::car3DChaseOverlay.isInitialized && is3DChaseActive) {
-            car3DChaseOverlay.setChaseActive(true)
+        if (::car3DRoadRenderer.isInitialized && is3DChaseActive) {
+            car3DRoadRenderer.setActive(true)
+            mapView.invalidate()
         }
         val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
         if (lm != null && lm.isLocationEnabled && !locationListenersActive) {
@@ -2940,8 +2944,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     override fun onPause() {
         super.onPause()
         mapView.onPause()
-        if (::car3DChaseOverlay.isInitialized) {
-            car3DChaseOverlay.setChaseActive(false)
+        if (::car3DRoadRenderer.isInitialized) {
+            car3DRoadRenderer.setActive(false)
         }
     }
 

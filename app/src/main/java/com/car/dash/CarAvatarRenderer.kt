@@ -811,12 +811,13 @@ object CarAvatarRenderer {
 }
 
 /**
- * Real-time 60fps 3D Rear-Chase Car Overlay with:
- * - Speed-Dynamic Chase Camera (close at low speed, pulls smoothly farther back as speed rises).
- * - GPS Speed-Driven Tire Dirt/Dust & Exhaust Smoke.
- * - Automatic Idle Sleep when stationary (0 km/h & no active particles) -> saves CPU/GPU & battery!
+ * Vektor v2.3.1 Same-Plane 3D Road Car Renderer:
+ * - Draws directly inside MapView's own Canvas (via osmdroid Overlay) at exact GPS pixel (px, py).
+ * - Mathematically 0.000px drift during pan, fling, pinch-zoom, mapOrientation rotation, and RenderNode 3D tilt!
+ * - Ground contact center (0, 0, 0) projects identically to (px, py) with screen-aligned 3D camera + tilt compensation.
+ * - Speed-Dynamic Chase Camera pullback + GPS-driven wake particles + zero idle CPU when stationary.
  */
-class Car3DChaseOverlayView(ctx: Context) : View(ctx) {
+class Car3DRoadRenderer(ctx: Context) {
 
     private data class Particle(
         var x: Float,
@@ -834,8 +835,11 @@ class Car3DChaseOverlayView(ctx: Context) : View(ctx) {
     )
 
     private val particles = ArrayList<Particle>(96)
-    private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+    private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
 
     private var style: CarAvatarStyle = AppConfig.getCarAvatarStyle(ctx)
     private var paintColor: CarPaintColor = AppConfig.getCarPaintColor(ctx)
@@ -847,34 +851,14 @@ class Car3DChaseOverlayView(ctx: Context) : View(ctx) {
     private var targetSteerDeg: Float = 0f
     private var smoothSteerDeg: Float = 0f
     private var isBraking: Boolean = false
-    private var anchorRatioY: Float = 0.64f
-
-    data class RoadCarAnchor(
-        val screenX: Float,
-        val screenY: Float,
-        val scalePx: Float,
-        val yawDeg: Float,
-        val tiltDeg: Float
-    )
-
-    var anchorProvider: (() -> RoadCarAnchor?)? = null
-    private var roadScreenX: Float = -1f
-    private var roadScreenY: Float = -1f
-    private var roadScalePx: Float = -1f
-    private var roadYawDeg: Float = 0f
-    private var camTiltDeg: Float = 0f
 
     private var lastFrameNs: Long = 0L
     private var dustEmitAccum: Float = 0f
     private var exhaustEmitAccum: Float = 0f
-    private var activeAnimRunning: Boolean = false
-
     private var lastAnchor: CarAvatarRenderer.ProjectedAnchor? = null
 
-    init {
-        isClickable = false
-        isFocusable = false
-    }
+    var active: Boolean = false
+        private set
 
     fun refreshAppearance(ctx: Context) {
         style = AppConfig.getCarAvatarStyle(ctx)
@@ -882,21 +866,16 @@ class Car3DChaseOverlayView(ctx: Context) : View(ctx) {
         particlesEnabled = AppConfig.isCarParticlesEnabled(ctx)
         isNight = AppConfig.isNightNow(ctx)
         if (!particlesEnabled) particles.clear()
-        invalidate()
     }
 
-    fun setAnchorRatioY(ratioY: Float) {
-        anchorRatioY = ratioY.coerceIn(0.45f, 0.80f)
-        invalidate()
-    }
-
-    fun setRoadAnchor(screenX: Float, screenY: Float, scalePx: Float, yawDeg: Float, tiltDeg: Float) {
-        roadScreenX = screenX
-        roadScreenY = screenY
-        roadScalePx = scalePx
-        roadYawDeg = yawDeg
-        camTiltDeg = tiltDeg.coerceIn(0f, 55f)
-        if (visibility == VISIBLE) invalidate()
+    fun setActive(enabled: Boolean) {
+        active = enabled
+        if (enabled) {
+            lastFrameNs = System.nanoTime()
+        } else {
+            particles.clear()
+            lastAnchor = null
+        }
     }
 
     fun updateTelemetry(speedKmh: Int, bearingDeltaDeg: Float) {
@@ -904,44 +883,22 @@ class Car3DChaseOverlayView(ctx: Context) : View(ctx) {
         isBraking = (targetSpeedKmh - sp) > 3.5f && sp < targetSpeedKmh
         targetSpeedKmh = sp
         targetSteerDeg = (bearingDeltaDeg * 0.45f).coerceIn(-14f, 14f)
-        if (visibility == VISIBLE) {
-            if (sp >= 1f || abs(targetSteerDeg) > 0.3f || particles.isNotEmpty()) {
-                startLoopIfNeeded()
-            } else {
-                invalidate()
-            }
-        }
     }
 
-    fun setChaseActive(active: Boolean) {
-        visibility = if (active) VISIBLE else GONE
-        if (active) {
-            lastFrameNs = System.nanoTime()
-            if (targetSpeedKmh >= 1f || particles.isNotEmpty()) startLoopIfNeeded() else invalidate()
-        } else {
-            activeAnimRunning = false
-            particles.clear()
-        }
-    }
-
-    private fun startLoopIfNeeded() {
-        if (!activeAnimRunning && visibility == VISIBLE) {
-            activeAnimRunning = true
-            lastFrameNs = System.nanoTime()
-            postInvalidateOnAnimation()
-        }
-    }
-
-    override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
-        activeAnimRunning = false
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 1f || h <= 1f) return
+    /**
+     * Draws the 3D car directly on MapView's canvas at exact GPS pixel (px, py).
+     * Returns true if another animation frame is needed (car moving, steering, or particles alive).
+     */
+    fun drawOnRoadPlane(
+        canvas: Canvas,
+        px: Float,
+        py: Float,
+        carScalePx: Float,
+        bearingDeg: Float,
+        mapOrientationDeg: Float,
+        tiltDeg: Float
+    ): Boolean {
+        if (!active) return false
 
         val nowNs = System.nanoTime()
         val dt = if (lastFrameNs == 0L) 0.016f else ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
@@ -953,33 +910,31 @@ class Car3DChaseOverlayView(ctx: Context) : View(ctx) {
         targetSteerDeg *= (1f - dt * 2.4f).coerceIn(0f, 1f)
         if (abs(smoothSteerDeg) < 0.12f && abs(targetSteerDeg) < 0.12f) smoothSteerDeg = 0f
 
-        anchorProvider?.invoke()?.let { a ->
-            roadScreenX = a.screenX
-            roadScreenY = a.screenY
-            roadScalePx = a.scalePx
-            roadYawDeg = a.yawDeg
-            camTiltDeg = a.tiltDeg.coerceIn(0f, 55f)
-        }
-
-        val margin = 160f
-        if (roadScalePx > 0f && (roadScreenX < -margin || roadScreenX > w + margin || roadScreenY < -margin || roadScreenY > h + margin)) {
-            if (shouldContinueAnimLoop()) postInvalidateOnAnimation() else activeAnimRunning = false
-            return
-        }
-
-        val cx = if (roadScalePx > 0f) roadScreenX else w * 0.5f
-        val cy = if (roadScalePx > 0f) roadScreenY else h * anchorRatioY
-        val carScale = if (roadScalePx > 4f) roadScalePx else min(w, h) * 0.11f
-        val totalYawDeg = roadYawDeg + smoothSteerDeg
+        val clampedTilt = tiltDeg.coerceIn(0f, 55f)
+        val cosTilt = cos(Math.toRadians(clampedTilt.toDouble())).toFloat().coerceAtLeast(0.50f)
+        val screenYawDeg = ((bearingDeg + mapOrientationDeg) % 360f + 360f) % 360f
+        val totalYawDeg = screenYawDeg + smoothSteerDeg
         val totalYawRad = Math.toRadians(totalYawDeg.toDouble()).toFloat()
         val backX = -sin(totalYawRad)
         val backY = cos(totalYawRad)
         val rightX = cos(totalYawRad)
         val rightY = sin(totalYawRad)
 
-        // 1. Particles BEHIND car (emitted when moving so parked car uses zero idle CPU!)
+        canvas.save()
+        // 1. Move local origin (0, 0) to exact road-plane GPS pixel (px, py)
+        canvas.translate(px, py)
+        // 2. Undo mapOrientation ONLY around (0, 0) so the 3D chase camera always looks from
+        //    the bottom of the screen while (0, 0) remains invariant at (px, py)
+        canvas.rotate(-mapOrientationDeg)
+        // 3. Compensate MapView's GPU rotationX vertical foreshortening around (0, 0) so the car
+        //    stands upright in crisp 3D while its ground point stays nailed to (px, py)
+        if (clampedTilt > 1f) {
+            canvas.scale(1f, 1f / cosTilt)
+        }
+
+        // 1. Wake particles (exhaust + tire dust) in car-local coordinates around (0, 0)
         if (particlesEnabled && style != CarAvatarStyle.ARROW) {
-            stepAndEmitParticles(dt, carScale, backX, backY, rightX, rightY)
+            stepAndEmitParticles(dt, carScalePx, backX, backY, rightX, rightY)
             if (particles.isNotEmpty()) drawParticles(canvas)
         }
 
@@ -987,41 +942,44 @@ class Car3DChaseOverlayView(ctx: Context) : View(ctx) {
         if (particlesEnabled && smoothSpeedKmh > 45f) {
             val intensity = ((smoothSpeedKmh - 45f) / 75f).coerceIn(0f, 1f)
             streakPaint.color = Color.argb((intensity * 85).toInt(), 226, 232, 240)
-            streakPaint.strokeWidth = (carScale * 0.022f).coerceAtLeast(1.4f)
+            streakPaint.strokeWidth = (carScalePx * 0.022f).coerceAtLeast(1.4f)
             val phase = ((nowNs / 1_000_000L) % 240L) / 240f
             for (side in listOf(-1f, 1f)) {
-                val latOff = side * carScale * (0.62f + 0.12f * phase)
-                val backOff = carScale * (0.12f + phase * 0.62f)
-                val sx = cx + rightX * latOff + backX * backOff
-                val sy = cy + rightY * latOff + backY * backOff
-                val len = carScale * (0.20f + intensity * 0.22f)
-                canvas.drawLine(sx, sy, sx + backX * len + rightX * (side * carScale * 0.04f), sy + backY * len + rightY * (side * carScale * 0.04f), streakPaint)
+                val latOff = side * carScalePx * (0.62f + 0.12f * phase)
+                val backOff = carScalePx * (0.12f + phase * 0.62f)
+                val sx = rightX * latOff + backX * backOff
+                val sy = rightY * latOff + backY * backOff
+                val len = carScalePx * (0.20f + intensity * 0.22f)
+                canvas.drawLine(
+                    sx, sy,
+                    sx + backX * len + rightX * (side * carScalePx * 0.04f),
+                    sy + backY * len + rightY * (side * carScalePx * 0.04f),
+                    streakPaint
+                )
             }
         }
 
-        // 3. Speed-Dynamic 3D Rear-Chase Camera:
-        // Close behind car at low speeds (0.86x), smoothly pulling back (up to 1.22x) as speed rises!
+        // 3. Speed-Dynamic 3D Rear-Chase Camera with camTarget locked strictly at (0, 0, 0)
+        //    so world (0, 0, 0) projects mathematically to (0, 0) == exact road pixel (px, py)!
         val mesh = CarAvatarRenderer.getMesh(style)
         val pitchAccel = ((targetSpeedKmh - smoothSpeedKmh) * 0.18f).coerceIn(-3.5f, 3.5f)
         val rollTurn = (smoothSteerDeg * 0.32f).coerceIn(-5f, 5f)
-        val tiltT = (camTiltDeg / 55f).coerceIn(0f, 1f)
+        val tiltT = (clampedTilt / 55f).coerceIn(0f, 1f)
         val speedPullback = ((smoothSpeedKmh - 12f) / 78f).coerceIn(0f, 1f)
-        val distMult = 0.86f + speedPullback * 0.36f
-        val camY = (5.40f + (2.25f - 5.40f) * tiltT) * distMult
-        val camZ = (-0.35f + (-4.95f - (-0.35f)) * tiltT) * distMult
-        val tgtZ = 0.05f + (0.40f + speedPullback * 0.35f) * tiltT
-        val tgtY = 0.20f + 0.32f * tiltT
+        val distMult = 0.88f + speedPullback * 0.34f
+        val camY = (5.40f + (2.40f - 5.40f) * tiltT) * distMult
+        val camZ = (-0.35f + (-4.85f - (-0.35f)) * tiltT) * distMult
 
         lastAnchor = CarAvatarRenderer.drawMesh3D(
             canvas = canvas,
             mesh = mesh,
             paintColor = paintColor,
-            centerX = cx,
-            centerY = cy,
-            scalePx = carScale,
+            centerX = 0f,
+            centerY = 0f,
+            scalePx = carScalePx,
             camPos = CarAvatarRenderer.Vec3(0f, camY, camZ),
-            camTarget = CarAvatarRenderer.Vec3(0f, tgtY, tgtZ),
-            yawDeg = roadYawDeg + smoothSteerDeg,
+            camTarget = CarAvatarRenderer.Vec3(0f, 0f, 0f),
+            yawDeg = totalYawDeg,
             pitchDeg = pitchAccel,
             rollDeg = rollTurn,
             isNight = isNight,
@@ -1029,15 +987,8 @@ class Car3DChaseOverlayView(ctx: Context) : View(ctx) {
             drawHeadlightBeams = true
         )
 
-        if (shouldContinueAnimLoop()) {
-            postInvalidateOnAnimation()
-        } else {
-            activeAnimRunning = false
-        }
-    }
+        canvas.restore()
 
-    private fun shouldContinueAnimLoop(): Boolean {
-        if (!activeAnimRunning || visibility != VISIBLE) return false
         return smoothSpeedKmh >= 0.8f || targetSpeedKmh >= 0.8f ||
             abs(smoothSteerDeg) >= 0.2f || abs(targetSteerDeg) >= 0.2f ||
             particles.isNotEmpty()
