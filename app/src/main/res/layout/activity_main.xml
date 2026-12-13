@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootFrame"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_root"
+    android:keepScreenOn="true">
+
+    <LinearLayout
+        android:id="@+id/mainRow"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:padding="10dp">
+
+        <!-- Left Dock (Clean: Clock, Split, Map, Media, Settings, Collapse) -->
+        <ScrollView
+            android:id="@+id/leftDock"
+            android:layout_width="76dp"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="8dp"
+            android:clipToOutline="true"
+            android:elevation="6dp"
+            android:fillViewport="true"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/dockContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingVertical="14dp"
+                android:paddingHorizontal="6dp">
+
+                <TextClock
+                    android:id="@+id/dockClock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:format12Hour="hh:mm"
+                    android:textColor="@color/text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <ImageButton
+                    android:id="@+id/btnSplit"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="12dp"
+                    android:contentDescription="Split View"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_split" />
+
+                <ImageButton
+                    android:id="@+id/btnMapOnly"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:contentDescription="Map Only"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_map" />
+
+                <ImageButton
+                    android:id="@+id/btnMediaOnly"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:contentDescription="Media Only"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_media" />
+
+                <ImageButton
+                    android:id="@+id/btnSettings"
+                    android:layout_width="52dp"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="8dp"
+                    android:contentDescription="Settings"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_settings" />
+
+                <ImageButton
+                    android:id="@+id/btnHideDock"
+                    android:layout_width="52dp"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="10dp"
+                    android:contentDescription="Collapse Dock"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_chevron_left" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- Split-Screen Container -->
+        <LinearLayout
+            android:id="@+id/splitRoot"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:orientation="horizontal">
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/panelA"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="55"
+                android:background="@drawable/bg_card_rounded"
+                android:clipToOutline="true"
+                android:elevation="4dp"
+                android:layoutDirection="ltr" />
+
+            <FrameLayout
+                android:id="@+id/splitDivider"
+                android:layout_width="18dp"
+                android:layout_height="match_parent"
+                android:clickable="true"
+                android:focusable="true">
+
+                <View
+                    android:id="@+id/dividerHandle"
+                    android:layout_width="5dp"
+                    android:layout_height="68dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_pill_handle" />
+            </FrameLayout>
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/panelB"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="45"
+                android:background="@drawable/bg_card_rounded"
+                android:clipToOutline="true"
+                android:elevation="4dp"
+                android:layoutDirection="ltr" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Floating Mini-Player Pill (visible only in Map-Only mode when media is active) -->
+    <LinearLayout
+        android:id="@+id/miniPlayerPill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="18dp"
+        android:layout_marginBottom="18dp"
+        android:elevation="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/miniPlayerTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxWidth="180dp"
+            android:maxLines="1"
+            android:paddingEnd="10dp"
+            android:text="Playing..."
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnMiniPrev"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:contentDescription="Prev"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_prev" />
+
+        <ImageButton
+            android:id="@+id/btnMiniPlayPause"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginHorizontal="6dp"
+            android:contentDescription="Play Pause"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_pause" />
+
+        <ImageButton
+            android:id="@+id/btnMiniNext"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:contentDescription="Next"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_next" />
+    </LinearLayout>
+
+    <!-- Easy-Tap Floating Dock Re-Open Button -->
+    <ImageButton
+        android:id="@+id/edgePill"
+        android:layout_width="34dp"
+        android:layout_height="72dp"
+        android:layout_gravity="start|center_vertical"
+        android:layout_marginStart="6dp"
+        android:contentDescription="Open Dock"
+        android:elevation="10dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_chevron_right"
+        android:visibility="gone" />
+
+    <!-- Fullscreen Video Overlay -->
+    <FrameLayout
+        android:id="@+id/fullscreenContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:elevation="20dp"
+        android:visibility="gone" />
+
+</FrameLayout>

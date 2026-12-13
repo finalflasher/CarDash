@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_root">#0E1218</color>
+    <color name="bg_card">#171C26</color>
+    <color name="bg_card_elevated">#232A38</color>
+    <color name="accent_blue">#A8C7FA</color>
+    <color name="text_primary">#E3E8F1</color>
+    <color name="text_secondary">#9AA5B8</color>
+</resources>
