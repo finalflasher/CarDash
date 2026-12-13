@@ -1,6 +1,7 @@
 package com.car.dash
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
@@ -12,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.RecognizerIntent
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -29,6 +31,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
+import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
@@ -38,6 +41,8 @@ class MainActivity : AppCompatActivity() {
     private var leftWeight = 55f
     private var swapped = false
     private var dimmerOn = false
+    private var dockOpen = false
+    private var dockAnimator: ValueAnimator? = null
     private var voiceCallback: ((String) -> Unit)? = null
 
     private lateinit var rootFrame: View
@@ -46,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var panelB: View
     private lateinit var divider: View
     private lateinit var leftDock: View
+    private lateinit var dockContent: LinearLayout
     private lateinit var dockClock: TextClock
     private lateinit var edgePill: View
     private lateinit var nightDimmerOverlay: View
@@ -61,10 +67,7 @@ class MainActivity : AppCompatActivity() {
         voiceCallback = null
     }
 
-    private val hideDockRunnable = Runnable {
-        leftDock.isVisible = false
-        edgePill.isVisible = true
-    }
+    private val hideDockRunnable = Runnable { animateDock(false) }
 
     private val autoThemeTick = object : Runnable {
         override fun run() {
@@ -88,6 +91,7 @@ class MainActivity : AppCompatActivity() {
         panelB = findViewById(R.id.panelB)
         divider = findViewById(R.id.splitDivider)
         leftDock = findViewById(R.id.leftDock)
+        dockContent = findViewById(R.id.dockContent)
         dockClock = findViewById(R.id.dockClock)
         edgePill = findViewById(R.id.edgePill)
         nightDimmerOverlay = findViewById(R.id.nightDimmerOverlay)
@@ -105,7 +109,6 @@ class MainActivity : AppCompatActivity() {
         applySplitState()
         applyGlobalAppearance()
 
-        // Edge pill: tap or swipe right to open dock
         var pillDownX = 0f
         edgePill.setOnTouchListener { _, ev ->
             when (ev.action) {
@@ -161,10 +164,9 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.btnHideDock).setOnClickListener {
             handler.removeCallbacks(hideDockRunnable)
-            hideDockRunnable.run()
+            animateDock(false)
         }
 
-        // Divider: drag to resize, double-tap to swap (ZERO detach -> MapView never blanks!)
         val dividerGesture = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 swapPanels()
@@ -175,7 +177,10 @@ class MainActivity : AppCompatActivity() {
         divider.setOnTouchListener { _, ev ->
             dividerGesture.onTouchEvent(ev)
             if (ev.action == MotionEvent.ACTION_MOVE && splitRoot.width > 0) {
-                val rawPct = ((ev.rawX / splitRoot.width.toFloat()) * 100f).coerceIn(25f, 75f)
+                val loc = IntArray(2)
+                splitRoot.getLocationOnScreen(loc)
+                val relX = (ev.rawX - loc[0]).coerceIn(0f, splitRoot.width.toFloat())
+                val rawPct = ((relX / splitRoot.width.toFloat()) * 100f).coerceIn(25f, 75f)
                 leftWeight = if (swapped) 100f - rawPct else rawPct
                 applySplitState()
             } else if (ev.action == MotionEvent.ACTION_UP) {
@@ -188,8 +193,39 @@ class MainActivity : AppCompatActivity() {
         handler.postDelayed(autoThemeTick, 60_000L)
     }
 
+    /**
+     * Smoothly animates Left Dock width (0 <-> targetWidth) so Map & Media panels
+     * automatically resize in real time instead of being covered.
+     */
+    private fun animateDock(open: Boolean) {
+        if (dockOpen == open && dockAnimator == null) return
+        dockOpen = open
+        dockAnimator?.cancel()
+
+        val targetWidth = if (open) AppConfig.dp(this, 76) else 0
+        val targetMargin = if (open) AppConfig.dp(this, 8, false) else 0
+        val lp = leftDock.layoutParams as LinearLayout.LayoutParams
+        val startWidth = lp.width.coerceAtLeast(0)
+
+        if (open) edgePill.isVisible = false
+
+        dockAnimator = ValueAnimator.ofInt(startWidth, targetWidth).apply {
+            duration = 260L
+            interpolator = FastOutSlowInInterpolator()
+            addUpdateListener { anim ->
+                val w = anim.animatedValue as Int
+                lp.width = w
+                lp.marginEnd = if (w > 0) targetMargin else 0
+                leftDock.layoutParams = lp
+                if (w == 0 && !open) {
+                    edgePill.isVisible = true
+                }
+            }
+            start()
+        }
+    }
+
     private fun applySplitState() {
-        // Flipping layoutDirection swaps panelA & panelB visually WITHOUT removing/detaching MapView
         splitRoot.layoutDirection = if (swapped) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         (panelA.layoutParams as LinearLayout.LayoutParams).weight = leftWeight
         (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f - leftWeight
@@ -220,7 +256,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Steering Wheel Controls (SWC) hardware media keys
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             val media = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
@@ -247,10 +282,37 @@ class MainActivity : AppCompatActivity() {
     private fun applyGlobalAppearance() {
         val p = AppConfig.getPalette(this)
         rootFrame.setBackgroundColor(p.bgRoot)
-        leftDock.setBackgroundColor(if (p.isDark) 0xF2141822.toInt() else 0xF2F8FAFC.toInt())
+        leftDock.background = AppConfig.roundedBg(this, p.surface, 22)
+
+        // Live Divider Width update
+        val divLp = divider.layoutParams as LinearLayout.LayoutParams
+        divLp.width = AppConfig.dp(this, AppConfig.getDividerWidthDp(this), applyUiScale = false)
+        divider.layoutParams = divLp
+
+        // Live Dock width update if open
+        if (dockOpen) {
+            val dockLp = leftDock.layoutParams as LinearLayout.LayoutParams
+            dockLp.width = AppConfig.dp(this, 76)
+            leftDock.layoutParams = dockLp
+        }
+
         dockClock.setTextColor(p.textPrimary)
-        dockClock.textSize = AppConfig.sp(this, 19f)
+        dockClock.textSize = AppConfig.sp(this, 17f)
         dockClock.typeface = AppConfig.getTypeface(this, extraBold = true)
+
+        val btnSize = AppConfig.dp(this, 52)
+        val btnH = AppConfig.dp(this, 44)
+        for (i in 1 until dockContent.childCount) {
+            val btn = dockContent.getChildAt(i) as? Button ?: continue
+            val isPrimary = btn.id == R.id.btnSplit
+            btn.background = AppConfig.roundedBg(this, if (isPrimary) p.primary else p.surfaceContainer, 16)
+            btn.setTextColor(if (isPrimary) p.onPrimary else p.textPrimary)
+            btn.textSize = AppConfig.sp(this, 16f)
+            val blp = btn.layoutParams as LinearLayout.LayoutParams
+            blp.width = btnSize
+            blp.height = btnH
+            btn.layoutParams = blp
+        }
 
         (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyAppearance()
         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
@@ -269,17 +331,17 @@ class MainActivity : AppCompatActivity() {
         fun addLabel(txt: String): TextView {
             val tv = TextView(ctx).apply {
                 text = txt
-                textSize = 15f
+                textSize = 14.5f
                 setTextColor(Color.WHITE)
-                setPadding(0, 14, 0, 4)
+                setPadding(0, 12, 0, 4)
             }
             box.addView(tv)
             return tv
         }
 
-        // 1. UI Scale Slider (75% - 140%)
+        // 1. Live UI Scale Slider
         val uiLabel = addLabel("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%")
-        val uiSeek = SeekBar(ctx).apply {
+        box.addView(SeekBar(ctx).apply {
             max = 65
             progress = ((AppConfig.getUiScale(ctx) - 0.75f) * 100).toInt()
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -292,12 +354,11 @@ class MainActivity : AppCompatActivity() {
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
-        }
-        box.addView(uiSeek)
+        })
 
-        // 2. Font Scale Slider (80% - 150%)
+        // 2. Live Font Scale Slider
         val fontLabel = addLabel("Font Scale: ${(AppConfig.getFontScale(ctx) * 100).toInt()}%")
-        val fontSeek = SeekBar(ctx).apply {
+        box.addView(SeekBar(ctx).apply {
             max = 70
             progress = ((AppConfig.getFontScale(ctx) - 0.80f) * 100).toInt()
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -310,13 +371,12 @@ class MainActivity : AppCompatActivity() {
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
-        }
-        box.addView(fontSeek)
+        })
 
-        // 3. Font Thickness Slider (Regular / Medium / Bold)
+        // 3. Live Font Thickness Slider
         val weightNames = arrayOf("Regular", "Medium", "Bold")
         val weightLabel = addLabel("Font Thickness: ${weightNames[AppConfig.getFontWeightLevel(ctx)]}")
-        val weightSeek = SeekBar(ctx).apply {
+        box.addView(SeekBar(ctx).apply {
             max = 2
             progress = AppConfig.getFontWeightLevel(ctx)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -328,10 +388,26 @@ class MainActivity : AppCompatActivity() {
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
-        }
-        box.addView(weightSeek)
+        })
 
-        // 4. Theme Mode (Auto / Dark / Light)
+        // 4. Live Divider / Border Gap Slider (8dp - 40dp)
+        val divLabel = addLabel("Divider Gap Width: ${AppConfig.getDividerWidthDp(ctx)}dp")
+        box.addView(SeekBar(ctx).apply {
+            max = 32
+            progress = AppConfig.getDividerWidthDp(ctx) - 8
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) {
+                    val dpVal = 8 + p
+                    AppConfig.setDividerWidthDp(ctx, dpVal)
+                    divLabel.text = "Divider Gap Width: ${dpVal}dp"
+                    applyGlobalAppearance()
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+
+        // 5. Material You Theme Mode (Live)
         addLabel("App & Map Theme")
         val themeRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         ThemeMode.entries.forEach { mode ->
@@ -341,14 +417,13 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     AppConfig.setThemeMode(ctx, mode)
                     applyGlobalAppearance()
-                    Toast.makeText(ctx, "Theme: ${mode.label}", Toast.LENGTH_SHORT).show()
                 }
             }
             themeRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
         }
         box.addView(themeRow)
 
-        // 5. Kino Album Link
+        // 6. Kino Album Link
         addLabel("Kino Google Photos Album URL")
         val kinoInput = EditText(ctx).apply {
             setText(AppConfig.getKinoAlbumUrl(ctx))
@@ -357,11 +432,11 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(kinoInput)
 
-        // 6. OTA App Updates (GitHub Releases)
+        // 7. OTA App Updates
         addLabel("App Updates (Current: v${AppConfig.APP_VERSION})")
         val updateStatus = TextView(ctx).apply {
             text = "Repo: ${AppConfig.GITHUB_REPO}"
-            setTextColor(0xFF94A3B8.toInt())
+            setTextColor(0xFF9AA5B8.toInt())
         }
         val updateProgress = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -400,20 +475,26 @@ class MainActivity : AppCompatActivity() {
         box.addView(updateProgress)
         box.addView(btnCheckUpdate)
 
-        AlertDialog.Builder(ctx)
-            .setTitle("CarDash Settings")
+        val dialog = AlertDialog.Builder(ctx)
+            .setTitle("CarDash Settings (Live Preview)")
             .setView(scroll)
-            .setPositiveButton("Save & Close") { _, _ ->
+            .setPositiveButton("Done") { _, _ ->
                 AppConfig.setKinoAlbumUrl(ctx, kinoInput.text.toString())
                 (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.reloadKinoFromConfig()
                 applyGlobalAppearance()
             }
-            .show()
+            .create()
+
+        dialog.show()
+        // Reduce background dim so user can see live UI/Font/Divider changes behind dialog
+        dialog.window?.apply {
+            setDimAmount(0.20f)
+            setGravity(Gravity.END or Gravity.CENTER_VERTICAL)
+        }
     }
 
     private fun showDock() {
-        leftDock.isVisible = true
-        edgePill.isVisible = false
+        animateDock(true)
         resetDockTimer()
     }
 
@@ -453,6 +534,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        dockAnimator?.cancel()
         handler.removeCallbacksAndMessages(null)
     }
 }

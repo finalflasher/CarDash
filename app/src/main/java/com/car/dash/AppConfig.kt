@@ -3,11 +3,12 @@ package com.car.dash
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import java.util.Calendar
 import kotlin.math.roundToInt
 
 enum class ThemeMode(val id: Int, val label: String) {
-    AUTO(0, "Auto (Time)"),
+    AUTO(0, "Auto"),
     DARK(1, "Dark"),
     LIGHT(2, "Light");
 
@@ -19,15 +20,17 @@ enum class ThemeMode(val id: Int, val label: String) {
 data class Palette(
     val isDark: Boolean,
     val bgRoot: Int,
-    val bgCard: Int,
-    val bgElevated: Int,
+    val surface: Int,
+    val surfaceContainer: Int,
+    val primary: Int,
+    val onPrimary: Int,
     val textPrimary: Int,
     val textSecondary: Int,
-    val accent: Int
+    val outline: Int
 )
 
 object AppConfig {
-    const val APP_VERSION = "1.1.1"
+    const val APP_VERSION = "1.2.0"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -45,6 +48,10 @@ object AppConfig {
     // 0 = Regular (400), 1 = Medium (500), 2 = Bold (700)
     fun getFontWeightLevel(ctx: Context): Int = prefs(ctx).getInt("font_weight", 1).coerceIn(0, 2)
     fun setFontWeightLevel(ctx: Context, level: Int) = prefs(ctx).edit().putInt("font_weight", level.coerceIn(0, 2)).apply()
+
+    // Divider width in dp (8dp to 40dp)
+    fun getDividerWidthDp(ctx: Context): Int = prefs(ctx).getInt("divider_dp", 18).coerceIn(8, 40)
+    fun setDividerWidthDp(ctx: Context, dpVal: Int) = prefs(ctx).edit().putInt("divider_dp", dpVal.coerceIn(8, 40)).apply()
 
     fun getTypeface(ctx: Context, extraBold: Boolean = false): Typeface {
         val weight = when (getFontWeightLevel(ctx)) {
@@ -64,36 +71,47 @@ object AppConfig {
             ThemeMode.LIGHT -> false
             ThemeMode.AUTO -> {
                 val cal = Calendar.getInstance()
-                val hour = cal.get(Calendar.HOUR_OF_DAY)
-                val min = cal.get(Calendar.MINUTE)
-                val minutes = hour * 60 + min
-                // Night: 6:30 PM (1110) to 6:00 AM (360)
-                minutes >= 1110 || minutes < 360
+                val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                minutes >= 1110 || minutes < 360 // 6:30 PM - 6:00 AM
             }
         }
     }
 
+    // Material You (Material 3) Tonal Palette
     fun getPalette(ctx: Context): Palette {
         return if (isNightNow(ctx)) {
             Palette(
                 isDark = true,
-                bgRoot = Color.parseColor("#0B0E14"),
-                bgCard = Color.parseColor("#141822"),
-                bgElevated = Color.parseColor("#1E2534"),
-                textPrimary = Color.parseColor("#F8FAFC"),
-                textSecondary = Color.parseColor("#94A3B8"),
-                accent = Color.parseColor("#3B82F6")
+                bgRoot = Color.parseColor("#0F131A"),
+                surface = Color.parseColor("#181D26"),
+                surfaceContainer = Color.parseColor("#242B38"),
+                primary = Color.parseColor("#A8C7FA"),
+                onPrimary = Color.parseColor("#062E6F"),
+                textPrimary = Color.parseColor("#E3E8F1"),
+                textSecondary = Color.parseColor("#9AA5B8"),
+                outline = Color.parseColor("#3B4558")
             )
         } else {
             Palette(
                 isDark = false,
-                bgRoot = Color.parseColor("#E2E8F0"),
-                bgCard = Color.parseColor("#F8FAFC"),
-                bgElevated = Color.parseColor("#E2E8F0"),
-                textPrimary = Color.parseColor("#0F172A"),
-                textSecondary = Color.parseColor("#475569"),
-                accent = Color.parseColor("#2563EB")
+                bgRoot = Color.parseColor("#EDF2FA"),
+                surface = Color.parseColor("#FFFFFF"),
+                surfaceContainer = Color.parseColor("#E1E8F5"),
+                primary = Color.parseColor("#1A73E8"),
+                onPrimary = Color.parseColor("#FFFFFF"),
+                textPrimary = Color.parseColor("#111827"),
+                textSecondary = Color.parseColor("#526075"),
+                outline = Color.parseColor("#CBD5E1")
             )
+        }
+    }
+
+    fun roundedBg(ctx: Context, color: Int, radiusDp: Int, strokeColor: Int = 0): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(color)
+            cornerRadius = dp(ctx, radiusDp, applyUiScale = false).toFloat()
+            if (strokeColor != 0) setStroke(dp(ctx, 1, false), strokeColor)
         }
     }
 
@@ -112,9 +130,6 @@ object AppConfig {
     fun getSavedPlace(ctx: Context, key: String, fallback: String): String =
         prefs(ctx).getString("place_$key", fallback).orEmpty().ifBlank { fallback }
 
-    fun setSavedPlace(ctx: Context, key: String, value: String) =
-        prefs(ctx).edit().putString("place_$key", value.trim()).apply()
-
     fun getResumePosition(ctx: Context, url: String): Long =
         prefs(ctx).getLong("resume_${url.hashCode()}", 0L)
 
@@ -130,7 +145,5 @@ object AppConfig {
         return (dpVal * density * scale).roundToInt()
     }
 
-    fun sp(ctx: Context, baseSp: Float): Float {
-        return baseSp * getFontScale(ctx)
-    }
+    fun sp(ctx: Context, baseSp: Float): Float = baseSp * getFontScale(ctx)
 }

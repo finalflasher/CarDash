@@ -55,7 +55,6 @@ class MediaHubFragment : Fragment() {
         val ctx = requireContext()
 
         player = ExoPlayer.Builder(ctx).build().apply {
-            // Hindi audio priority for Kino movies
             trackSelectionParameters = trackSelectionParameters
                 .buildUpon()
                 .setPreferredAudioLanguages("hi", "hin", "en")
@@ -64,10 +63,8 @@ class MediaHubFragment : Fragment() {
 
         mediaRoot = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 8))
         }
 
-        // Responsive Top Tab Bar (YT Music | YouTube | Kino | Fullscreen)
         val tabBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -77,23 +74,21 @@ class MediaHubFragment : Fragment() {
         btnKino = makeCompactBtn(ctx, "Kino") { switchTab(MediaSourceType.KINO) }
         btnFull = makeCompactBtn(ctx, "⛶") { toggleFullscreen() }
 
-        val gap = AppConfig.dp(ctx, 6)
+        val gap = AppConfig.dp(ctx, 6, false)
         tabBar.addView(btnMusic, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap })
         tabBar.addView(btnYt, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap })
         tabBar.addView(btnKino, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap })
         tabBar.addView(btnFull, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // Responsive Search / Album Link Bar + Voice Mic
         val searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, AppConfig.dp(ctx, 6), 0, AppConfig.dp(ctx, 6))
+            setPadding(0, AppConfig.dp(ctx, 8, false), 0, AppConfig.dp(ctx, 8, false))
         }
         inputBox = EditText(ctx).apply {
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 6))
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                     handleSearchOrLoad()
@@ -113,21 +108,18 @@ class MediaHubFragment : Fragment() {
         searchBar.addView(micBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = gap })
         searchBar.addView(actionBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        // ExoPlayer Video / Audio View
         playerView = PlayerView(ctx).apply {
             this.player = this@MediaHubFragment.player
             useController = true
             controllerShowTimeoutMs = 3000
-            setBackgroundColor(Color.BLACK)
+            clipToOutline = true
         }
 
         statusText = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 4))
         }
 
-        // Results / Kino Library List
         listAdapter = SimpleMediaAdapter(ctx) { list, index ->
             currentPlayingList = list
             currentPlayingIndex = index
@@ -157,9 +149,6 @@ class MediaHubFragment : Fragment() {
             ellipsize = TextUtils.TruncateAt.END
             minWidth = 0
             minimumWidth = 0
-            minHeight = AppConfig.dp(ctx, 38)
-            minimumHeight = AppConfig.dp(ctx, 38)
-            setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
             setOnClickListener { onClick() }
         }
     }
@@ -171,38 +160,52 @@ class MediaHubFragment : Fragment() {
         val tf = AppConfig.getTypeface(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
 
-        mediaRoot.setBackgroundColor(p.bgCard)
+        val pad = AppConfig.dp(ctx, 10)
+        val btnH = AppConfig.dp(ctx, 38)
+        val btnPadH = AppConfig.dp(ctx, 12)
+        val btnPadV = AppConfig.dp(ctx, 4)
+
+        mediaRoot.setBackgroundColor(p.surface)
+        mediaRoot.setPadding(pad, AppConfig.dp(ctx, 8), pad, AppConfig.dp(ctx, 8))
 
         listOf(btnMusic, btnYt, btnKino, btnFull, micBtn, actionBtn).forEach { b ->
-            b.textSize = AppConfig.sp(ctx, 14f)
+            b.textSize = AppConfig.sp(ctx, 13.5f)
             b.typeface = tfBold
+            b.minHeight = btnH
+            b.minimumHeight = btnH
+            b.setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
         }
-        btnFull.setBackgroundColor(p.bgElevated)
+        btnFull.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18)
         btnFull.setTextColor(p.textPrimary)
-        micBtn.setBackgroundColor(p.bgElevated)
+        micBtn.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18)
         micBtn.setTextColor(p.textPrimary)
-        actionBtn.setBackgroundColor(p.accent)
-        actionBtn.setTextColor(Color.WHITE)
+        actionBtn.background = AppConfig.roundedBg(ctx, p.primary, 18)
+        actionBtn.setTextColor(p.onPrimary)
 
-        inputBox.setBackgroundColor(p.bgElevated)
+        inputBox.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 20)
+        inputBox.setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 8))
         inputBox.setTextColor(p.textPrimary)
         inputBox.setHintTextColor(p.textSecondary)
         inputBox.textSize = AppConfig.sp(ctx, 14f)
         inputBox.typeface = tf
 
+        playerView.background = AppConfig.roundedBg(ctx, Color.BLACK, 18)
+
         statusText.setTextColor(p.textSecondary)
-        statusText.textSize = AppConfig.sp(ctx, 13f)
+        statusText.textSize = AppConfig.sp(ctx, 12.5f)
         statusText.typeface = tf
+        statusText.setPadding(AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 6))
 
         updateTabColors()
         listAdapter.notifyDataSetChanged()
     }
 
     private fun updateTabColors() {
-        val p = AppConfig.getPalette(requireContext())
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
         fun style(btn: Button, active: Boolean) {
-            btn.setBackgroundColor(if (active) p.accent else p.bgElevated)
-            btn.setTextColor(if (active) Color.WHITE else p.textPrimary)
+            btn.background = AppConfig.roundedBg(ctx, if (active) p.primary else p.surfaceContainer, 20)
+            btn.setTextColor(if (active) p.onPrimary else p.textPrimary)
         }
         style(btnMusic, currentTab == MediaSourceType.YT_MUSIC)
         style(btnYt, currentTab == MediaSourceType.YOUTUBE)
@@ -233,7 +236,7 @@ class MediaHubFragment : Fragment() {
                 inputBox.setText("")
                 inputBox.hint = "Search YouTube Videos..."
                 actionBtn.text = "Search"
-                statusText.text = "YouTube • Ad-Free NewPipe Stream"
+                statusText.text = "YouTube • Ad-Free Stream"
             }
             MediaSourceType.KINO -> {
                 val savedLink = AppConfig.getKinoAlbumUrl(requireContext())
@@ -291,6 +294,7 @@ class MediaHubFragment : Fragment() {
                     MediaSourceType.YOUTUBE -> YtExtractor.getPlayableUrl(entry.url, audioOnly = false)
                 }
                 if (streamUrl.isNullOrBlank()) {
+                    statusText.text = "Stream unavailable — try another item"
                     Toast.makeText(requireContext(), "Stream unavailable", Toast.LENGTH_SHORT).show()
                     return@launch
                 }
@@ -309,7 +313,6 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    // Steering Wheel Controls (SWC) hooks
     fun swcPlayPause() {
         if (!::player.isInitialized) return
         if (player.isPlaying) player.pause() else player.play()
@@ -344,15 +347,15 @@ class MediaHubFragment : Fragment() {
             fsContainer.addView(playerView, FrameLayout.LayoutParams(-1, -1))
             val exitBtn = Button(requireContext()).apply {
                 text = "✕ Exit"
-                textSize = AppConfig.sp(requireContext(), 16f)
+                textSize = AppConfig.sp(requireContext(), 15f)
                 setTextColor(Color.WHITE)
-                setBackgroundColor(0xAA111622.toInt())
+                background = AppConfig.roundedBg(requireContext(), 0xCC181D26.toInt(), 20)
                 setOnClickListener { toggleFullscreen() }
             }
             fsContainer.addView(
                 exitBtn,
                 FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-                    val m = AppConfig.dp(requireContext(), 14)
+                    val m = AppConfig.dp(requireContext(), 14, false)
                     setMargins(m, m, m, m)
                 }
             )
@@ -367,7 +370,6 @@ class MediaHubFragment : Fragment() {
     override fun onPause() {
         super.onPause()
         saveCurrentResume()
-        // Note: Do NOT pause player here so YT Music keeps playing in background!
     }
 
     override fun onDestroy() {
@@ -393,7 +395,7 @@ class MediaHubFragment : Fragment() {
             val box = LinearLayout(parent.context).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = RecyclerView.LayoutParams(-1, -2).apply {
-                    bottomMargin = AppConfig.dp(ctx, 6)
+                    bottomMargin = AppConfig.dp(ctx, 6, false)
                 }
             }
             val title = TextView(parent.context).apply {
@@ -412,18 +414,18 @@ class MediaHubFragment : Fragment() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = items[position]
             val p = AppConfig.getPalette(ctx)
-            val padH = AppConfig.dp(ctx, 12)
-            val padV = AppConfig.dp(ctx, 8)
-            holder.itemView.setBackgroundColor(p.bgElevated)
+            val padH = AppConfig.dp(ctx, 14)
+            val padV = AppConfig.dp(ctx, 9)
+            holder.itemView.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16)
             holder.itemView.setPadding(padH, padV, padH, padV)
 
             holder.title.text = item.title
-            holder.title.textSize = AppConfig.sp(ctx, 15f)
+            holder.title.textSize = AppConfig.sp(ctx, 14.5f)
             holder.title.setTextColor(p.textPrimary)
             holder.title.typeface = AppConfig.getTypeface(ctx, extraBold = true)
 
             holder.sub.text = item.subtitle
-            holder.sub.textSize = AppConfig.sp(ctx, 12f)
+            holder.sub.textSize = AppConfig.sp(ctx, 11.5f)
             holder.sub.setTextColor(p.textSecondary)
             holder.sub.typeface = AppConfig.getTypeface(ctx)
 

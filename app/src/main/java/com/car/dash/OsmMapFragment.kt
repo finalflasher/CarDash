@@ -66,7 +66,6 @@ class OsmMapFragment : Fragment(), LocationListener {
     ): View {
         val ctx = requireContext()
 
-        // CRITICAL FIX: Store osmdroid cache inside app cacheDir so Android 9+ never shows blank grid
         val osmBase = File(ctx.cacheDir, "osmdroid").apply { mkdirs() }
         val osmTiles = File(osmBase, "tiles").apply { mkdirs() }
         Configuration.getInstance().apply {
@@ -82,7 +81,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             setMultiTouchControls(true)
             isTilesScaledToDpi = true
             controller.setZoom(15.5)
-            controller.setCenter(GeoPoint(28.6096, 77.4290)) // Greater Noida West default
+            controller.setCenter(GeoPoint(28.6096, 77.4290))
         }
 
         myLocationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(ctx), mapView).apply {
@@ -91,18 +90,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         mapView.overlays.add(myLocationOverlay)
 
-        // Top Search Bar (Search + Mic + Go)
+        // Material You Pill Search Bar
         searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 6))
         }
         searchInput = EditText(ctx).apply {
             hint = "Search destination..."
+            background = null
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 6))
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                     searchAndRoute(text.toString())
@@ -127,24 +125,21 @@ class OsmMapFragment : Fragment(), LocationListener {
             marginStart = AppConfig.dp(ctx, 6)
         })
 
-        // Speedometer Badge (Top Right)
+        // Material You Speedometer Pill
         speedCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6))
         }
         speedText = TextView(ctx).apply { text = "0" }
         unitText = TextView(ctx).apply { text = "km/h" }
         speedCard.addView(speedText)
         speedCard.addView(unitText)
 
-        // ETA / Route Banner (Top Left under search)
         etaBanner = TextView(ctx).apply {
             visibility = View.GONE
-            setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 8))
         }
 
-        // Bottom Quick Stops + Offline Cache + Recenter
+        // Bottom Quick Stops
         quickRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -174,9 +169,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             })
         }
 
-        val topOverlay = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val topRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
@@ -194,14 +187,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         root.addView(
             topOverlay,
             FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
-                val m = AppConfig.dp(ctx, 10)
+                val m = AppConfig.dp(ctx, 10, false)
                 setMargins(m, m, m, m)
             }
         )
         root.addView(
             quickRow,
             FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
-                val m = AppConfig.dp(ctx, 10)
+                val m = AppConfig.dp(ctx, 10, false)
                 setMargins(m, m, m, m)
             }
         )
@@ -217,9 +210,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             isAllCaps = false
             minWidth = 0
             minimumWidth = 0
-            minHeight = AppConfig.dp(ctx, 36)
-            minimumHeight = AppConfig.dp(ctx, 36)
-            setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
             setOnClickListener { onClick() }
         }
     }
@@ -231,7 +221,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         val tf = AppConfig.getTypeface(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
 
-        // Automatic / Manual Dark Map filter
         if (p.isDark) {
             val inverseMatrix = floatArrayOf(
                 -1.0f, 0.0f, 0.0f, 0.0f, 255f,
@@ -245,41 +234,56 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         mapView.invalidate()
 
-        val cardBg = if (p.isDark) 0xDD141822.toInt() else 0xEEF8FAFC.toInt()
-        searchBar.setBackgroundColor(cardBg)
-        speedCard.setBackgroundColor(cardBg)
-        etaBanner.setBackgroundColor(0xDD15803D.toInt())
+        val cardBg = if (p.isDark) 0xE6181D26.toInt() else 0xF2FFFFFF.toInt()
+        val chipH = AppConfig.dp(ctx, 36)
+        val padH = AppConfig.dp(ctx, 10)
+        val padV = AppConfig.dp(ctx, 5)
+
+        searchBar.background = AppConfig.roundedBg(ctx, cardBg, 22, p.outline)
+        searchBar.setPadding(padH, padV, padH, padV)
+
+        speedCard.background = AppConfig.roundedBg(ctx, cardBg, 20, p.outline)
+        speedCard.setPadding(AppConfig.dp(ctx, 14), padV, AppConfig.dp(ctx, 14), padV)
+
+        etaBanner.background = AppConfig.roundedBg(ctx, 0xEE15803D.toInt(), 18)
+        etaBanner.setPadding(padH, padV, padH, padV)
         etaBanner.setTextColor(Color.WHITE)
-        etaBanner.textSize = AppConfig.sp(ctx, 15f)
+        etaBanner.textSize = AppConfig.sp(ctx, 14f)
         etaBanner.typeface = tfBold
 
         searchInput.setTextColor(p.textPrimary)
         searchInput.setHintTextColor(p.textSecondary)
-        searchInput.textSize = AppConfig.sp(ctx, 15f)
+        searchInput.textSize = AppConfig.sp(ctx, 14f)
         searchInput.typeface = tf
 
         speedText.setTextColor(p.textPrimary)
-        speedText.textSize = AppConfig.sp(ctx, 28f)
+        speedText.textSize = AppConfig.sp(ctx, 26f)
         speedText.typeface = tfBold
 
         unitText.setTextColor(p.textSecondary)
-        unitText.textSize = AppConfig.sp(ctx, 12f)
+        unitText.textSize = AppConfig.sp(ctx, 11f)
         unitText.typeface = tf
 
         for (i in 0 until quickRow.childCount) {
             (quickRow.getChildAt(i) as? Button)?.apply {
-                setBackgroundColor(cardBg)
+                background = AppConfig.roundedBg(ctx, cardBg, 18, p.outline)
                 setTextColor(p.textPrimary)
-                textSize = AppConfig.sp(ctx, 13f)
+                textSize = AppConfig.sp(ctx, 12.5f)
                 typeface = tfBold
+                minHeight = chipH
+                minimumHeight = chipH
+                setPadding(padH, padV, padH, padV)
             }
         }
         for (i in 1 until searchBar.childCount) {
             (searchBar.getChildAt(i) as? Button)?.apply {
-                setBackgroundColor(p.accent)
-                setTextColor(Color.WHITE)
-                textSize = AppConfig.sp(ctx, 14f)
+                background = AppConfig.roundedBg(ctx, p.primary, 18)
+                setTextColor(p.onPrimary)
+                textSize = AppConfig.sp(ctx, 13f)
                 typeface = tfBold
+                minHeight = chipH
+                minimumHeight = chipH
+                setPadding(padH, padV, padH, padV)
             }
         }
     }
@@ -381,9 +385,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun cacheCurrentAreaOffline() {
         val ctx = requireContext()
         val cm = CacheManager(mapView)
-        val bbox = mapView.boundingBox
         Toast.makeText(ctx, "Caching visible map area for offline use...", Toast.LENGTH_SHORT).show()
-        cm.downloadAreaAsync(ctx, bbox, 12, 16)
+        cm.downloadAreaAsync(ctx, mapView.boundingBox, 12, 16)
     }
 
     @SuppressLint("MissingPermission")
