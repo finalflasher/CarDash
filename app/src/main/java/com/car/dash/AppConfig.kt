@@ -27,7 +27,7 @@ data class Palette(
 )
 
 object AppConfig {
-    const val APP_VERSION = "1.1.0"
+    const val APP_VERSION = "1.1.1"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"

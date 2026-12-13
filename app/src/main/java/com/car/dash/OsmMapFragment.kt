@@ -225,7 +225,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     fun applyAppearance() {
-        if (!isAdded) return
+        if (!isAdded || !::mapView.isInitialized) return
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         val tf = AppConfig.getTypeface(ctx)
