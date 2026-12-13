@@ -13,11 +13,13 @@ import org.schabi.newpipe.extractor.downloader.Response as NpRes
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
+enum class MediaSourceType { YT_MUSIC, YOUTUBE, KINO }
+
 data class MediaEntry(
     val title: String,
     val subtitle: String,
     val url: String,
-    val isAudioOnly: Boolean = false
+    val sourceType: MediaSourceType
 )
 
 object YtExtractor {
@@ -60,13 +62,13 @@ object YtExtractor {
         extractor.fetchPage()
         extractor.initialPage.items
             .filterIsInstance<StreamInfoItem>()
-            .take(12)
+            .take(15)
             .map { item ->
                 MediaEntry(
                     title = item.name ?: "Untitled",
                     subtitle = item.uploaderName ?: if (isMusic) "YT Music" else "YouTube",
                     url = item.url,
-                    isAudioOnly = isMusic
+                    sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE
                 )
             }
     }

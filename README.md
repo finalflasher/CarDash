@@ -1,17 +1,12 @@
-# CarDash v1.0 (Android 9+ Car Infotainment Launcher)
+# CarDash v1.1.0 (Android 9+ Car Infotainment Launcher)
 
-## Features
-- **Left/Main Panel (osmdroid):** Lightweight 2D map, Dark/Light mode toggle, Live GPS Speedometer (km/h), Recenter button.
-- **Right Panel (Media Hub):**
-  - **YT Music:** Built-in audio player powered by NewPipeExtractor + Media3 ExoPlayer.
-  - **YouTube:** Ad-free 480p/720p video search & playback via NewPipeExtractor.
-  - **Kino:** Google Photos shared album & DASH `.mpd` playback with automatic Hindi audio priority.
-- **Car UI:**
-  - Auto-hiding left dock (5s) with left-edge tap/swipe pill.
-  - Draggable split-screen divider (25%–75%) + **Double-Tap to Swap** left/right panels.
-  - Tap-to-show onscreen video controls + **Fullscreen** toggle.
-
-## Build APK
-1. Extract `CarDash-v1.0.zip`.
-2. Open folder in **Android Studio** (or run `gradle assembleDebug` with Gradle 8.7 + JDK 17).
-3. Install `app/build/outputs/apk/debug/app-debug.apk` on your Android 9+ car headunit.
+## What's New in v1.1.0
+- **Fixed Blank Map Grid & Swap Glitch:** osmdroid tile cache stored in `cacheDir` + RTL/LTR zero-detach panel swap.
+- **Responsive `dp` UI:** Auto-fits tablets & car headunits with zero text/button clipping.
+- **Fixed Playback Error:** Separate Kino / YT Music / YouTube stream handling.
+- **Kino Pre-Saved Album:** Default Google Photos album loaded automatically with Hindi audio priority & auto-resume.
+- **Map Upgrade:** Nominatim search, Voice Search mic, free OSRM route line + ETA, Home/Work/CNG quick stops, and Offline Map Cache.
+- **Auto Day/Night Mode:** Automatic Map + App theme switching (6:30 PM – 6:00 AM) + 1-tap Night Dimmer overlay.
+- **Settings Panel:** Live UI Scale, Font Scale, and Font Thickness (Regular/Medium/Bold) sliders.
+- **In-App OTA Updates:** Auto-check, download progress, and install from GitHub Releases (`finalflasher/CarDash`).
+- **Steering Wheel Controls (SWC):** Hardware Play/Pause, Next, and Previous support + background YT Music.

@@ -1,0 +1,97 @@
+package com.car.dash
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+
+data class ReleaseInfo(
+    val version: String,
+    val apkUrl: String,
+    val notes: String
+)
+
+object OtaUpdater {
+    private val client = OkHttpClient.Builder().followRedirects(true).build()
+
+    suspend fun checkLatest(): ReleaseInfo? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/${AppConfig.GITHUB_REPO}/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "CarDash-Android")
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            val json = JSONObject(resp.body?.string().orEmpty())
+            val tag = json.optString("tag_name", "").removePrefix("v")
+            val notes = json.optString("body", "")
+            val assets = json.optJSONArray("assets") ?: return@withContext null
+            var apkUrl = ""
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                val name = asset.optString("name", "")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkUrl = asset.optString("browser_download_url", "")
+                    break
+                }
+            }
+            if (tag.isBlank() || apkUrl.isBlank()) return@withContext null
+            ReleaseInfo(tag, apkUrl, notes)
+        }
+    }
+
+    fun isNewer(remoteVersion: String, currentVersion: String = AppConfig.APP_VERSION): Boolean {
+        val r = remoteVersion.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val c = currentVersion.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val maxLen = maxOf(r.size, c.size)
+        for (i in 0 until maxLen) {
+            val rv = r.getOrElse(i) { 0 }
+            val cv = c.getOrElse(i) { 0 }
+            if (rv != cv) return rv > cv
+        }
+        return false
+    }
+
+    suspend fun downloadApk(
+        ctx: Context,
+        apkUrl: String,
+        onProgress: (Int) -> Unit
+    ): File = withContext(Dispatchers.IO) {
+        val outFile = File(ctx.cacheDir, "CarDash-update.apk")
+        val req = Request.Builder().url(apkUrl).build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body ?: error("Empty download body")
+            val total = body.contentLength().coerceAtLeast(1L)
+            var downloaded = 0L
+            body.byteStream().use { input ->
+                FileOutputStream(outFile).use { output ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        output.write(buf, 0, read)
+                        downloaded += read
+                        onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
+                    }
+                }
+            }
+        }
+        outFile
+    }
+
+    fun installApk(ctx: Context, apkFile: File) {
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(intent)
+    }
+}
