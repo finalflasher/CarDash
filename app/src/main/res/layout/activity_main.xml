@@ -11,16 +11,16 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="horizontal"
-        android:padding="10dp">
+        android:padding="8dp">
 
         <!-- Left Dock (Clean: Clock, Split, Map, Media, Settings, Collapse) -->
         <ScrollView
             android:id="@+id/leftDock"
-            android:layout_width="76dp"
+            android:layout_width="72dp"
             android:layout_height="match_parent"
             android:layout_marginEnd="8dp"
             android:clipToOutline="true"
-            android:elevation="6dp"
+            android:elevation="0dp"
             android:fillViewport="true"
             android:scrollbars="none">
 
@@ -123,20 +123,20 @@
                 android:layout_weight="55"
                 android:background="@drawable/bg_card_rounded"
                 android:clipToOutline="true"
-                android:elevation="4dp"
+                android:elevation="0dp"
                 android:layoutDirection="ltr" />
 
             <FrameLayout
                 android:id="@+id/splitDivider"
-                android:layout_width="18dp"
+                android:layout_width="16dp"
                 android:layout_height="match_parent"
                 android:clickable="true"
                 android:focusable="true">
 
                 <View
                     android:id="@+id/dividerHandle"
-                    android:layout_width="5dp"
-                    android:layout_height="68dp"
+                    android:layout_width="3dp"
+                    android:layout_height="52dp"
                     android:layout_gravity="center"
                     android:background="@drawable/bg_pill_handle" />
             </FrameLayout>
@@ -148,7 +148,7 @@
                 android:layout_weight="45"
                 android:background="@drawable/bg_card_rounded"
                 android:clipToOutline="true"
-                android:elevation="4dp"
+                android:elevation="0dp"
                 android:layoutDirection="ltr" />
         </LinearLayout>
     </LinearLayout>

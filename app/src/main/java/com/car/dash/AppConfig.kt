@@ -89,8 +89,10 @@ object AppConfig {
     const val APP_NAME = "Vektor"
     const val APP_VERSION = "3.8.0"
     const val CURRENT_CHANGELOG =
-        "• Music Tab Active Video Playback Fix: Active YouTube or Kino videos stay playing live inside the video window when switching to the Music tab (no frozen music thumbnail), and switch cleanly back to the Music player card the moment you pick or search a song\n" +
-        "• Media Panel Dim-to-Black Theatre Mode (>50% Split Swipe): Dragging the split divider past half screen smoothly fades all surrounding media UI and video controls to pure black and vertically centers the video while the Map keeps running normally beside it"
+        "• Music Tab Active Video Playback Fix: Active YouTube or Kino videos stay playing live in the video window when switching to Music, and switch cleanly back to the Music card when you pick or search a song\n" +
+        "• Media Panel Dim-to-Black Theatre Mode (>50% Split Swipe): Dragging the split divider past half screen fades all media UI & controls to pure black and centers the video while Maps runs normally beside it\n" +
+        "• 2x Closer Car Zoom on Map: Camera defaults +1.0 zoom closer on your car across 2D & 3D driving presets\n" +
+        "• Plain Minimal Professional Theme: Flat neutral graphite/porcelain surfaces, hairline borders, segmented tabs & distraction-free dock"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -363,144 +365,60 @@ object AppConfig {
     fun getPalette(ctx: Context): Palette {
         val dark = isNightNow(ctx)
         val cp = getColorPalette(ctx)
+        // Ultra-minimal, plain, professional neutral canvas & surfaces; palette accents stay disciplined on active elements only.
         return if (dark) {
-            when (cp) {
-                ColorPalette.EMERALD_MINT -> Palette(
-                    isDark = true,
-                    bgRoot = Color.parseColor("#08100D"),
-                    surface = Color.parseColor("#111B17"),
-                    surfaceContainer = Color.parseColor("#1A2822"),
-                    primary = Color.parseColor("#34D399"),
-                    onPrimary = Color.parseColor("#042F22"),
-                    textPrimary = Color.parseColor("#ECFDF5"),
-                    textSecondary = Color.parseColor("#8FAEA1"),
-                    outline = Color.parseColor("#283E35")
-                )
-                ColorPalette.SUNSET_AMBER -> Palette(
-                    isDark = true,
-                    bgRoot = Color.parseColor("#110D0A"),
-                    surface = Color.parseColor("#1B1510"),
-                    surfaceContainer = Color.parseColor("#271F18"),
-                    primary = Color.parseColor("#FBBF24"),
-                    onPrimary = Color.parseColor("#3B2102"),
-                    textPrimary = Color.parseColor("#FEF8EE"),
-                    textSecondary = Color.parseColor("#B5A492"),
-                    outline = Color.parseColor("#3D3126")
-                )
-                ColorPalette.CRIMSON_GT -> Palette(
-                    isDark = true,
-                    bgRoot = Color.parseColor("#110A0C"),
-                    surface = Color.parseColor("#1B1215"),
-                    surfaceContainer = Color.parseColor("#281A1F"),
-                    primary = Color.parseColor("#F87171"),
-                    onPrimary = Color.parseColor("#3D080A"),
-                    textPrimary = Color.parseColor("#FBF0F2"),
-                    textSecondary = Color.parseColor("#B598A0"),
-                    outline = Color.parseColor("#3E2930")
-                )
-                ColorPalette.VIOLET_DUSK -> Palette(
-                    isDark = true,
-                    bgRoot = Color.parseColor("#0C0B14"),
-                    surface = Color.parseColor("#161423"),
-                    surfaceContainer = Color.parseColor("#211E33"),
-                    primary = Color.parseColor("#A78BFA"),
-                    onPrimary = Color.parseColor("#200F4C"),
-                    textPrimary = Color.parseColor("#F3F1FC"),
-                    textSecondary = Color.parseColor("#9E98BA"),
-                    outline = Color.parseColor("#342F4D")
-                )
-                ColorPalette.OLED_MONO -> Palette(
-                    isDark = true,
-                    bgRoot = Color.parseColor("#000000"),
-                    surface = Color.parseColor("#111214"),
-                    surfaceContainer = Color.parseColor("#1C1E22"),
-                    primary = Color.parseColor("#F8FAFC"),
-                    onPrimary = Color.parseColor("#090B0E"),
-                    textPrimary = Color.parseColor("#F8FAFC"),
-                    textSecondary = Color.parseColor("#94A3B8"),
-                    outline = Color.parseColor("#2B2F36")
-                )
-                else -> Palette(
-                    isDark = true,
-                    bgRoot = Color.parseColor("#0B0F17"),
-                    surface = Color.parseColor("#131A26"),
-                    surfaceContainer = Color.parseColor("#1E283A"),
-                    primary = Color.parseColor("#60A5FA"),
-                    onPrimary = Color.parseColor("#07224A"),
-                    textPrimary = Color.parseColor("#F1F5F9"),
-                    textSecondary = Color.parseColor("#94A3B8"),
-                    outline = Color.parseColor("#2B384F")
-                )
+            val isOled = (cp == ColorPalette.OLED_MONO)
+            val bgRoot = Color.parseColor(if (isOled) "#000000" else "#090A0C")
+            val surface = Color.parseColor(if (isOled) "#0C0D0F" else "#111316")
+            val surfaceContainer = Color.parseColor(if (isOled) "#16181C" else "#1A1D22")
+            val textPrimary = Color.parseColor("#F4F5F7")
+            val textSecondary = Color.parseColor("#8A909B")
+            val outline = Color.parseColor(if (isOled) "#1F2228" else "#22262E")
+            val (primary, onPrimary) = when (cp) {
+                ColorPalette.EMERALD_MINT -> Color.parseColor("#34D399") to Color.parseColor("#042319")
+                ColorPalette.SUNSET_AMBER -> Color.parseColor("#F59E0B") to Color.parseColor("#241502")
+                ColorPalette.CRIMSON_GT -> Color.parseColor("#EF4444") to Color.parseColor("#FFFFFF")
+                ColorPalette.VIOLET_DUSK -> Color.parseColor("#A78BFA") to Color.parseColor("#180D36")
+                ColorPalette.OLED_MONO -> Color.parseColor("#F4F5F7") to Color.parseColor("#090A0C")
+                else -> Color.parseColor("#3B82F6") to Color.parseColor("#FFFFFF")
             }
+            Palette(
+                isDark = true,
+                bgRoot = bgRoot,
+                surface = surface,
+                surfaceContainer = surfaceContainer,
+                primary = primary,
+                onPrimary = onPrimary,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                outline = outline
+            )
         } else {
-            when (cp) {
-                ColorPalette.EMERALD_MINT -> Palette(
-                    isDark = false,
-                    bgRoot = Color.parseColor("#EEF6F2"),
-                    surface = Color.parseColor("#FFFFFF"),
-                    surfaceContainer = Color.parseColor("#E1EFE8"),
-                    primary = Color.parseColor("#059669"),
-                    onPrimary = Color.WHITE,
-                    textPrimary = Color.parseColor("#0F1F18"),
-                    textSecondary = Color.parseColor("#4B6358"),
-                    outline = Color.parseColor("#C4DCD0")
-                )
-                ColorPalette.SUNSET_AMBER -> Palette(
-                    isDark = false,
-                    bgRoot = Color.parseColor("#F7F3EC"),
-                    surface = Color.parseColor("#FFFFFF"),
-                    surfaceContainer = Color.parseColor("#EFE6D8"),
-                    primary = Color.parseColor("#D97706"),
-                    onPrimary = Color.WHITE,
-                    textPrimary = Color.parseColor("#1F1810"),
-                    textSecondary = Color.parseColor("#665645"),
-                    outline = Color.parseColor("#DFD1BD")
-                )
-                ColorPalette.CRIMSON_GT -> Palette(
-                    isDark = false,
-                    bgRoot = Color.parseColor("#F7EFF1"),
-                    surface = Color.parseColor("#FFFFFF"),
-                    surfaceContainer = Color.parseColor("#F0E1E5"),
-                    primary = Color.parseColor("#DC2626"),
-                    onPrimary = Color.WHITE,
-                    textPrimary = Color.parseColor("#1F1014"),
-                    textSecondary = Color.parseColor("#694E55"),
-                    outline = Color.parseColor("#E0C8CE")
-                )
-                ColorPalette.VIOLET_DUSK -> Palette(
-                    isDark = false,
-                    bgRoot = Color.parseColor("#F2F0FA"),
-                    surface = Color.parseColor("#FFFFFF"),
-                    surfaceContainer = Color.parseColor("#E6E1F5"),
-                    primary = Color.parseColor("#7C3AED"),
-                    onPrimary = Color.WHITE,
-                    textPrimary = Color.parseColor("#171326"),
-                    textSecondary = Color.parseColor("#575070"),
-                    outline = Color.parseColor("#D0C8E8")
-                )
-                ColorPalette.OLED_MONO -> Palette(
-                    isDark = false,
-                    bgRoot = Color.parseColor("#F3F4F6"),
-                    surface = Color.parseColor("#FFFFFF"),
-                    surfaceContainer = Color.parseColor("#E5E7EB"),
-                    primary = Color.parseColor("#111827"),
-                    onPrimary = Color.WHITE,
-                    textPrimary = Color.parseColor("#0F172A"),
-                    textSecondary = Color.parseColor("#4B5563"),
-                    outline = Color.parseColor("#D1D5DB")
-                )
-                else -> Palette(
-                    isDark = false,
-                    bgRoot = Color.parseColor("#EFF3F9"),
-                    surface = Color.parseColor("#FFFFFF"),
-                    surfaceContainer = Color.parseColor("#E2E9F4"),
-                    primary = Color.parseColor("#2563EB"),
-                    onPrimary = Color.WHITE,
-                    textPrimary = Color.parseColor("#0F172A"),
-                    textSecondary = Color.parseColor("#526075"),
-                    outline = Color.parseColor("#CBD5E1")
-                )
+            val bgRoot = Color.parseColor("#F3F4F6")
+            val surface = Color.parseColor("#FFFFFF")
+            val surfaceContainer = Color.parseColor("#F0F1F4")
+            val textPrimary = Color.parseColor("#111317")
+            val textSecondary = Color.parseColor("#636975")
+            val outline = Color.parseColor("#E2E5EA")
+            val primary = when (cp) {
+                ColorPalette.EMERALD_MINT -> Color.parseColor("#059669")
+                ColorPalette.SUNSET_AMBER -> Color.parseColor("#D97706")
+                ColorPalette.CRIMSON_GT -> Color.parseColor("#DC2626")
+                ColorPalette.VIOLET_DUSK -> Color.parseColor("#6D28D9")
+                ColorPalette.OLED_MONO -> Color.parseColor("#111317")
+                else -> Color.parseColor("#2563EB")
             }
+            Palette(
+                isDark = false,
+                bgRoot = bgRoot,
+                surface = surface,
+                surfaceContainer = surfaceContainer,
+                primary = primary,
+                onPrimary = Color.WHITE,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                outline = outline
+            )
         }
     }
 
@@ -513,17 +431,17 @@ object AppConfig {
         }
     }
 
-    fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 20): Drawable =
+    fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 16): Drawable =
         roundedBg(ctx, p.surface, radiusDp, p.outline)
 
-    fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 18): Drawable {
-        val alpha = if (p.isDark) 0xEB else 0xF5
+    fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 14): Drawable {
+        val alpha = if (p.isDark) 0xF2 else 0xF8
         val col = Color.argb(alpha, Color.red(p.surface), Color.green(p.surface), Color.blue(p.surface))
         return roundedBg(ctx, col, radiusDp, p.outline)
     }
 
     fun styleDialogWindow(window: Window?) {
-        window?.setDimAmount(0.42f)
+        window?.setDimAmount(0.55f)
     }
 
     fun isPanelsSwapped(ctx: Context): Boolean = prefs(ctx).getBoolean("panels_swapped", false)

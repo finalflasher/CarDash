@@ -1372,7 +1372,7 @@ class MediaHubFragment : Fragment() {
     private fun makeTheatreSurfaceBg(ctx: Context, fillColor: Int, strokeColor: Int): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = AppConfig.dp(ctx, 24, false).toFloat()
+            cornerRadius = AppConfig.dp(ctx, 16, false).toFloat()
             setColor(fillColor)
             setStroke(AppConfig.dp(ctx, 1, false), strokeColor)
         }
@@ -1492,9 +1492,9 @@ class MediaHubFragment : Fragment() {
             val pad = AppConfig.dp(ctx, 10)
             val padV = AppConfig.dp(ctx, 8)
             mediaRoot.setPadding(pad, padV, pad, padV)
-            videoContainer.background = AppConfig.roundedBg(ctx, Color.BLACK, 18)
+            videoContainer.background = AppConfig.roundedBg(ctx, Color.BLACK, 12)
 
-            tabBar.isVisible = true
+            if (::tabBarRef.isInitialized) tabBarRef.isVisible = true
             collapsibleHeaderWrap.isVisible = !isFeedCompactMode
             collapsibleShelfWrap.isVisible = !isFeedCompactMode
             if (::kinoBreadcrumbRow.isInitialized) {
@@ -1507,7 +1507,7 @@ class MediaHubFragment : Fragment() {
             }
 
             if (!allowAnim) {
-                mediaRoot.background = AppConfig.surfaceBg(ctx, p, 24)
+                mediaRoot.background = AppConfig.surfaceBg(ctx, p, 16)
                 chromeViews.forEach { it.alpha = 1f }
                 videoContainer.translationY = 0f
                 return
@@ -1541,7 +1541,7 @@ class MediaHubFragment : Fragment() {
                     override fun onAnimationEnd(animation: Animator) {
                         if (panelTheatreAnim === animation) panelTheatreAnim = null
                         if (cancelled || !isAdded || isPanelTheatreMode) return
-                        mediaRoot.background = AppConfig.surfaceBg(ctx, p, 24)
+                        mediaRoot.background = AppConfig.surfaceBg(ctx, p, 16)
                         chromeViews.forEach { it.alpha = 1f }
                     }
                 })
@@ -2215,32 +2215,38 @@ class MediaHubFragment : Fragment() {
             mediaRoot.background = makeTheatreSurfaceBg(ctx, Color.BLACK, Color.TRANSPARENT)
             mediaRoot.setPadding(0, 0, 0, 0)
         } else {
-            mediaRoot.background = AppConfig.surfaceBg(ctx, p, 24)
+            mediaRoot.background = AppConfig.surfaceBg(ctx, p, 16)
             mediaRoot.setPadding(pad, AppConfig.dp(ctx, 8), pad, AppConfig.dp(ctx, 8))
         }
 
+        if (::tabBarRef.isInitialized) {
+            tabBarRef.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
+            val tabPad = AppConfig.dp(ctx, 3, false)
+            tabBarRef.setPadding(tabPad, tabPad, tabPad, tabPad)
+        }
+
         listOf(btnMusic, btnYt, btnKino, actionBtn).forEach { b ->
-            b.textSize = AppConfig.sp(ctx, 13.5f)
+            b.textSize = AppConfig.sp(ctx, 13f)
             b.typeface = tfBold
             b.minHeight = btnH
             b.minimumHeight = btnH
             b.setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
         }
-        micBtn.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18)
-        micBtn.setColorFilter(p.textPrimary)
-        actionBtn.background = AppConfig.roundedBg(ctx, p.primary, 18)
+        micBtn.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
+        micBtn.setColorFilter(p.textSecondary)
+        actionBtn.background = AppConfig.roundedBg(ctx, p.primary, 12)
         actionBtn.setTextColor(p.onPrimary)
 
-        inputBox.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 20)
+        inputBox.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
         inputBox.setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 8))
         inputBox.setTextColor(p.textPrimary)
         inputBox.setHintTextColor(p.textSecondary)
-        inputBox.textSize = AppConfig.sp(ctx, 14f)
+        inputBox.textSize = AppConfig.sp(ctx, 13.5f)
         inputBox.typeface = tf
 
-        videoContainer.background = if (isPanelTheatreMode) ColorDrawable(Color.BLACK) else AppConfig.roundedBg(ctx, Color.BLACK, 18)
+        videoContainer.background = if (isPanelTheatreMode) ColorDrawable(Color.BLACK) else AppConfig.roundedBg(ctx, Color.BLACK, 12)
 
-        musicControlCard.background = AppConfig.surfaceBg(ctx, p, 20)
+        musicControlCard.background = AppConfig.surfaceBg(ctx, p, 14)
         musicControlCard.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 8))
         musicArt.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 20)
         val artSz = AppConfig.dp(ctx, 108)
@@ -2351,8 +2357,8 @@ class MediaHubFragment : Fragment() {
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         fun style(btn: Button, active: Boolean) {
-            btn.background = AppConfig.roundedBg(ctx, if (active) p.primary else p.surfaceContainer, 20)
-            btn.setTextColor(if (active) p.onPrimary else p.textPrimary)
+            btn.background = if (active) AppConfig.roundedBg(ctx, p.primary, 10) else ColorDrawable(Color.TRANSPARENT)
+            btn.setTextColor(if (active) p.onPrimary else p.textSecondary)
         }
         style(btnMusic, currentTab == MediaSourceType.YT_MUSIC)
         style(btnYt, currentTab == MediaSourceType.YOUTUBE)

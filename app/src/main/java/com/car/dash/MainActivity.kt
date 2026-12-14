@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private var leftWeight = 55f
     private var panelsSwapped = false
     private var dockOpen = true
+    private var activeDockModeId: Int = R.id.btnSplit
     private var dockAnimator: ValueAnimator? = null
     private var voiceCallback: ((String) -> Unit)? = null
     private var lastSettingsCategory = 0
@@ -168,10 +169,12 @@ class MainActivity : AppCompatActivity() {
         edgePill.setOnClickListener { showDock() }
 
         fun openSplitView() {
+            activeDockModeId = R.id.btnSplit
             panelA.isVisible = true
             panelB.isVisible = true
             divider.isVisible = true
             applySplitState()
+            refreshDockButtonStyles()
             refreshMiniPlayerVisibility()
             resetDockTimer()
         }
@@ -179,23 +182,27 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnSplit).setOnClickListener { openSplitView() }
 
         findViewById<View>(R.id.btnMapOnly).setOnClickListener {
+            activeDockModeId = R.id.btnMapOnly
             panelA.isVisible = true
             panelB.isVisible = false
             divider.isVisible = false
             (panelA.layoutParams as LinearLayout.LayoutParams).weight = 100f
             splitRoot.requestLayout()
             notifyMediaPanelSplitState()
+            refreshDockButtonStyles()
             refreshMiniPlayerVisibility()
             resetDockTimer()
         }
 
         findViewById<View>(R.id.btnMediaOnly).setOnClickListener {
+            activeDockModeId = R.id.btnMediaOnly
             panelA.isVisible = false
             panelB.isVisible = true
             divider.isVisible = false
             (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f
             splitRoot.requestLayout()
             notifyMediaPanelSplitState()
+            refreshDockButtonStyles()
             refreshMiniPlayerVisibility()
             resetDockTimer()
         }
@@ -316,7 +323,7 @@ class MainActivity : AppCompatActivity() {
         dockOpen = open
         dockAnimator?.cancel()
 
-        val targetWidth = if (open) AppConfig.dp(this, 76) else 0
+        val targetWidth = if (open) AppConfig.dp(this, 72) else 0
         val targetMargin = if (open) AppConfig.dp(this, 8, false) else 0
         val lp = leftDock.layoutParams as LinearLayout.LayoutParams
         val startWidth = lp.width.coerceAtLeast(0)
@@ -349,11 +356,13 @@ class MainActivity : AppCompatActivity() {
         panelsSwapped = !panelsSwapped
         AppConfig.setPanelsSwapped(this, panelsSwapped)
         if (!panelA.isVisible || !panelB.isVisible) {
+            activeDockModeId = R.id.btnSplit
             panelA.isVisible = true
             panelB.isVisible = true
             divider.isVisible = true
         }
         applySplitState()
+        refreshDockButtonStyles()
         refreshMiniPlayerVisibility()
         Toast.makeText(
             this,
@@ -432,20 +441,46 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    private fun refreshDockButtonStyles() {
+        val p = AppConfig.getPalette(this)
+        val btnSize = AppConfig.dp(this, 48)
+        val btnH = AppConfig.dp(this, 42)
+        for (i in 1 until dockContent.childCount) {
+            val btn = dockContent.getChildAt(i) as? ImageButton ?: continue
+            val isActive = btn.id == activeDockModeId
+            val isUpdate = btn.id == R.id.btnDockUpdate
+            btn.background = when {
+                isUpdate -> AppConfig.roundedBg(this, 0xFF10B981.toInt(), 12)
+                isActive -> AppConfig.roundedBg(this, p.primary, 12)
+                else -> ColorDrawable(Color.TRANSPARENT)
+            }
+            val fgColor = when {
+                isUpdate -> Color.WHITE
+                isActive -> p.onPrimary
+                else -> p.textSecondary
+            }
+            btn.setColorFilter(fgColor)
+            val blp = btn.layoutParams as LinearLayout.LayoutParams
+            blp.width = btnSize
+            blp.height = btnH
+            btn.layoutParams = blp
+        }
+    }
+
     private fun applyGlobalAppearance() {
         val p = AppConfig.getPalette(this)
         rootFrame.setBackgroundColor(p.bgRoot)
-        leftDock.background = AppConfig.surfaceBg(this, p, 22)
-        edgePill.background = AppConfig.surfaceBg(this, p, 18)
+        leftDock.background = AppConfig.surfaceBg(this, p, 16)
+        edgePill.background = AppConfig.surfaceBg(this, p, 12)
         edgePill.setColorFilter(p.textPrimary)
 
-        miniPlayerPill.background = AppConfig.surfaceBg(this, p, 24)
+        miniPlayerPill.background = AppConfig.surfaceBg(this, p, 16)
         miniPlayerTitle.setTextColor(p.textPrimary)
-        btnMiniPrev.background = AppConfig.roundedBg(this, p.surfaceContainer, 17)
+        btnMiniPrev.background = AppConfig.roundedBg(this, p.surfaceContainer, 12)
         btnMiniPrev.setColorFilter(p.textPrimary)
-        btnMiniPlayPause.background = AppConfig.roundedBg(this, p.primary, 19)
+        btnMiniPlayPause.background = AppConfig.roundedBg(this, p.primary, 12)
         btnMiniPlayPause.setColorFilter(p.onPrimary)
-        btnMiniNext.background = AppConfig.roundedBg(this, p.surfaceContainer, 17)
+        btnMiniNext.background = AppConfig.roundedBg(this, p.surfaceContainer, 12)
         btnMiniNext.setColorFilter(p.textPrimary)
 
         val divLp = divider.layoutParams as LinearLayout.LayoutParams
@@ -454,37 +489,15 @@ class MainActivity : AppCompatActivity() {
 
         if (dockOpen) {
             val dockLp = leftDock.layoutParams as LinearLayout.LayoutParams
-            dockLp.width = AppConfig.dp(this, 76)
+            dockLp.width = AppConfig.dp(this, 72)
             leftDock.layoutParams = dockLp
         }
 
         dockClock.setTextColor(p.textPrimary)
-        dockClock.textSize = AppConfig.sp(this, 16.5f)
+        dockClock.textSize = AppConfig.sp(this, 16f)
         dockClock.typeface = AppConfig.getTypeface(this, extraBold = true)
 
-        val btnSize = AppConfig.dp(this, 50)
-        val btnH = AppConfig.dp(this, 44)
-        for (i in 1 until dockContent.childCount) {
-            val btn = dockContent.getChildAt(i) as? ImageButton ?: continue
-            val isPrimary = btn.id == R.id.btnSplit
-            val isUpdate = btn.id == R.id.btnDockUpdate
-            val bgColor = when {
-                isUpdate -> 0xFF10B981.toInt()
-                isPrimary -> p.primary
-                else -> p.surfaceContainer
-            }
-            val fgColor = when {
-                isUpdate -> Color.WHITE
-                isPrimary -> p.onPrimary
-                else -> p.textPrimary
-            }
-            btn.background = AppConfig.roundedBg(this, bgColor, 16)
-            btn.setColorFilter(fgColor)
-            val blp = btn.layoutParams as LinearLayout.LayoutParams
-            blp.width = btnSize
-            blp.height = btnH
-            btn.layoutParams = blp
-        }
+        refreshDockButtonStyles()
 
         (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyAppearance()
         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
@@ -505,7 +518,7 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = AppConfig.surfaceBg(ctx, p, 24)
+            background = AppConfig.surfaceBg(ctx, p, 18)
             val pad = AppConfig.dp(ctx, 16, false)
             setPadding(pad, pad, pad, pad)
         }
@@ -1464,7 +1477,7 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = AppConfig.surfaceBg(ctx, p, 24)
+            background = AppConfig.surfaceBg(ctx, p, 18)
             val pad = AppConfig.dp(ctx, 14, false)
             setPadding(pad, pad, pad, pad)
         }

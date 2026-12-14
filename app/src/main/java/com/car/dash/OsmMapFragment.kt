@@ -203,10 +203,10 @@ class OsmMapFragment : Fragment(), LocationListener {
     )
 
     private val cameraPresets = listOf(
-        CamPreset("Close", 18.8, 19.8, 60f),
-        CamPreset("Medium", 17.5, 18.4, 50f),
-        CamPreset("Far", 16.0, 16.9, 35f),
-        CamPreset("Zoom Out", 14.8, 15.2, 0f)
+        CamPreset("Close", 19.8, 20.8, 60f),
+        CamPreset("Medium", 18.5, 19.4, 50f),
+        CamPreset("Far", 17.0, 17.9, 35f),
+        CamPreset("Zoom Out", 15.6, 16.0, 0f)
     )
     private var activeCamPresetIdx = 0
     private var userExploringMap = false
@@ -874,17 +874,17 @@ class OsmMapFragment : Fragment(), LocationListener {
     // ==================== CAMERA PRESETS & PERFORMANCE MODE (2D / 3D) ====================
 
     private fun computeCameraParams(speedKmh: Int): Pair<Double, Float> {
-        val ctx = context ?: return 17.5 to 0f
+        val ctx = context ?: return 19.8 to 0f
         val perf2D = AppConfig.isMapPerformanceMode(ctx)
         val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
         val t = ((speedKmh - 15f) / 85f).coerceIn(0f, 1f)
         return if (perf2D) {
-            val zoom = (preset.zoom2D - t * 1.1).coerceIn(13.8, 19.2)
+            val zoom = (preset.zoom2D - t * 1.1).coerceIn(14.5, 20.4)
             zoom to 0f
         } else {
             val pitch = preset.pitch3D.coerceIn(0f, 60f)
             val pullback = if (pitch <= 1f) t * 1.0 else t * 1.5
-            val zoom = (preset.zoom3D - pullback).coerceIn(14.2, 20.2)
+            val zoom = (preset.zoom3D - pullback).coerceIn(15.0, 21.4)
             zoom to pitch
         }
     }
@@ -907,9 +907,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         val perf2D = AppConfig.isMapPerformanceMode(ctx)
         btnViewMode.text = if (perf2D) "2D" else "3D"
         btnViewMode.background = if (!perf2D) {
-            AppConfig.roundedBg(ctx, p.primary, 17)
+            AppConfig.roundedBg(ctx, p.primary, 12)
         } else {
-            AppConfig.floatingSurfaceBg(ctx, p, 17)
+            AppConfig.floatingSurfaceBg(ctx, p, 12)
         }
         btnViewMode.setTextColor(if (!perf2D) p.onPrimary else p.textPrimary)
     }
@@ -1504,7 +1504,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   maxPitch: $initMaxPitch,
                   pitchWithRotate: ${!perfMode},
                   bearing: $currentBearing,
-                  maxZoom: 21.5,
+                  maxZoom: 22.0,
                   fadeDuration: ${if (perfMode) 0 else 200},
                   antialias: $initAntialias,
                   attributionControl: false
@@ -4130,7 +4130,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
-        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 20)
+        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
         searchBar.setPadding(padH, padV, padH, padV)
 
         speedCard.setPadding(AppConfig.dp(ctx, 12), padV, AppConfig.dp(ctx, 12), padV)
@@ -4145,7 +4145,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         updateSpeedometerAndSign(currentSpeedKmh)
 
         applyNavBannerPosition()
-        navBannerCard.background = AppConfig.roundedBg(ctx, 0xEC15803D.toInt(), 16, 0x44FFFFFF)
+        navBannerCard.background = AppConfig.roundedBg(ctx, 0xF0115E38.toInt(), 12, 0x22FFFFFF)
         val navPadH = AppConfig.dp(ctx, 11)
         val navPadV = AppConfig.dp(ctx, 6)
         navBannerCard.setPadding(navPadH, navPadV, AppConfig.dp(ctx, 8), navPadV)
@@ -4176,7 +4176,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnRemoveStop.textSize = AppConfig.sp(ctx, 11f)
         btnRemoveStop.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false))
 
-        addStopPanel.background = AppConfig.floatingSurfaceBg(ctx, p, 18)
+        addStopPanel.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
         addStopPanel.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false))
         addStopInput.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
         addStopInput.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 7, false))
