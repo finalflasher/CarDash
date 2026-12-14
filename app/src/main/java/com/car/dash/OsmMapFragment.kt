@@ -26,6 +26,7 @@ import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.text.Editable
+import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Base64
@@ -142,7 +143,10 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var btnViewMode: Button
     private lateinit var btnPinCam: Button
     private lateinit var speedCamBanner: TextView
+    private lateinit var avgSpeedZonePill: TextView
     private lateinit var tripMeterPill: TextView
+    private lateinit var cngRangePill: TextView
+    private lateinit var obdPill: TextView
     private lateinit var topOverlayRef: LinearLayout
     private lateinit var bottomStackRef: LinearLayout
 
@@ -178,6 +182,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var addStopSearchJob: Job? = null
     private var roadLimitJob: Job? = null
     private var speedCamOsmJob: Job? = null
+    private var hazardOsmJob: Job? = null
     private var cngSearchJob: Job? = null
     private var suppressSearchWatch = false
 
@@ -231,6 +236,28 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var lastTripFixLon: Double = Double.NaN
     private var lastTripFixMs: Long = 0L
     private var lastTripPersistMs: Long = 0L
+
+    // Smart CNG Range Tracker state
+    private var cngTankDrivenMeters: Double = 0.0
+    private var lastCngPersistMs: Long = 0L
+
+    // Average Speed Zone (Section Control) state
+    private var activeAvgZone: AvgSpeedZone? = null
+    private var manualAvgZoneLimitKmh: Int = 0
+    private var avgZoneDistMeters: Double = 0.0
+    private var avgZoneElapsedMs: Long = 0L
+    private var lastAvgZoneWarnMs: Long = 0L
+    private var lastNavExitAlertStepIdx: Int = -1
+
+    // Speed-Sensitive Volume (Auto GALA) state
+    private var galaBaseVol: Int = -1
+    private var galaAppliedOffset: Int = 0
+    private var galaLastAppliedVol: Int = -1
+    private var galaLastAdjustMs: Long = 0L
+
+    // OBD-II Live Engine Health state
+    @Volatile private var latestObdData: ObdLiveData = ObdLiveData()
+    private var lastObdAlertMs: Long = 0L
 
     // Hardware GNSS + iPhone NMEA GPS State (strictly zero IP geolocation!)
     @Volatile private var currentLat: Double = 28.6096
@@ -304,6 +331,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         tripDistanceMeters = AppConfig.getTripDistanceMeters(ctx).toDouble()
         tripActiveMs = AppConfig.getTripActiveMs(ctx)
         tripMaxSpeedKmh = AppConfig.getTripMaxSpeedKmh(ctx)
+        cngTankDrivenMeters = AppConfig.getCngTankDrivenMeters(ctx).toDouble()
 
         mapRoot = FrameLayout(ctx)
 
@@ -677,7 +705,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         btnPinCam = Button(ctx).apply {
-            text = "Cam+"
+            text = "Pin+"
             isAllCaps = false
             minWidth = 0
             minimumWidth = 0
@@ -696,12 +724,39 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnClickListener { showPinSpeedCameraDialog() }
         }
 
+        avgSpeedZonePill = TextView(ctx).apply {
+            visibility = View.GONE
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            elevation = AppConfig.dp(ctx, 5, false).toFloat()
+            setOnClickListener { showAvgSpeedZoneDialog() }
+        }
+
         tripMeterPill = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
             elevation = AppConfig.dp(ctx, 3, false).toFloat()
             setOnClickListener { showTripMeterDialog() }
+        }
+
+        cngRangePill = TextView(ctx).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            elevation = AppConfig.dp(ctx, 3, false).toFloat()
+            setOnClickListener { showCngRangeDialog() }
+        }
+
+        obdPill = TextView(ctx).apply {
+            visibility = View.GONE
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            elevation = AppConfig.dp(ctx, 3, false).toFloat()
+            setOnClickListener { openObdDiagnostics() }
         }
 
         gpsBadge = TextView(ctx).apply {
@@ -749,6 +804,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = AppConfig.dp(ctx, 5)
         })
+        topOverlay.addView(avgSpeedZonePill, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = AppConfig.dp(ctx, 4)
+        })
         topOverlay.addView(searchSuggestionsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4) })
         topOverlay.addView(addStopPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6) })
 
@@ -762,10 +821,21 @@ class OsmMapFragment : Fragment(), LocationListener {
             marginStart = AppConfig.dp(ctx, 8)
         })
 
+        val hudPillsRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        hudPillsRow.addView(tripMeterPill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6) })
+        hudPillsRow.addView(cngRangePill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6) })
+        hudPillsRow.addView(obdPill, LinearLayout.LayoutParams(-2, -2))
+        val hudPillsScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(hudPillsRow, ViewGroup.LayoutParams(-2, -2))
+        }
+
         val bottomStack = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         bottomStackRef = bottomStack
-        bottomStack.addView(tripMeterPill, LinearLayout.LayoutParams(-2, -2).apply {
-            gravity = Gravity.START
+        bottomStack.addView(hudPillsScroll, LinearLayout.LayoutParams(-1, -2).apply {
             bottomMargin = AppConfig.dp(ctx, 5)
         })
         bottomStack.addView(previewCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6) })
@@ -794,7 +864,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         restartAutoLocationEngine()
         refreshRoadSpeedLimitIfNeeded(currentLat, currentLon, force = true)
         updateTripMeterPillUi()
+        updateCngRangePillUi()
+        attachObdListenerAndStart()
         refreshOsmSpeedCamerasAsync(currentLat, currentLon)
+        refreshOsmHazardsAsync(currentLat, currentLon)
         return mapRoot
     }
 
@@ -1401,11 +1474,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val initMaxPitch = if (perfMode) 0 else 60
         val initAntialias = !perfMode
         val initRouteJson = if (lastTrafficRouteGeoJson.isNotBlank()) lastTrafficRouteGeoJson else "{\"type\":\"FeatureCollection\",\"features\":[]}"
-        val initSpeedCamsJson = if (AppConfig.isSpeedCamAlertsEnabled(ctx)) {
-            SpeedCameraManager.toGeoJsonString(ctx, currentLat, currentLon)
-        } else {
-            "{\"type\":\"FeatureCollection\",\"features\":[]}"
-        }
+        val initSpeedCamsJson = SpeedCameraManager.toAllRadarGeoJsonString(ctx, currentLat, currentLon)
         val initDestJs = pendingRoute?.destPoint?.let { "[${it.longitude}, ${it.latitude}]" } ?: "null"
 
         val html = """
@@ -1857,7 +1926,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       minzoom: 11,
                       paint: {
                         'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 5.5, 15, 9.5, 18, 12],
-                        'circle-color': ['match', ['get', 'source'], 'CUSTOM', '#0ea5e9', 'OSM', '#f59e0b', '#dc2626'],
+                        'circle-color': ['coalesce', ['get', 'color'], ['match', ['get', 'source'], 'CUSTOM', '#0ea5e9', 'OSM', '#f59e0b', '#dc2626']],
                         'circle-stroke-color': '#ffffff',
                         'circle-stroke-width': 2
                       }
@@ -1868,8 +1937,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                       source: 'vektor-speedcams',
                       minzoom: 12.5,
                       layout: {
-                        'text-field': ['to-string', ['get', 'limit']],
-                        'text-size': 10,
+                        'text-field': ['coalesce', ['get', 'badge'], ['to-string', ['get', 'limit']]],
+                        'text-size': 9.5,
                         'text-allow-overlap': true,
                         'text-ignore-placement': true
                       },
@@ -2749,6 +2818,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                 (activity as? MainActivity)?.updateNavigationEta(estMin, route.destName)
             }
 
+            // Early Expressway Exit Alert (1.2-1.85 km ahead on off-ramps / exits / forks)
+            val instLow = nextStep.instruction.lowercase(Locale.US)
+            val isExitLike = instLow.contains("exit") || instLow.contains("ramp") || instLow.contains("fork") || instLow.contains("expressway")
+            if (isExitLike && distM in 1150..1850 && activeStepIdx != lastNavExitAlertStepIdx && AppConfig.isTollExitAlertsEnabled(requireContext())) {
+                lastNavExitAlertStepIdx = activeStepIdx
+                val kmStr = String.format(Locale.US, "%.1f", distM / 1000.0)
+                speakNav("Expressway exit ahead in $kmStr kilometers. ${nextStep.spokenText}")
+            }
+
             val bucket = when {
                 distM <= 40 -> "now"
                 distM in 110..180 -> "150m"
@@ -2881,7 +2959,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         refreshRoadSpeedLimitIfNeeded(lat, lon)
         updateTripMeterFromFix(lat, lon, cleanSpeedKmh ?: currentSpeedKmh, now)
         evaluateSpeedCameras(lat, lon, effectiveBearing, currentSpeedKmh)
+        updateAutoGalaVolume(currentSpeedKmh, now)
         refreshOsmSpeedCamerasAsync(lat, lon)
+        refreshOsmHazardsAsync(lat, lon)
 
         val brg = if (isNavigating || currentSpeedKmh >= 4) effectiveBearing else 0f
         val (zoom, _) = computeCameraParams(currentSpeedKmh)
@@ -3060,16 +3140,12 @@ class OsmMapFragment : Fragment(), LocationListener {
         return ((Math.toDegrees(atan2(y, x)) + 360.0) % 360.0).toFloat()
     }
 
-    // ==================== SPEED CAMERAS (GHAZIABAD/NCR + OSM + CUSTOM) ====================
+    // ==================== UNIFIED ROAD RADAR (SPEED CAMS, RLVD, BREAKERS, TOLLS, EXITS) ====================
 
     private fun pushSpeedCamerasToMap() {
         if (!isAdded) return
         val ctx = requireContext()
-        val json = if (AppConfig.isSpeedCamAlertsEnabled(ctx)) {
-            SpeedCameraManager.toGeoJsonString(ctx, currentLat, currentLon)
-        } else {
-            "{\"type\":\"FeatureCollection\",\"features\":[]}"
-        }
+        val json = SpeedCameraManager.toAllRadarGeoJsonString(ctx, currentLat, currentLon)
         webMapView?.evaluateJavascript("window.setSpeedCameras && window.setSpeedCameras($json);", null)
     }
 
@@ -3085,76 +3161,724 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
+    private fun refreshOsmHazardsAsync(lat: Double, lon: Double) {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val wantAny = AppConfig.isSpeedBreakerAlertsEnabled(ctx) ||
+            AppConfig.isRlvdAlertsEnabled(ctx) ||
+            AppConfig.isTollExitAlertsEnabled(ctx)
+        if (!wantAny || hazardOsmJob?.isActive == true) return
+        hazardOsmJob = lifecycleScope.launch {
+            val c = context ?: return@launch
+            val updated = SpeedCameraManager.refreshOsmHazardsIfNeeded(c, lat, lon)
+            if (updated && isAdded) {
+                pushSpeedCamerasToMap()
+            }
+        }
+    }
+
     private fun evaluateSpeedCameras(lat: Double, lon: Double, bearingDeg: Float, speedKmh: Int) {
         if (!isAdded || !::speedCamBanner.isInitialized) return
         val ctx = requireContext()
-        if (!AppConfig.isSpeedCamAlertsEnabled(ctx)) {
-            speedCamBanner.isVisible = false
-            return
-        }
-        val alert = SpeedCameraManager.findApproachingCamera(ctx, lat, lon, bearingDeg, speedKmh)
+        val alert = SpeedCameraManager.findApproachingRoadAlert(ctx, lat, lon, bearingDeg, speedKmh)
         if (alert == null) {
             speedCamBanner.isVisible = false
             return
         }
+        val hz = alert.hazard
         val distM = alert.distanceMeters.roundToInt().coerceAtLeast(10)
-        val cam = alert.camera
-        val badgeBg = if (alert.isOverspeeding) 0xF0DC2626.toInt() else 0xEA92400E.toInt()
-        val borderCol = if (alert.isOverspeeding) 0xFFFCA5A5.toInt() else 0xFFFDE68A.toInt()
+        val distLabel = if (distM >= 1000) String.format(Locale.US, "%.1f km", distM / 1000.0) else "${distM}m"
+
+        val (badgeBg, borderCol, bannerText, spokenMsg) = when (hz.type) {
+            RoadHazardType.SPEED_CAM -> {
+                val bg = if (alert.isUrgent) 0xF0DC2626.toInt() else 0xEA92400E.toInt()
+                val br = if (alert.isUrgent) 0xFFFCA5A5.toInt() else 0xFFFDE68A.toInt()
+                val pre = if (alert.isUrgent) "SLOW DOWN • " else "SPEED CAM • "
+                val rDist = ((distM + 25) / 50 * 50).coerceAtLeast(50)
+                val sp = if (alert.isUrgent) {
+                    "Speed camera ahead in $rDist meters. Slow down to ${hz.speedLimitKmh}."
+                } else {
+                    "Speed camera ahead in $rDist meters, limit ${hz.speedLimitKmh}."
+                }
+                Quadruple(bg, br, "$pre${hz.name} • $distLabel • Limit ${hz.speedLimitKmh}", sp)
+            }
+            RoadHazardType.RLVD -> {
+                val rDist = ((distM + 25) / 50 * 50).coerceAtLeast(50)
+                Quadruple(
+                    0xEEBE185D.toInt(),
+                    0xFFF9A8D4.toInt(),
+                    "RED-LIGHT CAM • ${hz.name} • $distLabel",
+                    "Red light camera ahead in $rDist meters."
+                )
+            }
+            RoadHazardType.CHECKPOST -> {
+                val rDist = ((distM + 25) / 50 * 50).coerceAtLeast(50)
+                Quadruple(
+                    0xEE4338CA.toInt(),
+                    0xFFA5B4FC.toInt(),
+                    "CHECKPOST • ${hz.name} • $distLabel",
+                    "Traffic checkpost ahead in $rDist meters."
+                )
+            }
+            RoadHazardType.SPEED_BREAKER -> {
+                val bg = if (alert.isUrgent) 0xEED97706.toInt() else 0xEA92400E.toInt()
+                Quadruple(
+                    bg,
+                    0xFFFDE68A.toInt(),
+                    "SPEED BREAKER • ${hz.name} • $distLabel",
+                    "Speed breaker ahead."
+                )
+            }
+            RoadHazardType.RAILWAY -> {
+                Quadruple(
+                    0xEEB45309.toInt(),
+                    0xFFFEF08A.toInt(),
+                    "RAILWAY CROSSING • ${hz.name} • $distLabel",
+                    "Railway crossing ahead in $distM meters."
+                )
+            }
+            RoadHazardType.TOLL -> {
+                val kmSpoken = if (distM >= 1000) String.format(Locale.US, "%.1f kilometers", distM / 1000.0) else "$distM meters"
+                Quadruple(
+                    0xEE0369A1.toInt(),
+                    0xFF7DD3FC.toInt(),
+                    "TOLL PLAZA • ${hz.name} • $distLabel • FASTag",
+                    "Toll plaza ahead in $kmSpoken. Keep FASTag lane ready."
+                )
+            }
+            RoadHazardType.EXIT -> {
+                val kmSpoken = if (distM >= 1000) String.format(Locale.US, "%.1f kilometers", distM / 1000.0) else "$distM meters"
+                Quadruple(
+                    0xEE047857.toInt(),
+                    0xFF6EE7B7.toInt(),
+                    "EXPWY EXIT • ${hz.name} • $distLabel",
+                    "Expressway exit ahead in $kmSpoken."
+                )
+            }
+        }
+
         speedCamBanner.background = AppConfig.roundedBg(ctx, badgeBg, 16, borderCol)
-        val warnPrefix = if (alert.isOverspeeding) "SLOW DOWN • " else "SPEED CAM • "
-        speedCamBanner.text = "$warnPrefix${cam.name} • ${distM}m • Limit ${cam.speedLimitKmh}"
+        speedCamBanner.text = bannerText
         speedCamBanner.isVisible = true
 
         val now = System.currentTimeMillis()
-        if (cam.id != lastSpeedCamSpokenId || (now - lastSpeedCamSpokenMs) > 90_000L) {
-            lastSpeedCamSpokenId = cam.id
+        val cooldownMs = if (hz.type == RoadHazardType.SPEED_BREAKER) 45_000L else 90_000L
+        if (hz.id != lastSpeedCamSpokenId || (now - lastSpeedCamSpokenMs) > cooldownMs) {
+            lastSpeedCamSpokenId = hz.id
             lastSpeedCamSpokenMs = now
-            val roundedDist = ((distM + 25) / 50 * 50).coerceAtLeast(50)
-            val msg = if (alert.isOverspeeding) {
-                "Speed camera ahead in $roundedDist meters. Slow down to ${cam.speedLimitKmh}."
-            } else {
-                "Speed camera ahead in $roundedDist meters, limit ${cam.speedLimitKmh}."
-            }
-            speakSpeedCamWarning(msg)
+            speakSpeedCamWarning(spokenMsg)
         }
     }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     private fun showPinSpeedCameraDialog() {
         if (!isAdded) return
         val ctx = requireContext()
-        val customCount = SpeedCameraManager.getCustomCameras(ctx).size
-        val osmCount = SpeedCameraManager.getOsmCameras(ctx).size
-        val totalCount = SpeedCameraManager.BUILT_IN_NCR_CAMERAS.size + customCount + osmCount
-        val limits = arrayOf(
-            "Pin 30 km/h Camera Here",
-            "Pin 40 km/h Camera Here",
-            "Pin 50 km/h Camera Here",
-            "Pin 60 km/h Camera Here",
-            "Pin 70 km/h Camera Here",
-            "Pin 80 km/h Camera Here",
-            "Pin 100 km/h Camera Here",
-            "Remove Nearest Custom Camera (600m)"
+        val activeTotal = SpeedCameraManager.getAllActiveHazards(ctx).size
+        val manualLabel = if (manualAvgZoneLimitKmh > 0) {
+            "Stop Manual Avg Speed Zone (${manualAvgZoneLimitKmh} km/h)"
+        } else {
+            "Start Manual Avg Speed Zone (100 km/h)"
+        }
+        val items = arrayOf(
+            "Pin Speed Breaker Here",
+            "Pin Red-Light Camera (RLVD) Here",
+            "Pin Traffic Checkpost Here",
+            "Pin Railway Crossing Here",
+            "Pin 50 km/h Speed Camera Here",
+            "Pin 60 km/h Speed Camera Here",
+            "Pin 80 km/h Speed Camera Here",
+            "Pin 100 km/h Speed Camera Here",
+            "Pin Toll Plaza Here",
+            manualLabel,
+            "Remove Nearest Custom Pin (600m)"
         )
-        val limitValues = intArrayOf(30, 40, 50, 60, 70, 80, 100)
         AlertDialog.Builder(ctx)
-            .setTitle("Speed Cameras ($totalCount active)")
-            .setItems(limits) { _, which ->
-                if (which < limitValues.size) {
-                    val lim = limitValues[which]
-                    SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, lim, "Custom ${lim} km/h Cam")
-                    pushSpeedCamerasToMap()
-                    Toast.makeText(ctx, "Pinned ${lim} km/h speed camera here!", Toast.LENGTH_SHORT).show()
-                } else {
-                    val removed = SpeedCameraManager.removeNearestCustomCamera(ctx, currentLat, currentLon, 600f)
-                    if (removed != null) {
+            .setTitle("Pin Road Alert ($activeTotal active)")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.SPEED_BREAKER, "Custom Speed Breaker")
                         pushSpeedCamerasToMap()
-                        Toast.makeText(ctx, "Removed custom camera: ${removed.name}", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(ctx, "No custom camera within 600m", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, "Pinned Speed Breaker here!", Toast.LENGTH_SHORT).show()
+                    }
+                    1 -> {
+                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.RLVD, "Custom RLVD Camera")
+                        pushSpeedCamerasToMap()
+                        Toast.makeText(ctx, "Pinned Red-Light Camera (RLVD) here!", Toast.LENGTH_SHORT).show()
+                    }
+                    2 -> {
+                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.CHECKPOST, "Custom Checkpost")
+                        pushSpeedCamerasToMap()
+                        Toast.makeText(ctx, "Pinned Traffic Checkpost here!", Toast.LENGTH_SHORT).show()
+                    }
+                    3 -> {
+                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.RAILWAY, "Railway Crossing")
+                        pushSpeedCamerasToMap()
+                        Toast.makeText(ctx, "Pinned Railway Crossing here!", Toast.LENGTH_SHORT).show()
+                    }
+                    4, 5, 6, 7 -> {
+                        val lim = intArrayOf(50, 60, 80, 100)[which - 4]
+                        SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, lim, "Custom $lim km/h Cam")
+                        pushSpeedCamerasToMap()
+                        Toast.makeText(ctx, "Pinned $lim km/h Speed Camera here!", Toast.LENGTH_SHORT).show()
+                    }
+                    8 -> {
+                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.TOLL, "Custom Toll Plaza")
+                        pushSpeedCamerasToMap()
+                        Toast.makeText(ctx, "Pinned Toll Plaza here!", Toast.LENGTH_SHORT).show()
+                    }
+                    9 -> {
+                        if (manualAvgZoneLimitKmh > 0) {
+                            manualAvgZoneLimitKmh = 0
+                            avgZoneDistMeters = 0.0
+                            avgZoneElapsedMs = 0L
+                            updateAvgSpeedZonePillUi()
+                            Toast.makeText(ctx, "Manual Avg Speed Zone stopped", Toast.LENGTH_SHORT).show()
+                        } else {
+                            manualAvgZoneLimitKmh = 100
+                            avgZoneDistMeters = 0.0
+                            avgZoneElapsedMs = 0L
+                            updateAvgSpeedZonePillUi()
+                            Toast.makeText(ctx, "Manual Avg Speed Zone started (100 km/h)", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    else -> {
+                        val removed = SpeedCameraManager.removeNearestCustomPin(ctx, currentLat, currentLon, 600f)
+                        if (removed != null) {
+                            pushSpeedCamerasToMap()
+                            Toast.makeText(ctx, "Removed custom pin: $removed", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(ctx, "No custom pin within 600m", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    // ==================== AVERAGE SPEED ZONE TRACKER (SECTION CONTROL) ====================
+
+    private fun updateAvgSpeedZoneFromStep(lat: Double, lon: Double, stepM: Double, dtMs: Long, nowMs: Long) {
+        if (!isAdded || !::avgSpeedZonePill.isInitialized) return
+        val ctx = requireContext()
+        if (!AppConfig.isAvgSpeedZoneEnabled(ctx) && manualAvgZoneLimitKmh <= 0) {
+            activeAvgZone = null
+            avgSpeedZonePill.isVisible = false
+            return
+        }
+        val detected = if (AppConfig.isAvgSpeedZoneEnabled(ctx)) {
+            SpeedCameraManager.findActiveAvgSpeedZone(lat, lon)
+        } else {
+            null
+        }
+        if (detected != null) {
+            if (activeAvgZone?.id != detected.id) {
+                activeAvgZone = detected
+                avgZoneDistMeters = 0.0
+                avgZoneElapsedMs = 0L
+                lastAvgZoneWarnMs = 0L
+            }
+            if (stepM > 0.0 && dtMs > 0L) {
+                avgZoneDistMeters += stepM
+                avgZoneElapsedMs += dtMs
+            }
+        } else if (manualAvgZoneLimitKmh > 0) {
+            activeAvgZone = null
+            if (stepM > 0.0 && dtMs > 0L) {
+                avgZoneDistMeters += stepM
+                avgZoneElapsedMs += dtMs
+            }
+        } else {
+            activeAvgZone = null
+            avgZoneDistMeters = 0.0
+            avgZoneElapsedMs = 0L
+        }
+        updateAvgSpeedZonePillUi(nowMs)
+    }
+
+    private fun updateAvgSpeedZonePillUi(nowMs: Long = System.currentTimeMillis()) {
+        if (!isAdded || !::avgSpeedZonePill.isInitialized) return
+        val ctx = requireContext()
+        val zoneName: String
+        val limit: Int
+        val autoZone = activeAvgZone
+        if (autoZone != null) {
+            zoneName = autoZone.name
+            limit = autoZone.limitKmh
+        } else if (manualAvgZoneLimitKmh > 0) {
+            zoneName = "Manual Section"
+            limit = manualAvgZoneLimitKmh
+        } else {
+            avgSpeedZonePill.isVisible = false
+            return
+        }
+
+        val km = avgZoneDistMeters / 1000.0
+        val hrs = avgZoneElapsedMs / 3_600_000.0
+        val avgKmh = if (hrs > 0.0015 && km > 0.04) (km / hrs).roundToInt().coerceIn(0, 220) else currentSpeedKmh
+
+        val (bg, border) = when {
+            avgKmh > limit + 2 -> 0xF0DC2626.toInt() to 0xFFFCA5A5.toInt()
+            avgKmh >= limit - 4 -> 0xEED97706.toInt() to 0xFFFDE68A.toInt()
+            else -> 0xEE15803D.toInt() to 0xFF86EFAC.toInt()
+        }
+        avgSpeedZonePill.background = AppConfig.roundedBg(ctx, bg, 14, border)
+        avgSpeedZonePill.text = String.format(Locale.US, "AVG ZONE %d / %d km/h • %s (%.1f km)", avgKmh, limit, zoneName, km)
+        avgSpeedZonePill.isVisible = true
+
+        if (avgKmh > limit + 2 && km >= 0.35 && (nowMs - lastAvgZoneWarnMs) > 65_000L) {
+            lastAvgZoneWarnMs = nowMs
+            speakSpeedCamWarning("Average speed is $avgKmh. Section limit is $limit.")
+        }
+    }
+
+    private fun showAvgSpeedZoneDialog() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val items = arrayOf(
+            "Reset Current Zone Average",
+            "Set Manual Zone: 80 km/h",
+            "Set Manual Zone: 100 km/h",
+            "Set Manual Zone: 120 km/h",
+            "Stop Manual Zone"
+        )
+        AlertDialog.Builder(ctx)
+            .setTitle("Average Speed Zone")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        avgZoneDistMeters = 0.0
+                        avgZoneElapsedMs = 0L
+                        updateAvgSpeedZonePillUi()
+                    }
+                    1 -> { manualAvgZoneLimitKmh = 80; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
+                    2 -> { manualAvgZoneLimitKmh = 100; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
+                    3 -> { manualAvgZoneLimitKmh = 120; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
+                    else -> { manualAvgZoneLimitKmh = 0; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    // ==================== SMART CNG RANGE BAR & REFILL TRACKER ====================
+
+    private fun updateCngRangePillUi() {
+        if (!isAdded || !::cngRangePill.isInitialized) return
+        val ctx = requireContext()
+        val enabled = AppConfig.isCngRangeBarEnabled(ctx)
+        cngRangePill.isVisible = enabled
+        if (!enabled) return
+        val fullKm = AppConfig.getCngFullRangeKm(ctx).toDouble()
+        val drivenKm = cngTankDrivenMeters / 1000.0
+        val remKm = (fullKm - drivenKm).coerceAtLeast(0.0)
+        val lowThresh = AppConfig.getCngLowAlertKm(ctx).toDouble()
+        val p = AppConfig.getPalette(ctx)
+
+        val (bg, textCol, borderCol) = when {
+            remKm <= 12.0 -> Triple(0xF0DC2626.toInt(), Color.WHITE, 0xFFFCA5A5.toInt())
+            remKm <= lowThresh -> Triple(0xEED97706.toInt(), Color.WHITE, 0xFFFDE68A.toInt())
+            else -> Triple(p.surface, p.textPrimary, 0xFF16A34A.toInt())
+        }
+        cngRangePill.background = AppConfig.roundedBg(ctx, bg, 14, borderCol)
+        cngRangePill.setTextColor(textCol)
+        val pct = ((remKm / fullKm) * 100.0).roundToInt().coerceIn(0, 100)
+        cngRangePill.text = String.format(Locale.US, "CNG ~%d km (%d%%)", remKm.roundToInt(), pct)
+
+        if (remKm <= lowThresh && drivenKm > 5.0 && !AppConfig.isCngLowAlertFired(ctx)) {
+            AppConfig.setCngLowAlertFired(ctx, true)
+            speakSpeedCamWarning("Low CNG range. About ${remKm.roundToInt()} kilometers remaining.")
+            Toast.makeText(ctx, "Low CNG (~${remKm.roundToInt()} km left) — Tap CNG pill for nearby pumps", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun showCngRangeDialog() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+
+        val fullKm = AppConfig.getCngFullRangeKm(ctx)
+        val drivenKm = (cngTankDrivenMeters / 1000.0).toFloat()
+        val remKm = (fullKm - drivenKm).coerceAtLeast(0f)
+        val lastMil = AppConfig.getCngLastMileageKmPerKg(ctx)
+        val avgMil = AppConfig.getCngAvgMileageKmPerKg(ctx)
+        val refills = AppConfig.getCngRefillCount(ctx)
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = AppConfig.dp(ctx, 16, false)
+            setPadding(pad, pad, pad, pad)
+        }
+        val statsTv = TextView(ctx).apply {
+            text = buildString {
+                appendLine(String.format(Locale.US, "Estimated Remaining: ~%.0f km / %.0f km", remKm, fullKm))
+                appendLine(String.format(Locale.US, "Driven This Tank: %.1f km", drivenKm))
+                if (refills > 0 && avgMil > 0f) {
+                    append(String.format(Locale.US, "Mileage: Last %.1f km/kg • Avg %.1f km/kg (%d refills)", lastMil, avgMil, refills))
+                } else {
+                    append("Enter kg filled on your next refill to track km/kg mileage.")
+                }
+            }
+            textSize = AppConfig.sp(ctx, 13f)
+            setTextColor(p.textPrimary)
+        }
+        root.addView(statsTv)
+
+        val kgInput = EditText(ctx).apply {
+            hint = "Optional: CNG filled in kg (e.g. 8.5)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setTextColor(p.textPrimary)
+            setHintTextColor(p.textSecondary)
+        }
+        root.addView(kgInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 10, false) })
+
+        val rangeInput = EditText(ctx).apply {
+            hint = "Full-tank range in km (default 180)"
+            setText(fullKm.roundToInt().toString())
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(p.textPrimary)
+            setHintTextColor(p.textSecondary)
+        }
+        root.addView(rangeInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6, false) })
+
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        lateinit var dlg: AlertDialog
+        val btnFull = Button(ctx).apply {
+            text = "CNG Full (Reset)"
+            isAllCaps = false
+            typeface = tfBold
+            setTextColor(Color.WHITE)
+            background = AppConfig.roundedBg(ctx, 0xFF16A34A.toInt(), 12)
+            setOnClickListener {
+                rangeInput.text.toString().toFloatOrNull()?.let { AppConfig.setCngFullRangeKm(ctx, it) }
+                val kg = kgInput.text.toString().toFloatOrNull() ?: 0f
+                val mil = AppConfig.recordCngRefill(ctx, kg)
+                cngTankDrivenMeters = 0.0
+                updateCngRangePillUi()
+                val msg = if (mil > 0f) {
+                    String.format(Locale.US, "CNG Tank Reset! Logged %.1f km/kg", mil)
+                } else {
+                    "CNG Tank Reset to Full (${AppConfig.getCngFullRangeKm(ctx).roundToInt()} km)"
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                dlg.dismiss()
+            }
+        }
+        val btnPumps = Button(ctx).apply {
+            text = "Nearby CNG Pumps"
+            isAllCaps = false
+            typeface = tfBold
+            setTextColor(p.onPrimary)
+            background = AppConfig.roundedBg(ctx, p.primary, 12)
+            setOnClickListener {
+                dlg.dismiss()
+                openNearbyCngFinder()
+            }
+        }
+        btnRow.addView(btnFull, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        btnRow.addView(btnPumps, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 12, false) })
+
+        dlg = AlertDialog.Builder(ctx)
+            .setTitle("Smart CNG Range & Refill")
+            .setView(root)
+            .setPositiveButton("Save Range") { _, _ ->
+                rangeInput.text.toString().toFloatOrNull()?.let {
+                    AppConfig.setCngFullRangeKm(ctx, it)
+                    updateCngRangePillUi()
+                    Toast.makeText(ctx, "Full-tank CNG range saved: ${it.roundToInt()} km", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .create()
+        dlg.show()
+    }
+
+    // ==================== SPEED-SENSITIVE VOLUME (AUTO GALA) ====================
+
+    private fun updateAutoGalaVolume(speedKmh: Int, nowMs: Long) {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val am = audioManager ?: return
+        if (!AppConfig.isAutoGalaEnabled(ctx)) {
+            restoreAutoGalaBaseVolume()
+            return
+        }
+        val curVol = try { am.getStreamVolume(AudioManager.STREAM_MUSIC) } catch (_: Exception) { return }
+        val maxVol = try { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) } catch (_: Exception) { return }
+        if (maxVol <= 2) return
+
+        // If user manually turned steering wheel / headunit volume, adopt it cleanly without fighting
+        if (galaBaseVol < 0 || (galaLastAppliedVol >= 0 && curVol != galaLastAppliedVol)) {
+            galaBaseVol = (curVol - galaAppliedOffset).coerceIn(0, maxVol)
+            galaLastAppliedVol = curVol
+        }
+
+        val maxSteps = when (AppConfig.getAutoGalaStrength(ctx)) {
+            0 -> 2
+            2 -> 4
+            else -> 3
+        }
+        // Speed bands with 5 km/h downward hysteresis to prevent flicker
+        val targetOffset = when {
+            speedKmh >= 105 || (galaAppliedOffset >= 3 && speedKmh >= 100) -> maxSteps
+            speedKmh >= 84 || (galaAppliedOffset >= 2 && speedKmh >= 79) -> (maxSteps - 1).coerceAtLeast(1)
+            speedKmh >= 62 || (galaAppliedOffset >= 1 && speedKmh >= 56) -> 1
+            else -> 0
+        }.coerceIn(0, maxSteps)
+
+        if (targetOffset == galaAppliedOffset) return
+        if (nowMs - galaLastAdjustMs < 4_500L) return
+
+        // Step smoothly by 1 notch at a time
+        val nextOffset = if (targetOffset > galaAppliedOffset) galaAppliedOffset + 1 else galaAppliedOffset - 1
+        val nextVol = (galaBaseVol + nextOffset).coerceIn(0, maxVol)
+        try {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+            galaAppliedOffset = nextOffset
+            galaLastAppliedVol = nextVol
+            galaLastAdjustMs = nowMs
+        } catch (_: Exception) {
+        }
+    }
+
+    fun restoreAutoGalaBaseVolume() {
+        val am = audioManager ?: return
+        if (galaBaseVol >= 0 && galaAppliedOffset > 0) {
+            try {
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, galaBaseVol.coerceIn(0, maxVol), 0)
+            } catch (_: Exception) {}
+        }
+        galaAppliedOffset = 0
+        galaLastAppliedVol = -1
+        galaBaseVol = -1
+    }
+
+    // ==================== OBD-II LIVE ENGINE HEALTH & DTC SCANNER ====================
+
+    private fun attachObdListenerAndStart() {
+        val ctx = context ?: return
+        Obd2Manager.setListener { data ->
+            latestObdData = data
+            activity?.runOnUiThread {
+                if (!isAdded) return@runOnUiThread
+                updateObdPillUi(data)
+                evaluateObdSafetyAlerts(data)
+            }
+        }
+        Obd2Manager.startIfEnabled(ctx)
+        updateObdPillUi(Obd2Manager.latest)
+    }
+
+    fun refreshObdConnection() {
+        val ctx = context ?: return
+        Obd2Manager.startIfEnabled(ctx)
+        updateObdPillUi(Obd2Manager.latest)
+    }
+
+    private fun updateObdPillUi(data: ObdLiveData = latestObdData) {
+        if (!isAdded || !::obdPill.isInitialized) return
+        val ctx = requireContext()
+        if (!AppConfig.isObdEnabled(ctx)) {
+            obdPill.isVisible = false
+            return
+        }
+        val p = AppConfig.getPalette(ctx)
+        val overheatC = AppConfig.getObdOverheatTempC(ctx)
+        val temp = data.coolantTempC
+        val volts = data.batteryVolts
+        val rpm = data.rpm
+
+        val isOverheat = temp != null && temp >= overheatC
+        val isLowVolt = volts != null && volts < 11.8f && (rpm == null || rpm > 400)
+        val isHighVolt = volts != null && volts > 15.1f
+
+        val (bg, textCol, borderCol) = when {
+            isOverheat || isLowVolt || isHighVolt -> Triple(0xF0DC2626.toInt(), Color.WHITE, 0xFFFCA5A5.toInt())
+            data.connected -> Triple(p.surface, p.textPrimary, p.primary)
+            else -> Triple(p.surface, p.textSecondary, p.outline)
+        }
+        obdPill.background = AppConfig.roundedBg(ctx, bg, 14, borderCol)
+        obdPill.setTextColor(textCol)
+        obdPill.text = if (data.connected) {
+            val parts = mutableListOf<String>()
+            temp?.let { parts.add("${it}°C") }
+            volts?.let { parts.add(String.format(Locale.US, "%.1fV", it)) }
+            rpm?.let { parts.add(if (it >= 1000) String.format(Locale.US, "%.1fk", it / 1000.0) else "$it") }
+            if (parts.isEmpty()) "OBD Live" else "OBD • " + parts.joinToString(" • ")
+        } else {
+            "OBD • ${data.status.take(20)}"
+        }
+        obdPill.isVisible = true
+    }
+
+    private fun evaluateObdSafetyAlerts(data: ObdLiveData) {
+        if (!isAdded || !data.connected) return
+        val ctx = requireContext()
+        val now = System.currentTimeMillis()
+        if (now - lastObdAlertMs < 45_000L) return
+        val overheatC = AppConfig.getObdOverheatTempC(ctx)
+        val temp = data.coolantTempC
+        val volts = data.batteryVolts
+        val rpm = data.rpm ?: 0
+
+        when {
+            temp != null && temp >= overheatC -> {
+                lastObdAlertMs = now
+                speakSpeedCamWarning("Warning. Engine coolant temperature is $temp degrees. Check overheating.")
+                Toast.makeText(ctx, "ENGINE OVERHEAT ALERT: ${temp}°C!", Toast.LENGTH_LONG).show()
+            }
+            volts != null && volts < 11.8f && rpm > 400 -> {
+                lastObdAlertMs = now
+                speakSpeedCamWarning("Warning. Low battery voltage, ${String.format(Locale.US, "%.1f", volts)} volts.")
+                Toast.makeText(ctx, "LOW BATTERY / ALTERNATOR: ${String.format(Locale.US, "%.1fV", volts)}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun openObdDevicePicker() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        if (!Obd2Manager.hasBluetoothPermission(ctx)) {
+            Toast.makeText(ctx, "Please allow Bluetooth permission to scan paired OBD-II adapters.", Toast.LENGTH_LONG).show()
+            (activity as? MainActivity)?.requestBluetoothPermissionForObd()
+            return
+        }
+        val paired = Obd2Manager.getPairedDevices(ctx)
+        if (paired.isEmpty()) {
+            AlertDialog.Builder(ctx)
+                .setTitle("No Paired Bluetooth Devices")
+                .setMessage("First pair your ELM327 OBD-II dongle in Android Bluetooth Settings (PIN is usually 1234 or 0000), then pick it here.")
+                .setPositiveButton("Open Bluetooth Settings") { _, _ ->
+                    try { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) {}
+                }
+                .setNegativeButton("Close", null)
+                .show()
+            return
+        }
+        val labels = paired.map { dev ->
+            val tag = if (dev.likelyObd) " [OBD]" else ""
+            "${dev.name}$tag (${dev.address})"
+        }.toTypedArray()
+        AlertDialog.Builder(ctx)
+            .setTitle("Select ELM327 OBD-II Adapter")
+            .setItems(labels) { _, which ->
+                val chosen = paired[which]
+                AppConfig.setObdDeviceAddress(ctx, chosen.address)
+                AppConfig.setObdDeviceName(ctx, chosen.name)
+                AppConfig.setObdEnabled(ctx, true)
+                refreshObdConnection()
+                Toast.makeText(ctx, "Connecting to ${chosen.name}...", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    fun openObdDiagnostics() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val d = Obd2Manager.latest
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = AppConfig.dp(ctx, 16, false)
+            setPadding(pad, pad, pad, pad)
+        }
+        val liveTv = TextView(ctx).apply {
+            text = buildString {
+                appendLine("Adapter: ${d.deviceName.ifBlank { AppConfig.getObdDeviceName(ctx).ifBlank { "Not Selected" } }}")
+                appendLine("Status: ${d.status}")
+                appendLine("Coolant Temp: ${d.coolantTempC?.let { "${it}°C" } ?: "--"} (Alarm >= ${AppConfig.getObdOverheatTempC(ctx)}°C)")
+                appendLine("Battery Voltage: ${d.batteryVolts?.let { String.format(Locale.US, "%.2f V", it) } ?: "--"}")
+                appendLine("Engine RPM: ${d.rpm?.toString() ?: "--"}")
+                appendLine("Throttle: ${d.throttlePct?.let { "$it%" } ?: "--"}  •  Load: ${d.engineLoadPct?.let { "$it%" } ?: "--"}")
+            }
+            textSize = AppConfig.sp(ctx, 13f)
+            setTextColor(p.textPrimary)
+        }
+        root.addView(liveTv)
+
+        val dtcTv = TextView(ctx).apply {
+            text = "Tap 'Scan DTCs' to read Check Engine error codes from your ECU."
+            textSize = AppConfig.sp(ctx, 12f)
+            setTextColor(p.textSecondary)
+            setPadding(0, AppConfig.dp(ctx, 10, false), 0, AppConfig.dp(ctx, 10, false))
+        }
+        root.addView(dtcTv)
+
+        val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnScan = Button(ctx).apply {
+            text = "Scan DTCs"
+            isAllCaps = false
+            typeface = tfBold
+            setTextColor(p.onPrimary)
+            background = AppConfig.roundedBg(ctx, p.primary, 12)
+            setOnClickListener {
+                dtcTv.text = "Reading ECU trouble codes (Mode 03)..."
+                lifecycleScope.launch {
+                    val res = Obd2Manager.readDtcCodes()
+                    if (!isAdded) return@launch
+                    res.onSuccess { list ->
+                        if (list.isEmpty()) {
+                            dtcTv.text = "No stored Check Engine DTC error codes! Engine looks healthy."
+                            dtcTv.setTextColor(0xFF16A34A.toInt())
+                        } else {
+                            dtcTv.text = list.joinToString("\n") { "${it.code}: ${it.description}" }
+                            dtcTv.setTextColor(0xFFEF4444.toInt())
+                        }
+                    }.onFailure { err ->
+                        dtcTv.text = "Scan failed: ${err.message}"
+                        dtcTv.setTextColor(0xFFF59E0B.toInt())
+                    }
+                }
+            }
+        }
+        val btnClear = Button(ctx).apply {
+            text = "Clear DTCs"
+            isAllCaps = false
+            typeface = tfBold
+            setTextColor(Color.WHITE)
+            background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 12)
+            setOnClickListener {
+                AlertDialog.Builder(ctx)
+                    .setTitle("Clear Check Engine Codes?")
+                    .setMessage("This sends OBD-II Mode 04 to clear stored DTCs and reset the Check Engine Light. Continue?")
+                    .setPositiveButton("Clear") { _, _ ->
+                        dtcTv.text = "Clearing ECU codes (Mode 04)..."
+                        lifecycleScope.launch {
+                            val res = Obd2Manager.clearDtcCodes()
+                            if (!isAdded) return@launch
+                            res.onSuccess { ok ->
+                                dtcTv.text = if (ok) "DTCs cleared successfully!" else "ECU acknowledged clear command."
+                                dtcTv.setTextColor(0xFF16A34A.toInt())
+                            }.onFailure { err ->
+                                dtcTv.text = "Clear failed: ${err.message}"
+                                dtcTv.setTextColor(0xFFF59E0B.toInt())
+                            }
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        btnRow.addView(btnScan, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        btnRow.addView(btnClear, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(btnRow)
+
+        AlertDialog.Builder(ctx)
+            .setTitle("OBD-II Engine Health")
+            .setView(root)
+            .setNeutralButton("Select Adapter") { _, _ -> openObdDevicePicker() }
             .setNegativeButton("Close", null)
             .show()
     }
@@ -3325,14 +4049,22 @@ class OsmMapFragment : Fragment(), LocationListener {
                 if (stepM in 2.0..450.0) {
                     tripDistanceMeters += stepM
                     tripActiveMs += dtMs
+                    cngTankDrivenMeters += stepM
                     if (nowMs - lastTripPersistMs >= 15_000L) {
                         lastTripPersistMs = nowMs
                         AppConfig.saveTripStats(requireContext(), tripDistanceMeters.toFloat(), tripActiveMs, tripMaxSpeedKmh)
                     }
+                    if (nowMs - lastCngPersistMs >= 15_000L) {
+                        lastCngPersistMs = nowMs
+                        AppConfig.setCngTankDrivenMeters(requireContext(), cngTankDrivenMeters.toFloat())
+                    }
                     updateTripMeterPillUi()
+                    updateCngRangePillUi()
+                    updateAvgSpeedZoneFromStep(lat, lon, stepM, dtMs, nowMs)
                 }
             }
         }
+        updateAvgSpeedZoneFromStep(lat, lon, 0.0, 0L, nowMs)
         lastTripFixLat = lat
         lastTripFixLon = lon
         lastTripFixMs = nowMs
@@ -3516,7 +4248,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         speedCamBanner.textSize = AppConfig.sp(ctx, 12f)
         speedCamBanner.typeface = tfBold
         speedCamBanner.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6))
-        if (!AppConfig.isSpeedCamAlertsEnabled(ctx)) speedCamBanner.isVisible = false
+
+        avgSpeedZonePill.textSize = AppConfig.sp(ctx, 11.5f)
+        avgSpeedZonePill.typeface = tfBold
+        avgSpeedZonePill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5))
+        updateAvgSpeedZonePillUi()
 
         tripMeterPill.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
         tripMeterPill.setTextColor(p.textPrimary)
@@ -3524,6 +4260,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         tripMeterPill.typeface = tfBold
         tripMeterPill.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
         updateTripMeterPillUi()
+
+        cngRangePill.textSize = AppConfig.sp(ctx, 10.5f)
+        cngRangePill.typeface = tfBold
+        cngRangePill.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
+        updateCngRangePillUi()
+
+        obdPill.textSize = AppConfig.sp(ctx, 10.5f)
+        obdPill.typeface = tfBold
+        obdPill.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
+        updateObdPillUi()
+
         pushSpeedCamerasToMap()
 
         gpsBadge.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
@@ -3726,8 +4473,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         routeTrafficJob?.cancel()
         routeTrafficRefreshJob?.cancel()
         speedCamOsmJob?.cancel()
+        hazardOsmJob?.cancel()
         cngSearchJob?.cancel()
-        context?.let { AppConfig.saveTripStats(it, tripDistanceMeters.toFloat(), tripActiveMs, tripMaxSpeedKmh) }
+        restoreAutoGalaBaseVolume()
+        Obd2Manager.setListener(null)
+        Obd2Manager.stop()
+        context?.let {
+            AppConfig.saveTripStats(it, tripDistanceMeters.toFloat(), tripActiveMs, tripMaxSpeedKmh)
+            AppConfig.setCngTankDrivenMeters(it, cngTankDrivenMeters.toFloat())
+        }
         gnssCallback?.let { cb ->
             try { locationManager?.unregisterGnssStatusCallback(cb) } catch (_: Exception) {}
         }

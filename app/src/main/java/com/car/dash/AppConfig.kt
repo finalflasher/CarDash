@@ -87,7 +87,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.6.0"
+    const val APP_VERSION = "3.7.0"
     const val CURRENT_CHANGELOG =
         "• Single Unified Map Engine: Removed Google Road, Google Satellite & osmdroid for a leaner, faster OpenFreeMap experience\n" +
         "• Performance Mode (2D Top-Down, Default ON): Flat 2D map with zero tilt & lower GPU load; 1-tap 2D/3D switch anytime\n" +
@@ -695,6 +695,142 @@ object AppConfig {
 
     fun saveOsmSpeedCamerasJson(ctx: Context, json: String) =
         prefs(ctx).edit().putString("osm_speed_cams_json", json).apply()
+
+    // Expanded Road Radar Settings (Speed Breakers, RLVD/Checkposts, Toll/Exits, Avg Speed Zones)
+    fun isSpeedBreakerAlertsEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("hazard_speed_breaker_alerts", true)
+
+    fun setSpeedBreakerAlertsEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("hazard_speed_breaker_alerts", on).apply()
+
+    fun isRlvdAlertsEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("hazard_rlvd_alerts", true)
+
+    fun setRlvdAlertsEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("hazard_rlvd_alerts", on).apply()
+
+    fun isTollExitAlertsEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("hazard_toll_exit_alerts", true)
+
+    fun setTollExitAlertsEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("hazard_toll_exit_alerts", on).apply()
+
+    fun isAvgSpeedZoneEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("avg_speed_zone_enabled", true)
+
+    fun setAvgSpeedZoneEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("avg_speed_zone_enabled", on).apply()
+
+    fun getCustomHazardsJson(ctx: Context): String =
+        prefs(ctx).getString("custom_road_hazards_json", "[]") ?: "[]"
+
+    fun saveCustomHazardsJson(ctx: Context, json: String) =
+        prefs(ctx).edit().putString("custom_road_hazards_json", json).apply()
+
+    fun getOsmHazardsJson(ctx: Context): String =
+        prefs(ctx).getString("osm_road_hazards_json", "[]") ?: "[]"
+
+    fun saveOsmHazardsJson(ctx: Context, json: String) =
+        prefs(ctx).edit().putString("osm_road_hazards_json", json).apply()
+
+    // Smart CNG Range Bar & Refill Tracker
+    fun isCngRangeBarEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cng_range_bar_enabled", true)
+
+    fun setCngRangeBarEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("cng_range_bar_enabled", on).apply()
+
+    fun getCngFullRangeKm(ctx: Context): Float =
+        prefs(ctx).getFloat("cng_full_range_km", 180f).coerceIn(80f, 400f)
+
+    fun setCngFullRangeKm(ctx: Context, km: Float) =
+        prefs(ctx).edit().putFloat("cng_full_range_km", km.coerceIn(80f, 400f)).apply()
+
+    fun getCngLowAlertKm(ctx: Context): Int =
+        prefs(ctx).getInt("cng_low_alert_km", 35).coerceIn(10, 100)
+
+    fun setCngLowAlertKm(ctx: Context, km: Int) =
+        prefs(ctx).edit().putInt("cng_low_alert_km", km.coerceIn(10, 100)).apply()
+
+    fun getCngTankDrivenMeters(ctx: Context): Float =
+        prefs(ctx).getFloat("cng_tank_driven_m", 0f).coerceAtLeast(0f)
+
+    fun setCngTankDrivenMeters(ctx: Context, meters: Float) =
+        prefs(ctx).edit().putFloat("cng_tank_driven_m", meters.coerceAtLeast(0f)).apply()
+
+    fun isCngLowAlertFired(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cng_low_alert_fired", false)
+
+    fun setCngLowAlertFired(ctx: Context, fired: Boolean) =
+        prefs(ctx).edit().putBoolean("cng_low_alert_fired", fired).apply()
+
+    fun getCngLastMileageKmPerKg(ctx: Context): Float =
+        prefs(ctx).getFloat("cng_last_mileage", 0f)
+
+    fun getCngAvgMileageKmPerKg(ctx: Context): Float =
+        prefs(ctx).getFloat("cng_avg_mileage", 0f)
+
+    fun getCngRefillCount(ctx: Context): Int =
+        prefs(ctx).getInt("cng_refill_count", 0)
+
+    fun recordCngRefill(ctx: Context, kgFilled: Float): Float {
+        val drivenKm = getCngTankDrivenMeters(ctx) / 1000f
+        var computed = 0f
+        val ed = prefs(ctx).edit()
+        if (kgFilled >= 0.5f && drivenKm >= 8f) {
+            computed = (drivenKm / kgFilled).coerceIn(5f, 45f)
+            val prevAvg = getCngAvgMileageKmPerKg(ctx)
+            val prevCount = getCngRefillCount(ctx)
+            val newCount = prevCount + 1
+            val newAvg = if (prevCount <= 0 || prevAvg <= 0f) computed else ((prevAvg * prevCount) + computed) / newCount
+            ed.putFloat("cng_last_mileage", computed)
+            ed.putFloat("cng_avg_mileage", newAvg)
+            ed.putInt("cng_refill_count", newCount)
+        }
+        ed.putFloat("cng_tank_driven_m", 0f)
+        ed.putBoolean("cng_low_alert_fired", false)
+        ed.apply()
+        return computed
+    }
+
+    // Speed-Sensitive Volume (Auto GALA)
+    fun isAutoGalaEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("auto_gala_enabled", true)
+
+    fun setAutoGalaEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("auto_gala_enabled", on).apply()
+
+    // 0 = Gentle (+2 max), 1 = Medium (+3 max), 2 = Strong (+4 max)
+    fun getAutoGalaStrength(ctx: Context): Int =
+        prefs(ctx).getInt("auto_gala_strength", 1).coerceIn(0, 2)
+
+    fun setAutoGalaStrength(ctx: Context, strength: Int) =
+        prefs(ctx).edit().putInt("auto_gala_strength", strength.coerceIn(0, 2)).apply()
+
+    // OBD-II Bluetooth ELM327 Settings
+    fun isObdEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("obd2_enabled", false)
+
+    fun setObdEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("obd2_enabled", on).apply()
+
+    fun getObdDeviceAddress(ctx: Context): String =
+        prefs(ctx).getString("obd2_device_mac", "") ?: ""
+
+    fun setObdDeviceAddress(ctx: Context, mac: String) =
+        prefs(ctx).edit().putString("obd2_device_mac", mac).apply()
+
+    fun getObdDeviceName(ctx: Context): String =
+        prefs(ctx).getString("obd2_device_name", "") ?: ""
+
+    fun setObdDeviceName(ctx: Context, name: String) =
+        prefs(ctx).edit().putString("obd2_device_name", name).apply()
+
+    fun getObdOverheatTempC(ctx: Context): Int =
+        prefs(ctx).getInt("obd2_overheat_c", 102).coerceIn(90, 120)
+
+    fun setObdOverheatTempC(ctx: Context, tempC: Int) =
+        prefs(ctx).edit().putInt("obd2_overheat_c", tempC.coerceIn(90, 120)).apply()
 
     // Mini Trip Meter Settings & Persisted Counters (for CNG Mileage & Drive Tracking)
     fun isTripMeterEnabled(ctx: Context): Boolean =

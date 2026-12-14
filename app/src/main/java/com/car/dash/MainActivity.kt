@@ -91,6 +91,29 @@ class MainActivity : AppCompatActivity() {
         voiceCallback = null
     }
 
+    private val btPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants.values.any { it }) {
+            mapFragment()?.openObdDevicePicker()
+        } else {
+            Toast.makeText(this, "Bluetooth permission required for OBD-II", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestBluetoothPermissionForObd() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            btPermLauncher.launch(
+                arrayOf(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_SCAN
+                )
+            )
+        } else {
+            mapFragment()?.openObdDevicePicker()
+        }
+    }
+
     private val hideDockRunnable = Runnable {
         if (AppConfig.isDockAutoHide(this)) animateDock(false)
     }
@@ -707,6 +730,139 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, 2, 0, 2)
             })
 
+            val radarCard = addCard(rightPane, "Road Radar & Driving Alerts")
+            addToggle(radarCard, "Speed Camera Alerts (Ghaziabad/NCR + OSM)", AppConfig.isSpeedCamAlertsEnabled(ctx)) {
+                AppConfig.setSpeedCamAlertsEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
+            addToggle(radarCard, "Red-Light Cameras (RLVD) & Checkposts", AppConfig.isRlvdAlertsEnabled(ctx)) {
+                AppConfig.setRlvdAlertsEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
+            addToggle(radarCard, "Speed Breakers & Railway Crossings", AppConfig.isSpeedBreakerAlertsEnabled(ctx)) {
+                AppConfig.setSpeedBreakerAlertsEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
+            addToggle(radarCard, "Toll Plazas & Early Expressway Exits", AppConfig.isTollExitAlertsEnabled(ctx)) {
+                AppConfig.setTollExitAlertsEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
+            addToggle(radarCard, "Average Speed Zone Tracker (DME / Yamuna / EPE)", AppConfig.isAvgSpeedZoneEnabled(ctx)) {
+                AppConfig.setAvgSpeedZoneEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
+            addToggle(radarCard, "Radar Voice Warnings (TTS)", AppConfig.isSpeedCamVoiceEnabled(ctx)) {
+                AppConfig.setSpeedCamVoiceEnabled(ctx, it)
+            }
+
+            val cngAudioCard = addCard(rightPane, "CNG Range, Trip & Speed Volume")
+            addToggle(cngAudioCard, "Smart CNG Range Bar & Low-CNG Alert", AppConfig.isCngRangeBarEnabled(ctx)) {
+                AppConfig.setCngRangeBarEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
+            cngAudioCard.addView(Button(ctx).apply {
+                text = "Configure CNG Tank / Log Refill"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                setTextColor(p.textPrimary)
+                setOnClickListener {
+                    dialog.dismiss()
+                    mapFragment()?.showCngRangeDialog()
+                }
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 4; bottomMargin = 6 })
+
+            addToggle(cngAudioCard, "Show Mini Trip Meter (Distance / Avg Speed)", AppConfig.isTripMeterEnabled(ctx)) {
+                AppConfig.setTripMeterEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
+            addToggle(cngAudioCard, "Speed-Sensitive Volume (Auto GALA)", AppConfig.isAutoGalaEnabled(ctx)) {
+                AppConfig.setAutoGalaEnabled(ctx, it)
+                if (!it) mapFragment()?.restoreAutoGalaBaseVolume()
+            }
+            val galaRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val galaLabels = arrayOf("Gentle +2", "Medium +3", "Strong +4")
+            val curGala = AppConfig.getAutoGalaStrength(ctx)
+            galaLabels.forEachIndexed { idx, lbl ->
+                val sel = idx == curGala
+                galaRow.addView(Button(ctx).apply {
+                    text = lbl
+                    isAllCaps = false
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12, if (sel) 0 else p.outline)
+                    setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                    setOnClickListener {
+                        AppConfig.setAutoGalaStrength(ctx, idx)
+                        dialog.dismiss()
+                        showSettingsDialog(1)
+                    }
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
+            }
+            cngAudioCard.addView(galaRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 4 })
+
+            val obdCard = addCard(rightPane, "OBD-II Live Engine Health (ELM327)")
+            addToggle(obdCard, "OBD-II Auto-Connect & Live HUD Pill", AppConfig.isObdEnabled(ctx)) { on ->
+                AppConfig.setObdEnabled(ctx, on)
+                mapFragment()?.refreshObdConnection()
+                if (on && AppConfig.getObdDeviceAddress(ctx).isBlank()) {
+                    dialog.dismiss()
+                    mapFragment()?.openObdDevicePicker()
+                }
+            }
+            val savedObdName = AppConfig.getObdDeviceName(ctx).ifBlank { "No ELM327 paired/selected" }
+            obdCard.addView(TextView(ctx).apply {
+                text = "Adapter: $savedObdName • Status: ${Obd2Manager.latest.status}"
+                textSize = 11.5f
+                setTextColor(p.textSecondary)
+                setPadding(0, 2, 0, 6)
+            })
+            val obdBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            obdBtnRow.addView(Button(ctx).apply {
+                text = "Select ELM327"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                setTextColor(p.textPrimary)
+                setOnClickListener {
+                    dialog.dismiss()
+                    mapFragment()?.openObdDevicePicker()
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
+            obdBtnRow.addView(Button(ctx).apply {
+                text = "Live Health & DTCs"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.primary, 12)
+                setTextColor(p.onPrimary)
+                setOnClickListener {
+                    dialog.dismiss()
+                    mapFragment()?.openObdDiagnostics()
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            obdCard.addView(obdBtnRow)
+            val initTempC = AppConfig.getObdOverheatTempC(ctx)
+            val overheatTv = TextView(ctx).apply {
+                text = "Coolant Overheat Alarm: ${initTempC}°C"
+                textSize = AppConfig.sp(ctx, 12f)
+                setTextColor(p.textPrimary)
+                typeface = tfBold
+                setPadding(0, 8, 0, 2)
+            }
+            obdCard.addView(overheatTv)
+            obdCard.addView(SeekBar(ctx).apply {
+                max = 20 // 95..115 C
+                progress = (initTempC - 95).coerceIn(0, 20)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
+                        val c = 95 + prog
+                        AppConfig.setObdOverheatTempC(ctx, c)
+                        overheatTv.text = "Coolant Overheat Alarm: ${c}°C"
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            })
+
             val guidanceCard = addCard(rightPane, "Guidance & Speed Warning")
             addToggle(guidanceCard, "Turn-by-Turn Voice Guidance (TTS)", AppConfig.isVoiceNavEnabled(ctx)) {
                 AppConfig.setVoiceNavEnabled(ctx, it)
@@ -714,18 +870,6 @@ class MainActivity : AppCompatActivity() {
             addToggle(guidanceCard, "Green Nav Banner at Bottom (OFF = Top)", AppConfig.isNavBannerAtBottom(ctx)) {
                 AppConfig.setNavBannerAtBottom(ctx, it)
                 applyGlobalAppearance()
-            }
-
-            addToggle(guidanceCard, "Speed Camera Alerts (Ghaziabad/NCR + OSM)", AppConfig.isSpeedCamAlertsEnabled(ctx)) {
-                AppConfig.setSpeedCamAlertsEnabled(ctx, it)
-                mapFragment()?.applyAppearance()
-            }
-            addToggle(guidanceCard, "Speed Camera Voice Warnings (TTS)", AppConfig.isSpeedCamVoiceEnabled(ctx)) {
-                AppConfig.setSpeedCamVoiceEnabled(ctx, it)
-            }
-            addToggle(guidanceCard, "Show Mini Trip Meter (Distance / Avg Speed)", AppConfig.isTripMeterEnabled(ctx)) {
-                AppConfig.setTripMeterEnabled(ctx, it)
-                mapFragment()?.applyAppearance()
             }
 
 
