@@ -88,41 +88,57 @@ data class YtPlayableStream(
  */
 object AiMusicFilter {
 
+    private fun safeRegex(pattern: String): Regex? = try {
+        Regex(pattern)
+    } catch (t: Throwable) {
+        Log.w("VektorAI", "Regex compile skipped: ${t.message}")
+        null
+    }
+
+    // Strictly Android ICU-safe regexes (lazy + defensive: zero \b inside [...], zero invalid escapes!)
     // Explicit AI generator tools & synthetic music tags (Hindi-safe: never matches bare "Suno Na"!)
-    private val explicitAiToolOrTag = Regex(
-        """(?i)(?:""" +
-            """\b(?:suno\s*ai|suno\.ai|suno\.com|suno\s*v[2-9](?:\.\d+)?|suno\s+(?:music|song|track|remix)|udio\s*ai|udio\.com|udio\s+(?:music|song)|riffusion|mubert|boomy\s*ai|aiva\s*ai|soundraw|loudly\s*ai|beatoven\.ai|stable\s*audio|musicgen|audiocraft|producer\.ai|elevenlabs?\s*music|weights\.gg|kits\.ai|lalals|jammable|voicify\.ai|musicfy)\b""" +
-            """|\bmade\s+(?:with|by|in|using)\s+(?:suno|udio|ai|artificial\s+intelligence)\b""" +
-            """|\b(?:created|generated|composed|produced|sung|covered)\s+(?:with|by|using)\s+(?:suno|udio|ai|artificial\s+intelligence)\b""" +
-            """|\b(?:100%\s*ai|fully\s+ai|pure\s+ai)\s*(?:song|music|track|album|vocals?|generated)\b""" +
-            """|\bai[\s\-]+(?:generated(?:\s+(?:song|music|track|audio|vocals?))?|cover|version|remake|remix|song|music|singer|vocals?|voice|ghazal|qawwali|bhajan|rap|lofi|lo\-fi|ballad|melody|mashup|duet|tribute|reimagined|original|ballads|beats|anthem|soundtrack)\b""" +
-            """|\b(?:rvc\s*v?\d+|ai\s*rvc|so\-vits\-svc|voice\s*clone\s*(?:cover|song)?|deepfake\s*(?:song|cover|music|voice)|synthetic\s*(?:vocals?|music|song)|altered\s+or\s+synthetic\s+content)\b""" +
-            """|[\(\[\|#]\s*(?:ai\s*cover|ai\s*song|ai\s*music|ai\s*version|ai\s*generated|ai\s*voice|suno\s*ai|suno|udio|rvc|ai)\s*[\)\]\|\b]""" +
-            """|#(?:sunoai|suno|udio|aimusic|aisong|aicover|aigeneratedmusic|aigeneratedsong)\b""" +
-            """|(?:\|\s*ai|\s-\s*ai)\s*$""" +
-            """)"""
-    )
+    private val explicitAiToolOrTag: Regex? by lazy {
+        safeRegex(
+            "(?i)(?:" +
+                "\b(?:suno\s*ai|suno\.ai|suno\.com|suno\s*v[2-9](?:\.\d+)?|suno\s+(?:music|song|track|remix)|udio\s*ai|udio\.com|udio\s+(?:music|song)|riffusion|mubert|boomy\s*ai|aiva\s*ai|soundraw|loudly\s*ai|beatoven\.ai|stable\s*audio|musicgen|audiocraft|producer\.ai|elevenlabs?\s*music|weights\.gg|kits\.ai|lalals|jammable|voicify\.ai|musicfy)\b" +
+                "|\bmade\s+(?:with|by|in|using)\s+(?:suno|udio|ai|artificial\s+intelligence)\b" +
+                "|\b(?:created|generated|composed|produced|sung|covered)\s+(?:with|by|using)\s+(?:suno|udio|ai|artificial\s+intelligence)\b" +
+                "|\b(?:100%\s*ai|fully\s+ai|pure\s+ai)\s*(?:song|music|track|album|vocals?|generated)\b" +
+                "|\bai[\s-]+(?:generated(?:\s+(?:song|music|track|audio|vocals?))?|cover|version|remake|remix|song|music|singer|vocals?|voice|ghazal|qawwali|bhajan|rap|lofi|lo-fi|ballad|melody|mashup|duet|tribute|reimagined|original|ballads|beats|anthem|soundtrack)\b" +
+                "|\b(?:rvc\s*v?\d+|ai\s*rvc|so-vits-svc|voice\s*clone\s*(?:cover|song)?|deepfake\s*(?:song|cover|music|voice)|synthetic\s*(?:vocals?|music|song)|altered\s+or\s+synthetic\s+content)\b" +
+                "|[(\[|#]\s*(?:ai\s*cover|ai\s*song|ai\s*music|ai\s*version|ai\s*generated|ai\s*voice|suno\s*ai|suno|udio|rvc|ai)\s*(?:[)\]|]|\b|$)" +
+                "|#(?:sunoai|suno|udio|aimusic|aisong|aicover|aigeneratedmusic|aigeneratedsong)\b" +
+                "|(?:\|\s*ai|\s-\s*ai)\s*$" +
+                ")"
+        )
+    }
 
     // Channel / artist names explicitly branding themselves as AI music factories
-    private val aiChannelRegex = Regex(
-        """(?i)(?:""" +
-            """\b(?:ai[\s\-]+(?:music|songs?|beats?|tunes?|vibes?|records?|studio|studios|melodies?|melody|sounds?|audio|lofi|lo\-fi|ghazals?|bhajans?|qawwali|covers?|singer|artist|band|collective|radio|jukebox|hits?|prod|productions?|labs?|symphony|harmonies|tracks?))\b""" +
-            """|\b(?:music|songs?|beats?|lofi|ghazals?|melodies?|vibes?|covers?)\s+(?:by\s+)?ai\b""" +
-            """|\b(?:suno\s*ai|udio\s*ai|synth\s*ai|neural\s*(?:music|beats|audio|sounds)|bot\s*music|prompt\s*music|ai\s*bollywood|bollywood\s*ai)\b""" +
-            """|(?:^ai\s+|\s+ai$|\s*\(ai\)$|\.ai$)""" +
-            """)"""
-    )
+    private val aiChannelRegex: Regex? by lazy {
+        safeRegex(
+            "(?i)(?:" +
+                "\b(?:ai[\s-]+(?:music|songs?|beats?|tunes?|vibes?|records?|studio|studios|melodies?|melody|sounds?|audio|lofi|lo-fi|ghazals?|bhajans?|qawwali|covers?|singer|artist|band|collective|radio|jukebox|hits?|prod|productions?|labs?|symphony|harmonies|tracks?))\b" +
+                "|\b(?:music|songs?|beats?|lofi|ghazals?|melodies?|vibes?|covers?)\s+(?:by\s+)?ai\b" +
+                "|\b(?:suno\s*ai|udio\s*ai|synth\s*ai|neural\s*(?:music|beats|audio|sounds)|bot\s*music|prompt\s*music|ai\s*bollywood|bollywood\s*ai)\b" +
+                "|(?:^ai\s+|\s+ai$|\s*\(ai\)$|\.ai$)" +
+                ")"
+        )
+    }
 
     // Major real-world labels & iconic verified catalogues (protected against heuristic over-blocking,
     // though explicit "AI Cover / Suno / Udio" in a video title still gets blocked!)
-    private val trustedLabelRegex = Regex(
-        """(?i)\b(?:t\-?series|sony\s*music|zee\s*music|tips\s*(?:official|music|films)|saregama|yrf|yash\s*raj|coke\s*studio|universal\s*music|warner\s*music|atlantic\s*records|vevo|speed\s*records|white\s*hill\s*music|desi\s*melodies|eros\s*now|shemaroo|times\s*music|aditya\s*music|lahari\s*music|think\s*music|junglee\s*music|kalamkaar|gully\s*gang|mass\s*appeal|ishtar\s*music|svf\s*music|panorama\s*music)\b"""
-    )
+    private val trustedLabelRegex: Regex? by lazy {
+        safeRegex(
+            "(?i)\b(?:t-?series|sony\s*music|zee\s*music|tips\s*(?:official|music|films)|saregama|yrf|yash\s*raj|coke\s*studio|universal\s*music|warner\s*music|atlantic\s*records|vevo|speed\s*records|white\s*hill\s*music|desi\s*melodies|eros\s*now|shemaroo|times\s*music|aditya\s*music|lahari\s*music|think\s*music|junglee\s*music|kalamkaar|gully\s*gang|mass\s*appeal|ishtar\s*music|svf\s*music|panorama\s*music)\b"
+        )
+    }
 
     // Secondary spam-slop phrasing common on AI-generated Bollywood/Ghazal/Lofi music farms
-    private val slopTitleSignal = Regex(
-        """(?i)(?:\b(?:prompted|ai\s*mood|ai\s*vibe|ai\s*beats|ai\s*chill|ai\s*unplugged|ai\s*acoustic|ai\s*slowed|ai\s*reverb)\b)"""
-    )
+    private val slopTitleSignal: Regex? by lazy {
+        safeRegex(
+            "(?i)(?:\b(?:prompted|ai\s*mood|ai\s*vibe|ai\s*beats|ai\s*chill|ai\s*unplugged|ai\s*acoustic|ai\s*slowed|ai\s*reverb)\b)"
+        )
+    }
 
     fun isLikelyAiMusic(title: String, subtitle: String): Boolean {
         val cleanTitle = title.trim()
@@ -130,23 +146,23 @@ object AiMusicFilter {
         if (cleanTitle.isEmpty() && cleanSub.isEmpty()) return false
 
         // 1. Explicit AI tools / tags / AI Cover in title or channel -> always block
-        if (explicitAiToolOrTag.containsMatchIn(cleanTitle)) return true
-        if (explicitAiToolOrTag.containsMatchIn(cleanSub)) return true
+        if (explicitAiToolOrTag?.containsMatchIn(cleanTitle) == true) return true
+        if (explicitAiToolOrTag?.containsMatchIn(cleanSub) == true) return true
 
         // 2. Trusted major label -> never falsely block on channel heuristics
-        if (trustedLabelRegex.containsMatchIn(cleanSub)) return false
+        if (trustedLabelRegex?.containsMatchIn(cleanSub) == true) return false
 
         // 3. AI music factory channel name
-        if (aiChannelRegex.containsMatchIn(cleanSub)) return true
+        if (aiChannelRegex?.containsMatchIn(cleanSub) == true) return true
 
         // 4. Secondary AI slop signals in title
-        if (slopTitleSignal.containsMatchIn(cleanTitle)) return true
+        if (slopTitleSignal?.containsMatchIn(cleanTitle) == true) return true
 
         return false
     }
 
     fun filterEntries(ctx: Context, entries: List<MediaEntry>, isMusic: Boolean): List<MediaEntry> {
-        if (!isMusic || !AppConfig.isBlockAiMusicEnabled(ctx) || entries.isEmpty()) return entries
+        if (!isMusic || entries.isEmpty() || !AppConfig.isBlockAiMusicEnabled(ctx)) return entries
         val kept = entries.filterNot { isLikelyAiMusic(it.title, it.subtitle) }
         val blocked = entries.size - kept.size
         if (blocked > 0) {

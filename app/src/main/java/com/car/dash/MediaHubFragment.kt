@@ -20,8 +20,10 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.transition.AutoTransition
-import android.transition.TransitionManager
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.view.animation.DecelerateInterpolator
 import android.util.Log
 import android.util.LruCache
 import android.view.GestureDetector
@@ -124,6 +126,9 @@ class MediaHubFragment : Fragment() {
     private lateinit var btnCompactExpand: Button
     private lateinit var compactRestoreChip: LinearLayout
     private lateinit var compactRestoreText: TextView
+    private lateinit var collapsibleHeaderWrap: LinearLayout
+    private lateinit var collapsibleShelfWrap: LinearLayout
+    private var compactSlideAnim: ValueAnimator? = null
     private var isFeedCompactMode = false
     private var lastCompactToggleMs = 0L
     private var lastMusicArtBmp: Bitmap? = null
@@ -1101,42 +1106,33 @@ class MediaHubFragment : Fragment() {
             }
         })
 
-        // Also detect upward swipe gesture directly on the list (works even when only 1-2 rows peek at the bottom!)
-        var rvTouchDownY = 0f
-        val swipeTriggerPx = AppConfig.dp(ctx, 26, false).toFloat()
-        recycler.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
-            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
-                if (isFullscreen || currentTab == MediaSourceType.KINO) return false
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> rvTouchDownY = e.y
-                    MotionEvent.ACTION_MOVE -> {
-                        val deltaUp = rvTouchDownY - e.y
-                        if (!isFeedCompactMode && deltaUp > swipeTriggerPx) {
-                            setFeedCompactMode(true, fromScroll = true)
-                            rvTouchDownY = e.y
-                        } else if (isFeedCompactMode && !rv.canScrollVertically(-1) && deltaUp < -swipeTriggerPx * 1.25f) {
-                            setFeedCompactMode(false, fromScroll = true)
-                            rvTouchDownY = e.y
-                        }
-                    }
-                }
-                return false
-            }
-        })
+        // Clipping slide wrappers for true physical swipe-up / swipe-down motion (zero fade/disappear!)
+        collapsibleHeaderWrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = true
+            clipToPadding = true
+            addView(searchBar, LinearLayout.LayoutParams(-1, -2))
+            addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+            addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
+        }
+        collapsibleShelfWrap = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = true
+            clipToPadding = true
+            addView(statusText, LinearLayout.LayoutParams(-1, -2))
+            addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+            addView(driveFitBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+        }
 
         mediaRoot.addView(tabBar)
-        mediaRoot.addView(searchBar)
-        mediaRoot.addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(musicModeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
         mediaRoot.addView(activePlaylistHeaderRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
-        mediaRoot.addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
+        mediaRoot.addView(collapsibleHeaderWrap, LinearLayout.LayoutParams(-1, -2))
         mediaRoot.addView(compactRestoreChip, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(compactPlayerCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(videoContainer, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 210, false)))
         mediaRoot.addView(musicControlCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
-        mediaRoot.addView(statusText)
-        mediaRoot.addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
-        mediaRoot.addView(driveFitBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+        mediaRoot.addView(collapsibleShelfWrap, LinearLayout.LayoutParams(-1, -2))
         mediaRoot.addView(musicPlaylistsPanel, LinearLayout.LayoutParams(-1, 0, 1.0f))
         mediaRoot.addView(recycler, LinearLayout.LayoutParams(-1, 0, 1.0f))
 
@@ -1170,18 +1166,26 @@ class MediaHubFragment : Fragment() {
         uiHandler.postDelayed(hideGestureHudRunnable, 950L)
     }
 
-    private fun updateVideoContainerAspectHeight() {
-        if (!isAdded || isFullscreen || !::videoContainer.isInitialized || !::mediaRoot.isInitialized) return
-        if (!videoContainer.isVisible) return
+    private fun computeTargetVideoHeightPx(): Int {
+        if (!isAdded || !::mediaRoot.isInitialized) return 0
         val panelW = (mediaRoot.width - mediaRoot.paddingLeft - mediaRoot.paddingRight)
-        if (panelW <= 0) return
+        if (panelW <= 0) return AppConfig.dp(requireContext(), 190, false)
         val ctx = requireContext()
         val panelH = (mediaRoot.height - mediaRoot.paddingTop - mediaRoot.paddingBottom).coerceAtLeast(360)
         val ratio = currentVideoAspectRatio.coerceIn(0.65f, 3.2f)
         val exactH = (panelW.toFloat() / ratio).roundToInt()
         val minH = AppConfig.dp(ctx, 104, false)
         val maxH = (panelH * 0.62f).roundToInt().coerceAtLeast(minH + 24)
-        val targetH = exactH.coerceIn(minH, maxH)
+        return exactH.coerceIn(minH, maxH)
+    }
+
+    private fun updateVideoContainerAspectHeight() {
+        if (!isAdded || isFullscreen || !::videoContainer.isInitialized || !::mediaRoot.isInitialized) return
+        if (!videoContainer.isVisible) return
+        val panelW = (mediaRoot.width - mediaRoot.paddingLeft - mediaRoot.paddingRight)
+        if (panelW <= 0) return
+        val ctx = requireContext()
+        val targetH = computeTargetVideoHeightPx()
         val lp = videoContainer.layoutParams as? LinearLayout.LayoutParams
         if (lp == null || lp.height != targetH || lp.weight != 0f) {
             videoContainer.layoutParams = LinearLayout.LayoutParams(
@@ -1928,49 +1932,340 @@ class MediaHubFragment : Fragment() {
     }
 
     private fun ensurePlayerViewHost(compact: Boolean) {
-        if (!::playerView.isInitialized || !::videoContainer.isInitialized || !::compactThumbSlot.isInitialized) return
+        if (!isAdded || !::playerView.isInitialized || !::videoContainer.isInitialized || !::compactThumbSlot.isInitialized) return
         val targetHost: FrameLayout = if (compact) compactThumbSlot else videoContainer
-        if (playerView.parent !== targetHost) {
-            (playerView.parent as? ViewGroup)?.removeView(playerView)
-            targetHost.addView(playerView, 0, FrameLayout.LayoutParams(-1, -1))
+        try {
+            if (playerView.parent !== targetHost) {
+                (playerView.parent as? ViewGroup)?.removeView(playerView)
+                targetHost.addView(playerView, 0, FrameLayout.LayoutParams(-1, -1))
+            }
+            playerView.useController = !compact
+            if (compact) playerView.hideController()
+        } catch (t: Throwable) {
+            Log.w("VektorMedia", "PlayerView host switch skipped: ${t.message}")
         }
-        playerView.useController = !compact
-        if (compact) playerView.hideController()
+    }
+
+    private fun measureSlideTargetHeight(v: View): Int {
+        if (!::mediaRoot.isInitialized) return 0
+        val w = (mediaRoot.width - mediaRoot.paddingLeft - mediaRoot.paddingRight).coerceAtLeast(1)
+        val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
+        val hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        v.measure(wSpec, hSpec)
+        return v.measuredHeight.coerceAtLeast(0)
+    }
+
+    private fun setAnimatedHeight(v: View, h: Int) {
+        val lp = v.layoutParams ?: return
+        if (lp.height != h) {
+            lp.height = h
+            v.layoutParams = lp
+        }
+    }
+
+    private fun resetCollapsibleWrappersImmediate() {
+        compactSlideAnim?.cancel()
+        compactSlideAnim = null
+        if (::collapsibleHeaderWrap.isInitialized) {
+            collapsibleHeaderWrap.translationY = 0f
+            setAnimatedHeight(collapsibleHeaderWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+            collapsibleHeaderWrap.isVisible = true
+        }
+        if (::collapsibleShelfWrap.isInitialized) {
+            collapsibleShelfWrap.translationY = 0f
+            setAnimatedHeight(collapsibleShelfWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+            collapsibleShelfWrap.isVisible = true
+        }
+        if (::musicControlCard.isInitialized) {
+            musicControlCard.translationY = 0f
+            setAnimatedHeight(musicControlCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        if (::compactPlayerCard.isInitialized) {
+            compactPlayerCard.translationY = 0f
+            setAnimatedHeight(compactPlayerCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+            compactPlayerCard.isVisible = false
+        }
+        if (::compactRestoreChip.isInitialized) {
+            compactRestoreChip.translationY = 0f
+            setAnimatedHeight(compactRestoreChip, ViewGroup.LayoutParams.WRAP_CONTENT)
+            compactRestoreChip.isVisible = false
+        }
+    }
+
+    private fun configureCompactMiniBarContent(isMusicTab: Boolean, isYtTab: Boolean, wantVideo: Boolean, shownEntry: MediaEntry?) {
+        val ctx = requireContext()
+        compactTitle.text = shownEntry?.title.orEmpty().ifBlank { "Music Player" }
+        if (::player.isInitialized) {
+            btnCompactPlayPause.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
+        }
+        val lp = compactThumbSlot.layoutParams as LinearLayout.LayoutParams
+        if (wantVideo && isYtTab) {
+            lp.width = AppConfig.dp(ctx, 114, false)
+            lp.height = AppConfig.dp(ctx, 64, false)
+            compactThumbSlot.layoutParams = lp
+            compactArt.isVisible = false
+            ensurePlayerViewHost(compact = true)
+        } else {
+            ensurePlayerViewHost(compact = false)
+            lp.width = AppConfig.dp(ctx, 54, false)
+            lp.height = AppConfig.dp(ctx, 54, false)
+            compactThumbSlot.layoutParams = lp
+            compactArt.isVisible = true
+            if (lastMusicArtBmp != null) {
+                compactArt.setImageBitmap(lastMusicArtBmp)
+            } else if (!shownEntry?.thumbUrl.isNullOrBlank()) {
+                loadThumbIntoView(lifecycleScope, thumbCache, compactArt, shownEntry!!.thumbUrl)
+            } else {
+                compactArt.setImageResource(R.drawable.ic_music_note)
+            }
+        }
     }
 
     private fun setFeedCompactMode(compact: Boolean, fromScroll: Boolean = false) {
         if (!isAdded || !::mediaRoot.isInitialized) return
         if (currentTab == MediaSourceType.KINO && compact) return
         val now = System.currentTimeMillis()
-        if (fromScroll && now - lastCompactToggleMs < 380L) return
+        if (fromScroll && now - lastCompactToggleMs < 320L) return
         if (isFeedCompactMode == compact) return
         lastCompactToggleMs = now
         isFeedCompactMode = compact
 
-        if (AppConfig.isSmoothAnimations(requireContext())) {
-            TransitionManager.beginDelayedTransition(mediaRoot, AutoTransition().apply { duration = 200L })
+        compactSlideAnim?.cancel()
+        compactSlideAnim = null
+
+        val ctx = requireContext()
+        val activeEntry = currentPlayingEntry
+        val isMusicTab = (currentTab == MediaSourceType.YT_MUSIC)
+        val isYtTab = (currentTab == MediaSourceType.YOUTUBE)
+        val displayMusicEntry = if (activeEntry?.sourceType == MediaSourceType.YT_MUSIC) activeEntry else previewMusicEntry
+        val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
+        val wantMusic = isMusicTab && (playerPanelExpanded || activeEntry?.sourceType == MediaSourceType.YT_MUSIC)
+        val showCompactCard = (wantMusic || (wantVideo && isYtTab))
+        val showRestoreChip = !showCompactCard
+
+        val animateSlide = AppConfig.isSmoothAnimations(ctx) && mediaRoot.width > 0 && !isFullscreen
+
+        if (!animateSlide) {
+            if (compact) {
+                suggestBox.isVisible = false
+                accountStatusRow.isVisible = false
+                collapsibleHeaderWrap.isVisible = false
+                collapsibleShelfWrap.isVisible = false
+                collapsibleHeaderWrap.translationY = 0f
+                collapsibleShelfWrap.translationY = 0f
+                setAnimatedHeight(collapsibleHeaderWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+                setAnimatedHeight(collapsibleShelfWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+                updatePlayerPanelVisibility(animate = false)
+            } else {
+                resetCollapsibleWrappersImmediate()
+                searchBar.isVisible = true
+                statusText.isVisible = true
+                updateAccountStatusBanner()
+                renderPlaylistChips(currentTab)
+                if (isMusicTab || isYtTab) {
+                    refreshHistoryShelf(isMusic = isMusicTab)
+                }
+                refreshDriveFitShelf()
+                updatePlayerPanelVisibility(animate = false)
+            }
+            applyAdaptiveVideoResolutionCap(allowVariantReload = true)
+            return
         }
 
+        val slidePullPx = AppConfig.dp(ctx, 18, false).toFloat()
+
         if (compact) {
-            searchBar.isVisible = false
+            // Physical slide UP: keep header/shelves/player visible while clipping height -> 0 and translating upward
             suggestBox.isVisible = false
             accountStatusRow.isVisible = false
-            continueWatchingBox.isVisible = false
-            driveFitBox.isVisible = false
-            statusText.isVisible = false
-            playlistChipsScroll.isVisible = false
+
+            val startHeaderH = if (collapsibleHeaderWrap.isVisible) collapsibleHeaderWrap.height.coerceAtLeast(0) else 0
+            val startShelfH = if (collapsibleShelfWrap.isVisible) collapsibleShelfWrap.height.coerceAtLeast(0) else 0
+            val startMusicH = if (musicControlCard.isVisible) musicControlCard.height.coerceAtLeast(0) else 0
+            val startVidH = if (videoContainer.isVisible) videoContainer.height.coerceAtLeast(0) else 0
+
+            val shownEntry = if (isMusicTab) displayMusicEntry else activeEntry
+            if (showCompactCard) {
+                configureCompactMiniBarContent(isMusicTab, isYtTab, wantVideo, shownEntry)
+                compactRestoreChip.isVisible = false
+                compactPlayerCard.isVisible = true
+                setAnimatedHeight(compactPlayerCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+            } else {
+                ensurePlayerViewHost(compact = false)
+                compactPlayerCard.isVisible = false
+                compactRestoreChip.isVisible = true
+                setAnimatedHeight(compactRestoreChip, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            val targetCompactH = if (showCompactCard) measureSlideTargetHeight(compactPlayerCard) else 0
+            val targetRestoreH = if (showRestoreChip) measureSlideTargetHeight(compactRestoreChip) else 0
+
+            if (showCompactCard) setAnimatedHeight(compactPlayerCard, 0)
+            if (showRestoreChip) setAnimatedHeight(compactRestoreChip, 0)
+
+            var cancelled = false
+            compactSlideAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 240L
+                interpolator = DecelerateInterpolator(2.0f)
+                addUpdateListener { anim ->
+                    if (!isAdded) return@addUpdateListener
+                    val t = anim.animatedValue as Float
+                    val inv = 1f - t
+                    if (startHeaderH > 0) {
+                        setAnimatedHeight(collapsibleHeaderWrap, (startHeaderH * inv).roundToInt())
+                        collapsibleHeaderWrap.translationY = -startHeaderH * 0.35f * t
+                    }
+                    if (startShelfH > 0) {
+                        setAnimatedHeight(collapsibleShelfWrap, (startShelfH * inv).roundToInt())
+                        collapsibleShelfWrap.translationY = -startShelfH * 0.25f * t
+                    }
+                    if (startMusicH > 0) {
+                        setAnimatedHeight(musicControlCard, (startMusicH * inv).roundToInt())
+                        musicControlCard.translationY = -startMusicH * 0.25f * t
+                    }
+                    if (startVidH > 0) {
+                        setAnimatedHeight(videoContainer, (startVidH * inv).roundToInt())
+                    }
+                    if (showCompactCard && targetCompactH > 0) {
+                        setAnimatedHeight(compactPlayerCard, (targetCompactH * t).roundToInt())
+                        compactPlayerCard.translationY = -slidePullPx * inv
+                    }
+                    if (showRestoreChip && targetRestoreH > 0) {
+                        setAnimatedHeight(compactRestoreChip, (targetRestoreH * t).roundToInt())
+                        compactRestoreChip.translationY = -slidePullPx * inv
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (compactSlideAnim === animation) compactSlideAnim = null
+                        if (cancelled || !isAdded) return
+                        collapsibleHeaderWrap.isVisible = false
+                        collapsibleHeaderWrap.translationY = 0f
+                        setAnimatedHeight(collapsibleHeaderWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        collapsibleShelfWrap.isVisible = false
+                        collapsibleShelfWrap.translationY = 0f
+                        setAnimatedHeight(collapsibleShelfWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        musicControlCard.isVisible = false
+                        musicControlCard.translationY = 0f
+                        setAnimatedHeight(musicControlCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        videoContainer.isVisible = false
+                        compactPlayerCard.translationY = 0f
+                        setAnimatedHeight(compactPlayerCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        compactRestoreChip.translationY = 0f
+                        setAnimatedHeight(compactRestoreChip, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        applyAdaptiveVideoResolutionCap(allowVariantReload = true)
+                    }
+                })
+                start()
+            }
         } else {
+            // Physical slide DOWN: expand header, shelves, and full player smoothly down from top
+            val startCompactH = if (compactPlayerCard.isVisible) compactPlayerCard.height.coerceAtLeast(0) else 0
+            val startRestoreH = if (compactRestoreChip.isVisible) compactRestoreChip.height.coerceAtLeast(0) else 0
+
             searchBar.isVisible = true
             statusText.isVisible = true
             updateAccountStatusBanner()
             renderPlaylistChips(currentTab)
-            if (currentTab == MediaSourceType.YT_MUSIC || currentTab == MediaSourceType.YOUTUBE) {
-                refreshHistoryShelf(isMusic = currentTab == MediaSourceType.YT_MUSIC)
+            if (isMusicTab || isYtTab) {
+                refreshHistoryShelf(isMusic = isMusicTab)
             }
             refreshDriveFitShelf()
+
+            collapsibleHeaderWrap.isVisible = true
+            setAnimatedHeight(collapsibleHeaderWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+            val targetHeaderH = measureSlideTargetHeight(collapsibleHeaderWrap)
+            setAnimatedHeight(collapsibleHeaderWrap, 0)
+
+            collapsibleShelfWrap.isVisible = true
+            setAnimatedHeight(collapsibleShelfWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+            val targetShelfH = measureSlideTargetHeight(collapsibleShelfWrap)
+            setAnimatedHeight(collapsibleShelfWrap, 0)
+
+            val targetMusicH = if (wantMusic) {
+                musicControlCard.isVisible = true
+                setAnimatedHeight(musicControlCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+                val h = measureSlideTargetHeight(musicControlCard)
+                setAnimatedHeight(musicControlCard, 0)
+                h
+            } else {
+                musicControlCard.isVisible = false
+                0
+            }
+
+            ensurePlayerViewHost(compact = false)
+            val targetVidH = if (wantVideo) {
+                videoContainer.isVisible = true
+                val h = computeTargetVideoHeightPx()
+                setAnimatedHeight(videoContainer, 0)
+                h
+            } else {
+                videoContainer.isVisible = false
+                0
+            }
+
+            var cancelled = false
+            compactSlideAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 250L
+                interpolator = DecelerateInterpolator(2.0f)
+                addUpdateListener { anim ->
+                    if (!isAdded) return@addUpdateListener
+                    val t = anim.animatedValue as Float
+                    val inv = 1f - t
+                    if (targetHeaderH > 0) {
+                        setAnimatedHeight(collapsibleHeaderWrap, (targetHeaderH * t).roundToInt())
+                        collapsibleHeaderWrap.translationY = -targetHeaderH * 0.35f * inv
+                    }
+                    if (targetShelfH > 0) {
+                        setAnimatedHeight(collapsibleShelfWrap, (targetShelfH * t).roundToInt())
+                        collapsibleShelfWrap.translationY = -targetShelfH * 0.25f * inv
+                    }
+                    if (wantMusic && targetMusicH > 0) {
+                        setAnimatedHeight(musicControlCard, (targetMusicH * t).roundToInt())
+                        musicControlCard.translationY = -targetMusicH * 0.25f * inv
+                    }
+                    if (wantVideo && targetVidH > 0) {
+                        setAnimatedHeight(videoContainer, (targetVidH * t).roundToInt())
+                    }
+                    if (startCompactH > 0) {
+                        setAnimatedHeight(compactPlayerCard, (startCompactH * inv).roundToInt())
+                        compactPlayerCard.translationY = -slidePullPx * t
+                    }
+                    if (startRestoreH > 0) {
+                        setAnimatedHeight(compactRestoreChip, (startRestoreH * inv).roundToInt())
+                        compactRestoreChip.translationY = -slidePullPx * t
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (compactSlideAnim === animation) compactSlideAnim = null
+                        if (cancelled || !isAdded) return
+                        compactPlayerCard.isVisible = false
+                        compactPlayerCard.translationY = 0f
+                        setAnimatedHeight(compactPlayerCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        compactRestoreChip.isVisible = false
+                        compactRestoreChip.translationY = 0f
+                        setAnimatedHeight(compactRestoreChip, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        collapsibleHeaderWrap.translationY = 0f
+                        setAnimatedHeight(collapsibleHeaderWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        collapsibleShelfWrap.translationY = 0f
+                        setAnimatedHeight(collapsibleShelfWrap, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        musicControlCard.translationY = 0f
+                        setAnimatedHeight(musicControlCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        if (wantVideo) {
+                            updateVideoContainerAspectHeight()
+                        }
+                        applyAdaptiveVideoResolutionCap(allowVariantReload = true)
+                    }
+                })
+                start()
+            }
         }
-        updatePlayerPanelVisibility(animate = false)
-        applyAdaptiveVideoResolutionCap(allowVariantReload = true)
     }
 
     private fun updateAccountStatusBanner() {
@@ -2195,8 +2490,9 @@ class MediaHubFragment : Fragment() {
         currentTab = tab
         activePlaylistBrowseId = null
         kinoSearchQuery = ""
-        if (isFeedCompactMode) {
+        if (isFeedCompactMode || compactSlideAnim != null) {
             isFeedCompactMode = false
+            resetCollapsibleWrappersImmediate()
             ensurePlayerViewHost(compact = false)
         }
         updateTabColors()
@@ -3113,10 +3409,6 @@ class MediaHubFragment : Fragment() {
 
     private fun updatePlayerPanelVisibility(animate: Boolean) {
         if (!isAdded || !::mediaRoot.isInitialized) return
-        val ctx = requireContext()
-        if (animate && AppConfig.isSmoothAnimations(ctx)) {
-            TransitionManager.beginDelayedTransition(mediaRoot, AutoTransition().apply { duration = 240L })
-        }
         val activeEntry = currentPlayingEntry
         val isMusicTab = (currentTab == MediaSourceType.YT_MUSIC)
         val isYtTab = (currentTab == MediaSourceType.YOUTUBE)
@@ -3129,37 +3421,17 @@ class MediaHubFragment : Fragment() {
             musicControlCard.isVisible = false
             if (wantMusic || (wantVideo && isYtTab)) {
                 compactPlayerCard.isVisible = true
+                compactPlayerCard.translationY = 0f
+                setAnimatedHeight(compactPlayerCard, ViewGroup.LayoutParams.WRAP_CONTENT)
                 compactRestoreChip.isVisible = false
                 val shownEntry = if (isMusicTab) displayMusicEntry else activeEntry
-                compactTitle.text = shownEntry?.title.orEmpty().ifBlank { "Music Player" }
-                if (::player.isInitialized) {
-                    btnCompactPlayPause.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
-                }
-                val lp = compactThumbSlot.layoutParams as LinearLayout.LayoutParams
-                if (wantVideo && isYtTab) {
-                    lp.width = AppConfig.dp(ctx, 114, false)
-                    lp.height = AppConfig.dp(ctx, 64, false)
-                    compactThumbSlot.layoutParams = lp
-                    compactArt.isVisible = false
-                    ensurePlayerViewHost(compact = true)
-                } else {
-                    ensurePlayerViewHost(compact = false)
-                    lp.width = AppConfig.dp(ctx, 54, false)
-                    lp.height = AppConfig.dp(ctx, 54, false)
-                    compactThumbSlot.layoutParams = lp
-                    compactArt.isVisible = true
-                    if (lastMusicArtBmp != null) {
-                        compactArt.setImageBitmap(lastMusicArtBmp)
-                    } else if (!shownEntry?.thumbUrl.isNullOrBlank()) {
-                        loadThumbIntoView(lifecycleScope, thumbCache, compactArt, shownEntry!!.thumbUrl)
-                    } else {
-                        compactArt.setImageResource(R.drawable.ic_music_note)
-                    }
-                }
+                configureCompactMiniBarContent(isMusicTab, isYtTab, wantVideo, shownEntry)
             } else {
                 ensurePlayerViewHost(compact = false)
                 compactPlayerCard.isVisible = false
                 compactRestoreChip.isVisible = true
+                compactRestoreChip.translationY = 0f
+                setAnimatedHeight(compactRestoreChip, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
             return
         }
@@ -3169,6 +3441,10 @@ class MediaHubFragment : Fragment() {
         compactRestoreChip.isVisible = false
         videoContainer.isVisible = wantVideo
         musicControlCard.isVisible = wantMusic
+        if (wantMusic) {
+            musicControlCard.translationY = 0f
+            setAnimatedHeight(musicControlCard, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
         if (wantVideo) {
             mediaRoot.post { updateVideoContainerAspectHeight() }
         }
@@ -3387,8 +3663,11 @@ class MediaHubFragment : Fragment() {
     }
 
     private fun toggleFullscreen() {
-        if (!isFullscreen && isFeedCompactMode) {
-            setFeedCompactMode(false, fromScroll = false)
+        if (!isFullscreen && (isFeedCompactMode || compactSlideAnim != null)) {
+            isFeedCompactMode = false
+            resetCollapsibleWrappersImmediate()
+            searchBar.isVisible = true
+            statusText.isVisible = true
         }
         ensurePlayerViewHost(compact = false)
         val fsContainer = requireActivity().findViewById<FrameLayout>(R.id.fullscreenContainer)
@@ -3421,6 +3700,8 @@ class MediaHubFragment : Fragment() {
 
     override fun onDestroy() {
         super.onDestroy()
+        compactSlideAnim?.cancel()
+        compactSlideAnim = null
         activePlayJob?.cancel()
         upNextRadioJob?.cancel()
         pendingResSwitchJob?.cancel()

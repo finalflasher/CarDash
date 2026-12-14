@@ -261,19 +261,21 @@ class OsmMapFragment : Fragment(), LocationListener {
         val label: String,
         val baseZoom: Double,
         val tiltDeg: Float,
-        val anchorY: Float
+        val anchorY: Float,
+        val ofmZoom: Double,
+        val ofmPitch: Float
     )
     // Game-style 'C' camera toggle presets (GPS button cycles: Close -> Medium -> Far -> Zoom Out)
     private val cameraPresets = listOf(
-        ChaseCamPreset("Close", 19.3, 46f, 0.62f),
-        ChaseCamPreset("Medium", 18.1, 38f, 0.65f),
-        ChaseCamPreset("Far", 16.8, 28f, 0.70f),
-        ChaseCamPreset("Zoom Out", 15.5, 0f, 0.50f)
+        ChaseCamPreset("Close",    19.6, 48f, 0.64f, 19.8, 60f),
+        ChaseCamPreset("Medium",   18.3, 40f, 0.66f, 18.4, 50f),
+        ChaseCamPreset("Far",      16.9, 30f, 0.70f, 16.9, 35f),
+        ChaseCamPreset("Zoom Out", 15.4,  0f, 0.50f, 15.2,  0f)
     )
     private var activeCamPresetIdx = 0
     private var is3DChaseActive = false
-    private var userTiltDeg = 46f
-    private var activeAnchorYRatio = 0.62f
+    private var userTiltDeg = 48f
+    private var activeAnchorYRatio = 0.64f
     private val carProjPt = Point()
     // Temporary unlock while user pans/rotates/zooms -> smoothly auto-relocks behind car after 3.5s!
     private var userExploringMap = false
@@ -1178,23 +1180,40 @@ class OsmMapFragment : Fragment(), LocationListener {
      */
     private fun computeDynamicChaseParams(speedKmh: Int): Pair<Double, Float> {
         val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
-        val t = ((speedKmh - 12f) / 78f).coerceIn(0f, 1f)
-        val zoomPullback = if (preset.tiltDeg <= 1f) t * 1.2 else t * 2.0
-        val targetZoom = (preset.baseZoom - zoomPullback).coerceIn(14.5, 19.8)
-        val anchorY = if (preset.tiltDeg <= 1f) 0.50f else (preset.anchorY + t * 0.10f).coerceAtMost(0.75f)
+        val t = ((speedKmh - 15f) / 85f).coerceIn(0f, 1f)
+        val zoomPullback = if (preset.tiltDeg <= 1f) t * 1.1 else t * 1.8
+        val targetZoom = (preset.baseZoom - zoomPullback).coerceIn(14.5, 20.0)
+        val anchorY = if (preset.tiltDeg <= 1f) 0.50f else (preset.anchorY + t * 0.08f).coerceAtMost(0.75f)
         return targetZoom to anchorY
+    }
+
+    private fun computeOpenFreeMapChaseParams(speedKmh: Int): Pair<Double, Float> {
+        val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
+        val allowTilt = isAdded && AppConfig.isNav3DTiltEnabled(requireContext())
+        val pitch = if (allowTilt) preset.ofmPitch.coerceIn(0f, 60f) else 0f
+        val t = ((speedKmh - 15f) / 85f).coerceIn(0f, 1f)
+        val pullback = if (pitch <= 1f) t * 1.0 else t * 1.5
+        val zoom = (preset.ofmZoom - pullback).coerceIn(14.2, 20.2)
+        return zoom to pitch
     }
 
     private fun applyCameraPreset(idx: Int, animate: Boolean, showToast: Boolean) {
         if (!isAdded || !::mapView.isInitialized) return
         activeCamPresetIdx = ((idx % cameraPresets.size) + cameraPresets.size) % cameraPresets.size
         val preset = cameraPresets[activeCamPresetIdx]
-        val (dynZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-        userTiltDeg = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg else 0f
+        userExploringMap = false
+        autoRelockHandler.removeCallbacks(autoRelockRunnable)
 
-        if (mapView.isVisible) {
-            userExploringMap = false
-            autoRelockHandler.removeCallbacks(autoRelockRunnable)
+        if (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true) {
+            val (ofmZoom, ofmPitch) = computeOpenFreeMapChaseParams(currentSpeedKmh)
+            val brg = if (isNavigating || currentSpeedKmh >= 4) currentBearing else 0f
+            webMapView?.evaluateJavascript(
+                "window.applyCamPreset && window.applyCamPreset($ofmZoom, $ofmPitch, $currentLat, $currentLon, $brg);",
+                null
+            )
+        } else if (mapView.isVisible) {
+            val (dynZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+            userTiltDeg = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg else 0f
             myLocationOverlay?.enableFollowLocation()
             applyTiltAngle(userTiltDeg, animate = animate)
             mapView.controller.setZoom(dynZoom)
@@ -1203,10 +1222,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                 animateMapOrientationTo(-currentBearing, durationMs = if (animate) 380L else 0L)
             }
             scheduleGlassBackdropRefresh(immediate = true)
-        } else if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            val pitch = preset.tiltDeg.coerceIn(0f, 60f)
-            val z = (dynZoom - 0.6).coerceIn(14.0, 19.0)
-            webMapView?.evaluateJavascript("window.applyCamPreset && window.applyCamPreset($z, $pitch, $currentLat, $currentLon);", null)
         }
 
         if (showToast && isAdded) {
@@ -1222,7 +1237,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             applyCameraPreset(activeCamPresetIdx, animate = true, showToast = true)
             return
         }
-        val wasUnlocked = userExploringMap || (mapView.isVisible && myLocationOverlay?.isFollowLocationEnabled != true)
+        val isOfm = (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true)
+        val wasUnlocked = userExploringMap || (!isOfm && mapView.isVisible && myLocationOverlay?.isFollowLocationEnabled != true)
         if (wasUnlocked) {
             // 1st tap while panned/rotated away: immediately snap & lock back behind car!
             applyCameraPreset(activeCamPresetIdx, animate = true, showToast = true)
@@ -1923,12 +1939,39 @@ class OsmMapFragment : Fragment(), LocationListener {
             mapView.invalidate()
             mapViewportContainer.postDelayed({ scheduleGlassBackdropRefresh(immediate = true) }, 350L)
         } else {
+            mapView.isVisible = false
             mapViewportContainer.isVisible = false
+            userExploringMap = false
+            autoRelockHandler.removeCallbacks(autoRelockRunnable)
             if (webMapView == null) {
+                val dragSlopPx = AppConfig.dp(ctx, 12, false).toFloat()
+                var wvDownX = 0f
+                var wvDownY = 0f
                 webMapView = WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.databaseEnabled = true
+                    setOnTouchListener { _, ev ->
+                        when (ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                wvDownX = ev.x
+                                wvDownY = ev.y
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                if (abs(ev.x - wvDownX) > dragSlopPx || abs(ev.y - wvDownY) > dragSlopPx) {
+                                    userExploringMap = true
+                                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
+                                }
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                if (userExploringMap && !isOverviewMode) {
+                                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
+                                    autoRelockHandler.postDelayed({ userExploringMap = false }, 3500L)
+                                }
+                            }
+                        }
+                        false
+                    }
                 }
                 mapRoot.addView(webMapView, 1, FrameLayout.LayoutParams(-1, -1))
             }
@@ -1968,9 +2011,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             "https://tiles.openfreemap.org/styles/liberty"
         }
         val (carB64, carRgb, carIsStock) = buildCarMeshJsPayload()
-        val initPreset = cameraPresets[activeCamPresetIdx]
-        val initZoom = initPreset.baseZoom.coerceIn(14.5, 19.5)
-        val initPitch = if (initPreset.tiltDeg > 5f) 52.0 else 0.0
+        val (initZoom, initPitchVal) = computeOpenFreeMapChaseParams(currentSpeedKmh)
+        val initPitch = initPitchVal.toDouble()
         val initRouteJson = if (lastTrafficRouteGeoJson.isNotBlank()) lastTrafficRouteGeoJson else "{\"type\":\"FeatureCollection\",\"features\":[]}"
         val initDestJs = pendingRoute?.destPoint?.let { "[${it.longitude}, ${it.latitude}]" } ?: "null"
 
@@ -2006,6 +2048,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let lastLat = $currentLat, lastLon = $currentLon, lastBearing = $currentBearing;
                 let presetZoom = $initZoom, presetPitch = $initPitch;
                 let userExploring = false, isOverviewLock = false, relockTimer = null;
+                let presetAnimUntilMs = 0;
+                function getChasePadding(pitch) {
+                  return (pitch > 5)
+                    ? { top: Math.round(window.innerHeight * 0.28), bottom: 0, left: 0, right: 0 }
+                    : { top: 0, bottom: 0, left: 0, right: 0 };
+                }
                 let trafficVisible = $trafficOn;
                 let pendingRouteGeoJson = $initRouteJson;
 
@@ -2402,6 +2450,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
 
                 map.on('style.load', attachCustomLayers);
+                map.on('load', () => {
+                  try { map.setPadding(getChasePadding(presetPitch)); } catch (e) {}
+                });
 
                 window.setMapDarkTheme = function(isDark) {
                   const wantDark = !!isDark;
@@ -2424,7 +2475,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                   relockTimer = setTimeout(() => {
                     if (isOverviewLock) return;
                     userExploring = false;
-                    map.easeTo({ center: [lastLon, lastLat], bearing: lastBearing, zoom: presetZoom, pitch: presetPitch, duration: 650 });
+                    presetAnimUntilMs = Date.now() + 750;
+                    map.easeTo({
+                      center: [lastLon, lastLat],
+                      bearing: lastBearing,
+                      zoom: presetZoom,
+                      pitch: presetPitch,
+                      padding: getChasePadding(presetPitch),
+                      duration: 650
+                    });
                   }, 3500);
                 }
                 ['dragstart', 'rotatestart', 'pitchstart', 'zoomstart'].forEach(ev => {
@@ -2478,27 +2537,53 @@ class OsmMapFragment : Fragment(), LocationListener {
                   isOverviewLock = false;
                   userExploring = false;
                   if (relockTimer) clearTimeout(relockTimer);
-                  if (typeof z === 'number') presetZoom = z;
-                  if (typeof p === 'number') presetPitch = p;
+                  if (typeof z === 'number' && isFinite(z)) presetZoom = z;
+                  if (typeof p === 'number' && isFinite(p)) presetPitch = p;
                   if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
-                  if (typeof bearing === 'number') lastBearing = bearing;
-                  map.easeTo({ center: [lastLon, lastLat], zoom: presetZoom, pitch: presetPitch, bearing: lastBearing, duration: 650 });
+                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  presetAnimUntilMs = Date.now() + 800;
+                  map.easeTo({
+                    center: [lastLon, lastLat],
+                    zoom: presetZoom,
+                    pitch: presetPitch,
+                    bearing: lastBearing,
+                    padding: getChasePadding(presetPitch),
+                    duration: 650
+                  });
                   map.triggerRepaint();
                 };
-                window.applyCamPreset = function(z, p, lat, lon) {
+                window.applyCamPreset = function(z, p, lat, lon, bearing) {
                   isOverviewLock = false;
-                  presetZoom = z; presetPitch = p;
-                  if (typeof lat === 'number') { lastLat = lat; lastLon = lon; }
                   userExploring = false;
                   if (relockTimer) clearTimeout(relockTimer);
-                  map.easeTo({ center: [lastLon, lastLat], zoom: presetZoom, pitch: presetPitch, bearing: lastBearing, duration: 500 });
+                  if (typeof z === 'number' && isFinite(z)) presetZoom = z;
+                  if (typeof p === 'number' && isFinite(p)) presetPitch = p;
+                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
+                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  presetAnimUntilMs = Date.now() + 750;
+                  map.easeTo({
+                    center: [lastLon, lastLat],
+                    zoom: presetZoom,
+                    pitch: presetPitch,
+                    bearing: lastBearing,
+                    padding: getChasePadding(presetPitch),
+                    duration: 550
+                  });
                   map.triggerRepaint();
                 };
-                window.updateCarLocation = function(lat, lon, bearing) {
+                window.updateCarLocation = function(lat, lon, bearing, dynZoom) {
                   lastLat = lat; lastLon = lon;
-                  if (typeof bearing === 'number') lastBearing = bearing;
-                  if (!userExploring && !isOverviewLock) {
-                    map.easeTo({ center: [lon, lat], bearing: lastBearing, duration: 650 });
+                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  if (!userExploring && !isOverviewLock && Date.now() >= presetAnimUntilMs) {
+                    const targetZ = (typeof dynZoom === 'number' && isFinite(dynZoom)) ? dynZoom : presetZoom;
+                    map.easeTo({
+                      center: [lon, lat],
+                      bearing: lastBearing,
+                      zoom: targetZ,
+                      pitch: presetPitch,
+                      padding: getChasePadding(presetPitch),
+                      duration: 550
+                    });
                   }
                   map.triggerRepaint();
                 };
@@ -3108,18 +3193,26 @@ class OsmMapFragment : Fragment(), LocationListener {
         renderPreviewRoutesOnMap(showAlternates = false)
         myLocationOverlay?.enableFollowLocation()
 
+        // Always launch navigation on the Close chase camera preset on BOTH maps!
+        activeCamPresetIdx = 0
+        userExploringMap = false
+        autoRelockHandler.removeCallbacks(autoRelockRunnable)
         applyNav3DTiltMode(true)
-        val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-        mapView.controller.setZoom(initZoom)
-        mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
-        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
-            val ofmPitch = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg.coerceIn(0f, 60f) else 0f
-            val ofmZoom = (initZoom - 0.6).coerceIn(14.0, 19.0)
+        if (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true) {
+            val (ofmZoom, ofmPitch) = computeOpenFreeMapChaseParams(currentSpeedKmh)
             webMapView?.evaluateJavascript(
                 "window.resumeChaseCamera && window.resumeChaseCamera($ofmZoom, $ofmPitch, $currentLat, $currentLon, $currentBearing);",
                 null
             )
+        } else {
+            val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+            userTiltDeg = if (AppConfig.isNav3DTiltEnabled(requireContext())) cameraPresets[0].tiltDeg else 0f
+            applyTiltAngle(userTiltDeg, animate = true)
+            mapView.controller.setZoom(initZoom)
+            mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
+            if (currentSpeedKmh >= 4) {
+                animateMapOrientationTo(-currentBearing, durationMs = 380L)
+            }
         }
 
         lastBroadcastEtaMin = route.totalDurMin
@@ -3161,22 +3254,23 @@ class OsmMapFragment : Fragment(), LocationListener {
             mapView.invalidate()
         } else {
             isOverviewMode = false
+            userExploringMap = false
+            autoRelockHandler.removeCallbacks(autoRelockRunnable)
             btnRouteOverview.text = "Overview"
-            myLocationOverlay?.enableFollowLocation()
-            applyNav3DTiltMode(true)
-            val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-            mapView.controller.setZoom(initZoom)
-            mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
-            if (currentSpeedKmh >= 4) mapView.mapOrientation = -currentBearing
-            mapView.invalidate()
-            if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-                val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
-                val ofmPitch = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg.coerceIn(0f, 60f) else 0f
-                val ofmZoom = (initZoom - 0.6).coerceIn(14.0, 19.0)
+            if (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true) {
+                val (ofmZoom, ofmPitch) = computeOpenFreeMapChaseParams(currentSpeedKmh)
                 webMapView?.evaluateJavascript(
                     "window.resumeChaseCamera && window.resumeChaseCamera($ofmZoom, $ofmPitch, $currentLat, $currentLon, $currentBearing);",
                     null
                 )
+            } else {
+                myLocationOverlay?.enableFollowLocation()
+                applyNav3DTiltMode(true)
+                val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
+                mapView.controller.setZoom(initZoom)
+                mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
+                if (currentSpeedKmh >= 4) mapView.mapOrientation = -currentBearing
+                mapView.invalidate()
             }
         }
     }
@@ -3442,7 +3536,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         refreshRoadSpeedLimitIfNeeded(lat, lon)
 
         val pt = GeoPoint(lat, lon)
-        if (mapView.isVisible) {
+        if (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true) {
+            val brg = if (isNavigating || currentSpeedKmh >= 4) effectiveBearing else 0f
+            val (ofmZoom, _) = computeOpenFreeMapChaseParams(currentSpeedKmh)
+            webMapView?.evaluateJavascript(
+                "window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg, $ofmZoom);",
+                null
+            )
+            if (isNavigating) {
+                updateTurnByTurnProgress(pt)
+            }
+        } else if (mapView.isVisible) {
             if (isNavigating) {
                 if (!isOverviewMode && !userExploringMap) {
                     mapView.controller.animateTo(pt)
@@ -3453,7 +3557,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     val curZ = mapView.zoomLevelDouble
                     val diff = targetZoom - curZ
                     if (abs(diff) > 0.08) {
-                        mapView.controller.setZoom((curZ + diff * 0.28).coerceIn(14.5, 19.8))
+                        mapView.controller.setZoom((curZ + diff * 0.28).coerceIn(14.5, 20.0))
                     }
                     updateDynamicChaseAnchor(currentSpeedKmh)
                 }
@@ -3473,15 +3577,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                     val curZ = mapView.zoomLevelDouble
                     val diff = targetZoom - curZ
                     if (abs(diff) > 0.08) {
-                        mapView.controller.setZoom((curZ + diff * 0.26).coerceIn(14.5, 19.8))
+                        mapView.controller.setZoom((curZ + diff * 0.26).coerceIn(14.5, 20.0))
                     }
                     updateDynamicChaseAnchor(currentSpeedKmh)
                 }
             }
             scheduleGlassBackdropRefresh()
-        } else if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            val brg = if (currentSpeedKmh >= 4) effectiveBearing else 0f
-            webMapView?.evaluateJavascript("window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg);", null)
         }
     }
 
