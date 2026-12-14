@@ -181,7 +181,7 @@ class FrostedGlassDrawable(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.1.0"
+    const val APP_VERSION = "3.2.0"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -247,6 +247,10 @@ object AppConfig {
 
     fun isVoiceNavEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("voice_nav_tts", true)
     fun setVoiceNavEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("voice_nav_tts", enabled).apply()
+
+    // AI-Generated Music Blocker (Default ON — filters Suno, Udio, AI Covers & synthetic music slop)
+    fun isBlockAiMusicEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("block_ai_music", true)
+    fun setBlockAiMusicEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("block_ai_music", enabled).apply()
 
     fun getSpeedLimitKmh(ctx: Context): Int = prefs(ctx).getInt("speed_limit_mode_v2", -1)
     fun setSpeedLimitKmh(ctx: Context, limit: Int) = prefs(ctx).edit().putInt("speed_limit_mode_v2", limit.coerceIn(-1, 140)).apply()

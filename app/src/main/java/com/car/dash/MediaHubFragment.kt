@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
@@ -145,6 +146,7 @@ class MediaHubFragment : Fragment() {
     private var kinoSearchQuery: String = ""
 
     private lateinit var mediaRoot: LinearLayout
+    private lateinit var tabBarRef: LinearLayout
     private lateinit var searchBar: LinearLayout
     private lateinit var inputBox: EditText
     private lateinit var suggestBox: LinearLayout
@@ -176,7 +178,11 @@ class MediaHubFragment : Fragment() {
     private var currentPlayingIndex: Int = -1
     private var currentPlayingEntry: MediaEntry? = null
     private var currentPlayingUrl: String? = null
+    private var previewMusicEntry: MediaEntry? = null
     private var activePlayJob: Job? = null
+    private var upNextRadioJob: Job? = null
+    private var pendingResSwitchJob: Job? = null
+    private var lastAppliedVideoCapH: Int = 0
     private var kinoBgJob: Job? = null
     private var feedLoadJob: Job? = null
     private var suggestJob: Job? = null
@@ -386,12 +392,73 @@ class MediaHubFragment : Fragment() {
         } catch (_: Exception) {
         }
 
-        mediaRoot = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val swipeCollapseTriggerPx = AppConfig.dp(ctx, 22, false).toFloat()
+        val hitRectTmp = Rect()
+        fun isPointInsideView(v: View?, rawX: Float, rawY: Float): Boolean {
+            if (v == null || !v.isVisible) return false
+            v.getGlobalVisibleRect(hitRectTmp)
+            return hitRectTmp.contains(rawX.roundToInt(), rawY.roundToInt())
+        }
+
+        mediaRoot = object : LinearLayout(ctx) {
+            private var downX = 0f
+            private var downY = 0f
+            private var downRawX = 0f
+            private var downRawY = 0f
+            private var skipGesture = false
+            private var startedInCompactBar = false
+
+            override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+                if (isFullscreen || currentTab == MediaSourceType.KINO) {
+                    return super.onInterceptTouchEvent(ev)
+                }
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = ev.x
+                        downY = ev.y
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
+                        // Never interfere with top tab buttons or SeekBar scrubbing
+                        val inTabs = ::tabBarRef.isInitialized && isPointInsideView(tabBarRef, downRawX, downRawY)
+                        val inSeek = (::musicSeek.isInitialized && isPointInsideView(musicSeek, downRawX, downRawY)) ||
+                            (::compactSeek.isInitialized && isPointInsideView(compactSeek, downRawX, downRawY))
+                        skipGesture = inTabs || inSeek
+                        startedInCompactBar = (::compactPlayerCard.isInitialized && isPointInsideView(compactPlayerCard, downRawX, downRawY)) ||
+                            (::compactRestoreChip.isInitialized && isPointInsideView(compactRestoreChip, downRawX, downRawY))
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (!skipGesture) {
+                            val dx = abs(ev.x - downX)
+                            val dyUp = downY - ev.y // positive when finger moves upward
+                            // Ignore horizontal swipes (e.g. horizontal carousels or seekbar drags)
+                            if (abs(dyUp) > swipeCollapseTriggerPx && abs(dyUp) > dx * 1.25f) {
+                                if (!isFeedCompactMode && dyUp > swipeCollapseTriggerPx) {
+                                    setFeedCompactMode(true, fromScroll = true)
+                                    downY = ev.y
+                                } else if (isFeedCompactMode && dyUp < -swipeCollapseTriggerPx * 1.2f) {
+                                    val activeScroller: View = if (currentTab == MediaSourceType.YT_MUSIC && musicShowPlaylistsPanel && activePlaylistBrowseId == null) {
+                                        musicPlaylistsPanel
+                                    } else {
+                                        recycler
+                                    }
+                                    if (startedInCompactBar || !activeScroller.canScrollVertically(-1)) {
+                                        setFeedCompactMode(false, fromScroll = true)
+                                        downY = ev.y
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return super.onInterceptTouchEvent(ev)
+            }
+        }.apply { orientation = LinearLayout.VERTICAL }
 
         val tabBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        tabBarRef = tabBar
         btnMusic = makeCompactBtn(ctx, "Music") { switchTab(MediaSourceType.YT_MUSIC) }
         btnYt = makeCompactBtn(ctx, "YouTube") { switchTab(MediaSourceType.YOUTUBE) }
         btnKino = makeCompactBtn(ctx, "Kino") { switchTab(MediaSourceType.KINO) }
@@ -728,7 +795,7 @@ class MediaHubFragment : Fragment() {
         btnRow.addView(btnMusicNext, LinearLayout.LayoutParams(mBtnSz, mBtnSz))
 
         val musicTopHeader = FrameLayout(ctx)
-        val artSz = AppConfig.dp(ctx, 152)
+        val artSz = AppConfig.dp(ctx, 108)
         musicTopHeader.addView(musicArt, FrameLayout.LayoutParams(artSz, artSz, Gravity.CENTER_HORIZONTAL))
         btnCollapseMusic = ImageButton(ctx).apply {
             setImageResource(R.drawable.ic_close)
@@ -899,6 +966,15 @@ class MediaHubFragment : Fragment() {
         musicPlaylistsPanel = ScrollView(ctx).apply {
             visibility = View.GONE
             addView(musicPlaylistsListBox, ViewGroup.LayoutParams(-1, -2))
+            setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                if (isFullscreen || currentTab != MediaSourceType.YT_MUSIC) return@setOnScrollChangeListener
+                val thresh = AppConfig.dp(ctx, 18, false)
+                if (scrollY > oldScrollY && scrollY >= thresh && !isFeedCompactMode) {
+                    setFeedCompactMode(true, fromScroll = true)
+                } else if (scrollY <= 4 && oldScrollY > 4 && isFeedCompactMode) {
+                    setFeedCompactMode(false, fromScroll = true)
+                }
+            }
         }
 
         // Compact Mini-Player Bar (shown when user swipes up on Music or YouTube list!)
@@ -1051,7 +1127,6 @@ class MediaHubFragment : Fragment() {
         mediaRoot.addView(tabBar)
         mediaRoot.addView(searchBar)
         mediaRoot.addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
-        mediaRoot.addView(accountStatusRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(musicModeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
         mediaRoot.addView(activePlaylistHeaderRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
@@ -1065,10 +1140,13 @@ class MediaHubFragment : Fragment() {
         mediaRoot.addView(musicPlaylistsPanel, LinearLayout.LayoutParams(-1, 0, 1.0f))
         mediaRoot.addView(recycler, LinearLayout.LayoutParams(-1, 0, 1.0f))
 
-        // Live proportional video window scaling whenever user drags the split divider!
+        // Live proportional video window scaling + pixel-adaptive resolution cap whenever user drags split divider!
         mediaRoot.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
             if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
-                mediaRoot.post { updateVideoContainerAspectHeight() }
+                mediaRoot.post {
+                    updateVideoContainerAspectHeight()
+                    applyAdaptiveVideoResolutionCap(allowVariantReload = true)
+                }
             }
         }
 
@@ -1113,6 +1191,94 @@ class MediaHubFragment : Fragment() {
             ).apply {
                 bottomMargin = AppConfig.dp(ctx, 4, false)
             }
+        }
+        applyAdaptiveVideoResolutionCap(allowVariantReload = true)
+    }
+
+    /**
+     * Scales video quality smoothly to match the visible player size:
+     * - Compact mini-player or narrow side panel -> 360p..480p
+     * - Widened side panel -> 720p MAX (never >720p in side panel)
+     * - Fullscreen -> 1080p
+     */
+    private fun computeDesiredVideoMaxHeight(): Int {
+        if (isFullscreen) return 1080
+        if (isFeedCompactMode) return 360
+        if (!isAdded || !::mediaRoot.isInitialized) return 480
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val panelW = (mediaRoot.width - mediaRoot.paddingLeft - mediaRoot.paddingRight)
+            .takeIf { it > 40 } ?: (screenW * 0.45f).roundToInt()
+        val panelFrac = panelW.toFloat() / screenW.toFloat()
+        val ratio = currentVideoAspectRatio.coerceIn(0.65f, 3.2f)
+        val effH = (if (::videoContainer.isInitialized && videoContainer.height > 40) {
+            videoContainer.height
+        } else {
+            (panelW.toFloat() / ratio).roundToInt()
+        })
+        return when {
+            panelFrac <= 0.34f || effH <= 360 -> 360
+            panelFrac <= 0.54f || effH <= 460 -> 480
+            else -> 720
+        }
+    }
+
+    private fun applyAdaptiveVideoResolutionCap(allowVariantReload: Boolean = true) {
+        if (!isAdded || !::player.isInitialized) return
+        val capH = computeDesiredVideoMaxHeight()
+        val capW = when (capH) {
+            360 -> 640
+            480 -> 854
+            720 -> 1280
+            else -> 1920
+        }
+        if (capH != lastAppliedVideoCapH) {
+            lastAppliedVideoCapH = capH
+            player.trackSelectionParameters = player.trackSelectionParameters
+                .buildUpon()
+                .setMaxVideoSize(capW, capH)
+                .build()
+        }
+
+        // For non-HLS YouTube Adaptive streams that expose a discrete quality ladder, smoothly swap variant on tier change
+        if (!allowVariantReload) return
+        val active = currentPlayingEntry ?: return
+        val stream = lastLoadedStream ?: return
+        if (active.sourceType != MediaSourceType.YOUTUBE || stream.isHls || stream.audioUrl.isNullOrBlank() || stream.videoVariants.size < 2) {
+            return
+        }
+        val targetH = stream.videoVariants.keys.filter { it <= capH }.maxOrNull()
+            ?: stream.videoVariants.keys.minOrNull()
+            ?: return
+        if (targetH == stream.selectedHeight) return
+        val nextVideoUrl = stream.videoVariants[targetH] ?: return
+
+        pendingResSwitchJob?.cancel()
+        pendingResSwitchJob = lifecycleScope.launch {
+            delay(450L)
+            if (!isAdded || currentPlayingEntry !== active) return@launch
+            val latestCap = computeDesiredVideoMaxHeight()
+            val latestH = stream.videoVariants.keys.filter { it <= latestCap }.maxOrNull()
+                ?: stream.videoVariants.keys.minOrNull()
+                ?: return@launch
+            val latestUrl = stream.videoVariants[latestH] ?: return@launch
+            if (latestH == lastLoadedStream?.selectedHeight) return@launch
+
+            val posMs = player.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = player.playWhenReady
+            val dsf = buildDataSourceFactory(stream.headers, stream.userAgent)
+            val vSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(latestUrl))
+            val aSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(stream.audioUrl))
+            val updated = stream.copy(
+                videoUrl = latestUrl,
+                selectedHeight = latestH,
+                sourceLabel = "${stream.sourceLabel.substringBefore(":")}:${latestH}p"
+            )
+            lastLoadedStream = updated
+            player.setMediaSource(MergingMediaSource(vSrc, aSrc))
+            player.prepare()
+            if (posMs > 1000L) player.seekTo(posMs)
+            player.playWhenReady = wasPlaying
+            statusText.text = "Playing (${updated.sourceLabel}): ${active.title}"
         }
     }
 
@@ -1405,6 +1571,94 @@ class MediaHubFragment : Fragment() {
         return String.format(Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
     }
 
+    fun onAiMusicFilterChanged() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        tabCache.remove(MediaSourceType.YT_MUSIC)
+        if (AppConfig.isBlockAiMusicEnabled(ctx)) {
+            if (currentPlayingList.isNotEmpty() && currentPlayingList.firstOrNull()?.sourceType == MediaSourceType.YT_MUSIC) {
+                val active = currentPlayingEntry
+                val filtered = AiMusicFilter.filterEntries(ctx, currentPlayingList, isMusic = true).toMutableList()
+                if (active != null && active.sourceType == MediaSourceType.YT_MUSIC && filtered.none { it.url == active.url }) {
+                    filtered.add(0, active)
+                }
+                currentPlayingList = filtered
+                currentPlayingIndex = filtered.indexOfFirst { it.url == active?.url }.coerceAtLeast(0)
+            }
+        }
+        if (currentTab == MediaSourceType.YT_MUSIC && activePlaylistBrowseId == null) {
+            loadDefaultFeedForTab(isMusic = true)
+        }
+    }
+
+    private fun populateDefaultMusicPlayerIfNeeded() {
+        if (!isAdded || !::musicTitle.isInitialized) return
+        val ctx = requireContext()
+        val active = currentPlayingEntry
+        if (active != null && active.sourceType == MediaSourceType.YT_MUSIC) {
+            previewMusicEntry = active
+            return
+        }
+        val candidate = previewMusicEntry
+            ?: AppConfig.getMediaHistory(ctx, isMusic = true).firstOrNull()
+            ?: tabCache[MediaSourceType.YT_MUSIC]?.firstOrNull()
+        if (candidate != null) {
+            previewMusicEntry = candidate
+            musicTitle.text = candidate.title
+            musicArtist.text = candidate.subtitle.ifBlank { "Tap Play to start Music Radio" }
+            if (::compactTitle.isInitialized) compactTitle.text = candidate.title
+            loadSquareAlbumArt(candidate.thumbUrl)
+        } else {
+            musicTitle.text = "Tap any song or search"
+            musicArtist.text = "Music • Autoplay Radio"
+        }
+    }
+
+    private fun populateUpNextMusicQueue(seed: MediaEntry) {
+        if (!isAdded || seed.sourceType != MediaSourceType.YT_MUSIC) return
+        val ctx = requireContext()
+        upNextRadioJob?.cancel()
+        val seedVid = YtExtractor.extractVideoId(seed.url) ?: seed.url
+        val existingPlaylistTail = if (activePlaylistBrowseId != null && currentPlayingList.size > 1) {
+            val idx = currentPlayingList.indexOfFirst { it.url == seed.url }
+            if (idx >= 0) currentPlayingList.drop(idx + 1) else emptyList()
+        } else {
+            emptyList()
+        }
+
+        upNextRadioJob = lifecycleScope.launch {
+            try {
+                val related = YtExtractor.fetchRelatedSongs(ctx, seed.url, isMusic = true)
+                if (!isAdded || currentPlayingEntry?.url != seed.url) return@launch
+                val seen = HashSet<String>()
+                seen.add(seedVid)
+                val queue = mutableListOf(seed)
+                for (item in existingPlaylistTail) {
+                    val vid = YtExtractor.extractVideoId(item.url) ?: item.url
+                    if (seen.add(vid)) queue.add(item)
+                }
+                for (item in related) {
+                    val vid = YtExtractor.extractVideoId(item.url) ?: item.url
+                    if (seen.add(vid)) queue.add(item)
+                }
+                if (queue.size > 1) {
+                    currentPlayingList = queue
+                    currentPlayingIndex = 0
+                    if (activePlaylistBrowseId == null) {
+                        tabCache[MediaSourceType.YT_MUSIC] = queue
+                        if (currentTab == MediaSourceType.YT_MUSIC && !musicShowPlaylistsPanel) {
+                            listAdapter.submit(queue)
+                            statusText.text = "Up Next • ${queue.size - 1} songs queued"
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun onGoogleLoginUpdated() {
         if (!isAdded) return
         val ctx = requireContext()
@@ -1493,9 +1747,9 @@ class MediaHubFragment : Fragment() {
         videoContainer.background = AppConfig.roundedBg(ctx, Color.BLACK, 18)
 
         musicControlCard.background = AppConfig.surfaceBg(ctx, p, 20)
-        musicControlCard.setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 12))
+        musicControlCard.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 8))
         musicArt.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 20)
-        val artSz = AppConfig.dp(ctx, 152)
+        val artSz = AppConfig.dp(ctx, 108)
         (musicArt.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.width = artSz
             lp.height = artSz
@@ -1703,11 +1957,11 @@ class MediaHubFragment : Fragment() {
             accountStatusRow.isVisible = false
             continueWatchingBox.isVisible = false
             driveFitBox.isVisible = false
-            if (currentTab == MediaSourceType.YOUTUBE) {
-                playlistChipsScroll.isVisible = false
-            }
+            statusText.isVisible = false
+            playlistChipsScroll.isVisible = false
         } else {
             searchBar.isVisible = true
+            statusText.isVisible = true
             updateAccountStatusBanner()
             renderPlaylistChips(currentTab)
             if (currentTab == MediaSourceType.YT_MUSIC || currentTab == MediaSourceType.YOUTUBE) {
@@ -1716,48 +1970,14 @@ class MediaHubFragment : Fragment() {
             refreshDriveFitShelf()
         }
         updatePlayerPanelVisibility(animate = false)
+        applyAdaptiveVideoResolutionCap(allowVariantReload = true)
     }
 
     private fun updateAccountStatusBanner() {
-        if (!isAdded || !::accountStatusRow.isInitialized) return
-        if (currentTab == MediaSourceType.KINO || isFeedCompactMode) {
+        // Top Account Sync/Refresh banner intentionally removed per user preference for a cleaner media panel
+        if (::accountStatusRow.isInitialized) {
             accountStatusRow.isVisible = false
-            return
         }
-        val ctx = requireContext()
-        val hasCookies = AppConfig.hasYouTubeCookieAuth(ctx)
-        val isPersonalized = tabPersonalizedState[currentTab] == true
-        val accName = AppConfig.getGoogleAccountName(ctx).ifBlank { "Google Account" }
-        val plCount = playlistCache[currentTab].orEmpty().size
-        val dotColor: Int
-        val label: String
-        val btnLabel: String
-
-        when {
-            hasCookies && isPersonalized -> {
-                dotColor = 0xFF22C55E.toInt()
-                label = if (currentTab == MediaSourceType.YT_MUSIC && plCount > 0) {
-                    "Your Account: $accName • $plCount Playlists"
-                } else {
-                    "Your Account: $accName • Personalized Feed"
-                }
-                btnLabel = "Refresh"
-            }
-            hasCookies -> {
-                dotColor = 0xFFF59E0B.toInt()
-                label = "$accName • Session expired (Showing Guest Feed)"
-                btnLabel = "Re-sync"
-            }
-            else -> {
-                dotColor = 0xFF94A3B8.toInt()
-                label = "Guest Mode • Sign in for your playlists & feed"
-                btnLabel = "Sign In"
-            }
-        }
-        accountDotView.background = AppConfig.roundedBg(ctx, dotColor, 6)
-        accountStatusText.text = label
-        accountActionBtn.text = btnLabel
-        accountStatusRow.isVisible = true
     }
 
     private fun updateMusicModeView() {
@@ -1987,8 +2207,13 @@ class MediaHubFragment : Fragment() {
         listAdapter.submit(cached)
 
         searchBar.isVisible = true
+        statusText.isVisible = true
         btnAudioTrack.isVisible = isKino
         if (!isKino) btnVersionSwitch.isVisible = false
+        if (tab == MediaSourceType.YT_MUSIC) {
+            playerPanelExpanded = true
+            populateDefaultMusicPlayerIfNeeded()
+        }
         updateAccountStatusBanner()
         updateMusicModeView()
         renderPlaylistChips(tab)
@@ -2161,6 +2386,12 @@ class MediaHubFragment : Fragment() {
                 if (!isAdded) return@launch
                 if (finalItems.isNotEmpty()) {
                     tabCache[tab] = finalItems
+                    if (isMusic) {
+                        populateDefaultMusicPlayerIfNeeded()
+                        if (currentTab == MediaSourceType.YT_MUSIC) {
+                            updatePlayerPanelVisibility(animate = false)
+                        }
+                    }
                     if (currentTab == tab && activePlaylistBrowseId == null) {
                         if (!isMusic || !musicShowPlaylistsPanel) {
                             listAdapter.submit(finalItems)
@@ -2889,8 +3120,9 @@ class MediaHubFragment : Fragment() {
         val activeEntry = currentPlayingEntry
         val isMusicTab = (currentTab == MediaSourceType.YT_MUSIC)
         val isYtTab = (currentTab == MediaSourceType.YOUTUBE)
+        val displayMusicEntry = if (activeEntry?.sourceType == MediaSourceType.YT_MUSIC) activeEntry else previewMusicEntry
         val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
-        val wantMusic = playerPanelExpanded && activeEntry != null && activeEntry.sourceType == MediaSourceType.YT_MUSIC && isMusicTab
+        val wantMusic = isMusicTab && (playerPanelExpanded || activeEntry?.sourceType == MediaSourceType.YT_MUSIC)
 
         if (isFeedCompactMode && (isMusicTab || isYtTab) && !isFullscreen) {
             videoContainer.isVisible = false
@@ -2898,7 +3130,8 @@ class MediaHubFragment : Fragment() {
             if (wantMusic || (wantVideo && isYtTab)) {
                 compactPlayerCard.isVisible = true
                 compactRestoreChip.isVisible = false
-                compactTitle.text = activeEntry?.title.orEmpty().ifBlank { "Now Playing" }
+                val shownEntry = if (isMusicTab) displayMusicEntry else activeEntry
+                compactTitle.text = shownEntry?.title.orEmpty().ifBlank { "Music Player" }
                 if (::player.isInitialized) {
                     btnCompactPlayPause.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
                 }
@@ -2917,8 +3150,8 @@ class MediaHubFragment : Fragment() {
                     compactArt.isVisible = true
                     if (lastMusicArtBmp != null) {
                         compactArt.setImageBitmap(lastMusicArtBmp)
-                    } else if (!activeEntry?.thumbUrl.isNullOrBlank()) {
-                        loadThumbIntoView(lifecycleScope, thumbCache, compactArt, activeEntry!!.thumbUrl)
+                    } else if (!shownEntry?.thumbUrl.isNullOrBlank()) {
+                        loadThumbIntoView(lifecycleScope, thumbCache, compactArt, shownEntry!!.thumbUrl)
                     } else {
                         compactArt.setImageResource(R.drawable.ic_music_note)
                     }
@@ -2972,7 +3205,11 @@ class MediaHubFragment : Fragment() {
         musicTitle.text = entry.title
         musicArtist.text = entry.subtitle
         if (::compactTitle.isInitialized) compactTitle.text = entry.title
-        if (entry.sourceType == MediaSourceType.YT_MUSIC) loadSquareAlbumArt(entry.thumbUrl)
+        if (entry.sourceType == MediaSourceType.YT_MUSIC) {
+            previewMusicEntry = entry
+            loadSquareAlbumArt(entry.thumbUrl)
+            populateUpNextMusicQueue(entry)
+        }
         if (entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) {
             AppConfig.addMediaHistory(requireContext(), entry)
             refreshHistoryShelf(isMusic = entry.sourceType == MediaSourceType.YT_MUSIC)
@@ -3048,6 +3285,7 @@ class MediaHubFragment : Fragment() {
         }
 
         currentPlayingUrl = playUrl
+        applyAdaptiveVideoResolutionCap(allowVariantReload = false)
         player.setMediaSource(mediaSource)
         player.prepare()
         val resumeMs = forcedSeekMs ?: getEntryResumePosition(ctx, entry)
@@ -3061,7 +3299,14 @@ class MediaHubFragment : Fragment() {
 
     private suspend fun playYouTubeOrMusicNative(entry: MediaEntry, audioOnly: Boolean) {
         val ctx = requireContext()
-        val stream = YtExtractor.getPlayableStream(ctx, entry.url, audioOnly = audioOnly, skipUrls = failedStreamUrls)
+        val desiredMaxH = if (audioOnly) 360 else computeDesiredVideoMaxHeight()
+        val stream = YtExtractor.getPlayableStream(
+            ctx,
+            entry.url,
+            audioOnly = audioOnly,
+            skipUrls = failedStreamUrls,
+            maxHeight = desiredMaxH
+        )
         if (stream != null) {
             lastLoadedStream = stream
             playerPanelExpanded = true
@@ -3081,6 +3326,7 @@ class MediaHubFragment : Fragment() {
             }
 
             currentPlayingUrl = entry.url
+            if (!audioOnly) applyAdaptiveVideoResolutionCap(allowVariantReload = false)
             player.setMediaSource(mediaSource)
             player.prepare()
             player.play()
@@ -3096,6 +3342,14 @@ class MediaHubFragment : Fragment() {
         if (!::player.isInitialized) return
         if (player.isPlaying) {
             player.pause()
+        } else if (currentPlayingEntry == null && currentTab == MediaSourceType.YT_MUSIC) {
+            val startTrack = previewMusicEntry
+                ?: AppConfig.getMediaHistory(requireContext(), isMusic = true).firstOrNull()
+                ?: tabCache[MediaSourceType.YT_MUSIC]?.firstOrNull()
+            if (startTrack != null) {
+                playEntry(startTrack)
+                return
+            }
         } else {
             requestMediaAudioFocus()
             player.play()
@@ -3146,13 +3400,17 @@ class MediaHubFragment : Fragment() {
             fsContainer.removeAllViews()
             fsContainer.addView(videoContainer, FrameLayout.LayoutParams(-1, -1))
             fsContainer.isVisible = true
+            applyAdaptiveVideoResolutionCap(allowVariantReload = true)
         } else {
             btnInPlayerFullscreen.setImageResource(R.drawable.ic_fullscreen)
             fsContainer.removeAllViews()
             fsContainer.isVisible = false
             val insertIdx = mediaRoot.indexOfChild(musicControlCard).coerceAtLeast(0)
             mediaRoot.addView(videoContainer, insertIdx, LinearLayout.LayoutParams(-1, AppConfig.dp(requireContext(), 210, false)))
-            mediaRoot.post { updateVideoContainerAspectHeight() }
+            mediaRoot.post {
+                updateVideoContainerAspectHeight()
+                applyAdaptiveVideoResolutionCap(allowVariantReload = true)
+            }
         }
     }
 
@@ -3164,6 +3422,8 @@ class MediaHubFragment : Fragment() {
     override fun onDestroy() {
         super.onDestroy()
         activePlayJob?.cancel()
+        upNextRadioJob?.cancel()
+        pendingResSwitchJob?.cancel()
         kinoBgJob?.cancel()
         feedLoadJob?.cancel()
         suggestJob?.cancel()

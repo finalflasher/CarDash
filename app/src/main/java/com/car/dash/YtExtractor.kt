@@ -76,8 +76,85 @@ data class YtPlayableStream(
     val userAgent: String = TurboNetwork.CHROME_DESKTOP_UA,
     val headers: Map<String, String> = emptyMap(),
     val isHls: Boolean = false,
-    val sourceLabel: String = ""
+    val sourceLabel: String = "",
+    val selectedHeight: Int = 0,
+    val videoVariants: Map<Int, String> = emptyMap()
 )
+
+/**
+ * Multi-signal AI-Generated Music Blocker (Default ON in Settings -> Media).
+ * Blocks Suno, Udio, Riffusion, RVC voice clones, AI Covers, and synthetic AI-music slop channels
+ * while preserving genuine Hindi/Urdu/English songs (e.g. "Suno Na", "Arijit", "Kailash", "Naina").
+ */
+object AiMusicFilter {
+
+    // Explicit AI generator tools & synthetic music tags (Hindi-safe: never matches bare "Suno Na"!)
+    private val explicitAiToolOrTag = Regex(
+        """(?i)(?:""" +
+            """\b(?:suno\s*ai|suno\.ai|suno\.com|suno\s*v[2-9](?:\.\d+)?|suno\s+(?:music|song|track|remix)|udio\s*ai|udio\.com|udio\s+(?:music|song)|riffusion|mubert|boomy\s*ai|aiva\s*ai|soundraw|loudly\s*ai|beatoven\.ai|stable\s*audio|musicgen|audiocraft|producer\.ai|elevenlabs?\s*music|weights\.gg|kits\.ai|lalals|jammable|voicify\.ai|musicfy)\b""" +
+            """|\bmade\s+(?:with|by|in|using)\s+(?:suno|udio|ai|artificial\s+intelligence)\b""" +
+            """|\b(?:created|generated|composed|produced|sung|covered)\s+(?:with|by|using)\s+(?:suno|udio|ai|artificial\s+intelligence)\b""" +
+            """|\b(?:100%\s*ai|fully\s+ai|pure\s+ai)\s*(?:song|music|track|album|vocals?|generated)\b""" +
+            """|\bai[\s\-]+(?:generated(?:\s+(?:song|music|track|audio|vocals?))?|cover|version|remake|remix|song|music|singer|vocals?|voice|ghazal|qawwali|bhajan|rap|lofi|lo\-fi|ballad|melody|mashup|duet|tribute|reimagined|original|ballads|beats|anthem|soundtrack)\b""" +
+            """|\b(?:rvc\s*v?\d+|ai\s*rvc|so\-vits\-svc|voice\s*clone\s*(?:cover|song)?|deepfake\s*(?:song|cover|music|voice)|synthetic\s*(?:vocals?|music|song)|altered\s+or\s+synthetic\s+content)\b""" +
+            """|[\(\[\|#]\s*(?:ai\s*cover|ai\s*song|ai\s*music|ai\s*version|ai\s*generated|ai\s*voice|suno\s*ai|suno|udio|rvc|ai)\s*[\)\]\|\b]""" +
+            """|#(?:sunoai|suno|udio|aimusic|aisong|aicover|aigeneratedmusic|aigeneratedsong)\b""" +
+            """|(?:\|\s*ai|\s-\s*ai)\s*$""" +
+            """)"""
+    )
+
+    // Channel / artist names explicitly branding themselves as AI music factories
+    private val aiChannelRegex = Regex(
+        """(?i)(?:""" +
+            """\b(?:ai[\s\-]+(?:music|songs?|beats?|tunes?|vibes?|records?|studio|studios|melodies?|melody|sounds?|audio|lofi|lo\-fi|ghazals?|bhajans?|qawwali|covers?|singer|artist|band|collective|radio|jukebox|hits?|prod|productions?|labs?|symphony|harmonies|tracks?))\b""" +
+            """|\b(?:music|songs?|beats?|lofi|ghazals?|melodies?|vibes?|covers?)\s+(?:by\s+)?ai\b""" +
+            """|\b(?:suno\s*ai|udio\s*ai|synth\s*ai|neural\s*(?:music|beats|audio|sounds)|bot\s*music|prompt\s*music|ai\s*bollywood|bollywood\s*ai)\b""" +
+            """|(?:^ai\s+|\s+ai$|\s*\(ai\)$|\.ai$)""" +
+            """)"""
+    )
+
+    // Major real-world labels & iconic verified catalogues (protected against heuristic over-blocking,
+    // though explicit "AI Cover / Suno / Udio" in a video title still gets blocked!)
+    private val trustedLabelRegex = Regex(
+        """(?i)\b(?:t\-?series|sony\s*music|zee\s*music|tips\s*(?:official|music|films)|saregama|yrf|yash\s*raj|coke\s*studio|universal\s*music|warner\s*music|atlantic\s*records|vevo|speed\s*records|white\s*hill\s*music|desi\s*melodies|eros\s*now|shemaroo|times\s*music|aditya\s*music|lahari\s*music|think\s*music|junglee\s*music|kalamkaar|gully\s*gang|mass\s*appeal|ishtar\s*music|svf\s*music|panorama\s*music)\b"""
+    )
+
+    // Secondary spam-slop phrasing common on AI-generated Bollywood/Ghazal/Lofi music farms
+    private val slopTitleSignal = Regex(
+        """(?i)(?:\b(?:prompted|ai\s*mood|ai\s*vibe|ai\s*beats|ai\s*chill|ai\s*unplugged|ai\s*acoustic|ai\s*slowed|ai\s*reverb)\b)"""
+    )
+
+    fun isLikelyAiMusic(title: String, subtitle: String): Boolean {
+        val cleanTitle = title.trim()
+        val cleanSub = subtitle.trim()
+        if (cleanTitle.isEmpty() && cleanSub.isEmpty()) return false
+
+        // 1. Explicit AI tools / tags / AI Cover in title or channel -> always block
+        if (explicitAiToolOrTag.containsMatchIn(cleanTitle)) return true
+        if (explicitAiToolOrTag.containsMatchIn(cleanSub)) return true
+
+        // 2. Trusted major label -> never falsely block on channel heuristics
+        if (trustedLabelRegex.containsMatchIn(cleanSub)) return false
+
+        // 3. AI music factory channel name
+        if (aiChannelRegex.containsMatchIn(cleanSub)) return true
+
+        // 4. Secondary AI slop signals in title
+        if (slopTitleSignal.containsMatchIn(cleanTitle)) return true
+
+        return false
+    }
+
+    fun filterEntries(ctx: Context, entries: List<MediaEntry>, isMusic: Boolean): List<MediaEntry> {
+        if (!isMusic || !AppConfig.isBlockAiMusicEnabled(ctx) || entries.isEmpty()) return entries
+        val kept = entries.filterNot { isLikelyAiMusic(it.title, it.subtitle) }
+        val blocked = entries.size - kept.size
+        if (blocked > 0) {
+            Log.i("VektorAI", "Blocked $blocked AI-generated music track(s) out of ${entries.size}")
+        }
+        return kept
+    }
+}
 
 object YtExtractor {
 
@@ -700,7 +777,8 @@ object YtExtractor {
         }
         val authed = (plJson != null || libJson != null || homeJson != null || likedJson != null) &&
             (tracks.isNotEmpty() || playlists.size > 1 || likedTracks.isNotEmpty())
-        PersonalizedFeed(playlists = playlists.take(24), items = tracks.take(32), isPersonalized = authed)
+        val cleanTracks = AiMusicFilter.filterEntries(ctx, tracks, isMusic = true)
+        PersonalizedFeed(playlists = playlists.take(24), items = cleanTracks.take(32), isPersonalized = authed)
     }
 
     /**
@@ -752,7 +830,8 @@ object YtExtractor {
         } else {
             parseYouTubeEntriesAndPlaylists(json, entries, dummyPl, seenVids, seenBids)
         }
-        return entries.take(50)
+        val filtered = AiMusicFilter.filterEntries(ctx, entries, isMusic = isMusic)
+        return filtered.take(50)
     }
 
     fun init(ctx: Context? = null) {
@@ -986,9 +1065,9 @@ object YtExtractor {
         val filter = if (isMusic) listOf("music_songs") else listOf("videos")
         val extractor = ServiceList.YouTube.getSearchExtractor(query, filter, "")
         extractor.fetchPage()
-        extractor.initialPage.items
+        val rawResults = extractor.initialPage.items
             .filterIsInstance<StreamInfoItem>()
-            .take(18)
+            .take(28)
             .map { item ->
                 val vid = extractVideoId(item.url).orEmpty()
                 val durMs = if (item.duration > 0L) item.duration * 1000L else 0L
@@ -1004,6 +1083,7 @@ object YtExtractor {
                     durationLabel = durLbl
                 )
             }
+        AiMusicFilter.filterEntries(ctx, rawResults, isMusic = isMusic).take(18)
     }
 
     suspend fun fetchRelatedSongs(ctx: Context, ytUrl: String, isMusic: Boolean): List<MediaEntry> =
@@ -1011,9 +1091,9 @@ object YtExtractor {
             init(ctx)
             try {
                 val info = StreamInfo.getInfo(ServiceList.YouTube, ytUrl)
-                info.relatedItems
+                val rawRelated = info.relatedItems
                     .filterIsInstance<StreamInfoItem>()
-                    .take(12)
+                    .take(22)
                     .map { item ->
                         val vid = extractVideoId(item.url).orEmpty()
                         val durMs = if (item.duration > 0L) item.duration * 1000L else 0L
@@ -1029,6 +1109,7 @@ object YtExtractor {
                             durationLabel = durLbl
                         )
                     }
+                AiMusicFilter.filterEntries(ctx, rawRelated, isMusic = isMusic).take(14)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1040,7 +1121,8 @@ object YtExtractor {
         ctx: Context,
         videoId: String,
         audioOnly: Boolean,
-        skipUrls: Set<String>
+        skipUrls: Set<String>,
+        maxHeight: Int = 720
     ): YtPlayableStream? {
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val visitorData = getVisitorData()
@@ -1123,14 +1205,14 @@ object YtExtractor {
                         val streaming = root.optJSONObject("streamingData") ?: return@use
 
                         val hls = streaming.optString("hlsManifestUrl", "")
-                        if (c.preferHlsFirst && hls.isNotBlank()) {
+                        // Prefer adaptive HLS first for video playback so ExoPlayer dynamically adapts 360p/480p/720p/1080p seamlessly!
+                        if (!audioOnly && hls.isNotBlank()) {
                             candidates.add(YtPlayableStream(videoUrl = hls, userAgent = c.userAgent, isHls = true, sourceLabel = "${c.name}:HLS"))
                         }
 
                         var bestAudioUrl = ""
                         var bestAudioScore = -1
-                        var bestVideoUrl = ""
-                        var bestVideoScore = -1
+                        val variantsByHeight = LinkedHashMap<Int, Pair<Int, String>>() // height -> (codecScore, url)
                         val adaptive = streaming.optJSONArray("adaptiveFormats")
                         if (adaptive != null) {
                             for (i in 0 until adaptive.length()) {
@@ -1147,43 +1229,74 @@ object YtExtractor {
                                     }
                                 } else if (!audioOnly && mime.startsWith("video/")) {
                                     val h = f.optInt("height", 0)
-                                    if (h in 360..1080) {
-                                        val h264Bonus = if (mime.contains("avc1") || mime.contains("mp4")) 1000 else 0
-                                        val resScore = (if (h == 720) 900 else if (h == 1080) 800 else h) + h264Bonus
-                                        if (resScore > bestVideoScore) {
-                                            bestVideoScore = resScore
-                                            bestVideoUrl = u
+                                    if (h in 240..1080) {
+                                        val h264Score = (if (mime.contains("avc1") || mime.contains("mp4")) 10_000_000 else 0) + br
+                                        val existing = variantsByHeight[h]
+                                        if (existing == null || h264Score > existing.first) {
+                                            variantsByHeight[h] = h264Score to u
                                         }
                                     }
                                 }
                             }
                         }
 
+                        val cleanVariants = variantsByHeight.mapValues { it.value.second }
+                        val targetCap = maxHeight.coerceIn(360, 1080)
+                        val chosenHeight = cleanVariants.keys.filter { it <= targetCap }.maxOrNull()
+                            ?: cleanVariants.keys.minOrNull()
+                            ?: 0
+                        val bestVideoUrl = cleanVariants[chosenHeight].orEmpty()
+
                         if (audioOnly && bestAudioUrl.isNotBlank()) {
                             candidates.add(YtPlayableStream(videoUrl = bestAudioUrl, userAgent = c.userAgent, sourceLabel = "${c.name}:Audio"))
                         } else if (!audioOnly && bestVideoUrl.isNotBlank() && bestAudioUrl.isNotBlank()) {
-                            candidates.add(YtPlayableStream(videoUrl = bestVideoUrl, audioUrl = bestAudioUrl, userAgent = c.userAgent, sourceLabel = "${c.name}:Adaptive"))
+                            candidates.add(
+                                YtPlayableStream(
+                                    videoUrl = bestVideoUrl,
+                                    audioUrl = bestAudioUrl,
+                                    userAgent = c.userAgent,
+                                    sourceLabel = "${c.name}:${chosenHeight}p",
+                                    selectedHeight = chosenHeight,
+                                    videoVariants = cleanVariants
+                                )
+                            )
                         }
 
                         val formats = streaming.optJSONArray("formats")
                         if (formats != null && formats.length() > 0) {
                             var bestMuxUrl = ""
                             var bestH = -1
+                            var fallbackMuxUrl = ""
+                            var fallbackH = Int.MAX_VALUE
                             for (i in 0 until formats.length()) {
                                 val f = formats.getJSONObject(i)
                                 val u = f.optString("url", "")
                                 val h = f.optInt("height", 0)
-                                if (u.isNotBlank() && h >= bestH) {
+                                if (u.isBlank()) continue
+                                if (h in 1..targetCap && h >= bestH) {
                                     bestH = h
                                     bestMuxUrl = u
                                 }
+                                if (h > 0 && h < fallbackH) {
+                                    fallbackH = h
+                                    fallbackMuxUrl = u
+                                }
                             }
-                            if (bestMuxUrl.isNotBlank()) {
-                                candidates.add(YtPlayableStream(videoUrl = bestMuxUrl, userAgent = c.userAgent, sourceLabel = "${c.name}:Muxed"))
+                            val pickedMux = bestMuxUrl.ifBlank { fallbackMuxUrl }
+                            val pickedH = if (bestMuxUrl.isNotBlank()) bestH else if (fallbackH < Int.MAX_VALUE) fallbackH else 0
+                            if (pickedMux.isNotBlank()) {
+                                candidates.add(
+                                    YtPlayableStream(
+                                        videoUrl = pickedMux,
+                                        userAgent = c.userAgent,
+                                        sourceLabel = "${c.name}:Muxed${if (pickedH > 0) " ${pickedH}p" else ""}",
+                                        selectedHeight = pickedH
+                                    )
+                                )
                             }
                         }
 
-                        if (!c.preferHlsFirst && hls.isNotBlank()) {
+                        if (audioOnly && hls.isNotBlank()) {
                             candidates.add(YtPlayableStream(videoUrl = hls, userAgent = c.userAgent, isHls = true, sourceLabel = "${c.name}:HLS"))
                         }
                     }
@@ -1288,14 +1401,16 @@ object YtExtractor {
         ctx: Context,
         ytUrl: String,
         audioOnly: Boolean,
-        skipUrls: Set<String> = emptySet()
+        skipUrls: Set<String> = emptySet(),
+        maxHeight: Int = 720
     ): YtPlayableStream? = withContext(Dispatchers.IO) {
         init(ctx)
         val videoId = extractVideoId(ytUrl)
-        Log.i(TAG, "Resolving videoId=$videoId audioOnly=$audioOnly skipCount=${skipUrls.size}")
+        val capH = maxHeight.coerceIn(360, 1080)
+        Log.i(TAG, "Resolving videoId=$videoId audioOnly=$audioOnly maxHeight=${capH}p skipCount=${skipUrls.size}")
 
         if (!videoId.isNullOrBlank()) {
-            fetchViaInnertube(ctx, videoId, audioOnly, skipUrls)?.let { return@withContext it }
+            fetchViaInnertube(ctx, videoId, audioOnly, skipUrls, capH)?.let { return@withContext it }
         }
 
         try {
@@ -1323,17 +1438,31 @@ object YtExtractor {
                     if (vs.height > 0) return vs.height
                     return vs.resolution?.filter(Char::isDigit)?.toIntOrNull() ?: 0
                 }
-                val bestVideoOnly = info.videoOnlyStreams
-                    .filter { !it.content.isNullOrBlank() && streamHeight(it) in 360..1080 }
-                    .sortedByDescending {
-                        val h = streamHeight(it)
-                        val pref = if (h == 720) 1000 else if (h == 1080) 900 else h
-                        pref + if (it.format?.mimeType?.contains("mp4") == true) 200 else 0
+                val npeVariants = LinkedHashMap<Int, Pair<Int, String>>()
+                info.videoOnlyStreams.forEach { vs ->
+                    val u = vs.content
+                    val h = streamHeight(vs)
+                    if (!u.isNullOrBlank() && h in 240..1080) {
+                        val score = (if (vs.format?.mimeType?.contains("mp4") == true) 10_000_000 else 0) + vs.bitrate
+                        val cur = npeVariants[h]
+                        if (cur == null || score > cur.first) npeVariants[h] = score to u
                     }
-                    .firstOrNull()?.content
+                }
+                val npeMap = npeVariants.mapValues { it.value.second }
+                val npeH = npeMap.keys.filter { it <= capH }.maxOrNull() ?: npeMap.keys.minOrNull() ?: 0
+                val bestVideoOnly = npeMap[npeH]
                 if (!bestVideoOnly.isNullOrBlank() && !bestAudio.isNullOrBlank()) {
                     val ua = inferUserAgentForUrl(bestVideoOnly)
-                    npCandidates.add(0, YtPlayableStream(videoUrl = bestVideoOnly, audioUrl = bestAudio, userAgent = ua, sourceLabel = "NPE:Adaptive"))
+                    npCandidates.add(
+                        YtPlayableStream(
+                            videoUrl = bestVideoOnly,
+                            audioUrl = bestAudio,
+                            userAgent = ua,
+                            sourceLabel = "NPE:${npeH}p",
+                            selectedHeight = npeH,
+                            videoVariants = npeMap
+                        )
+                    )
                 }
 
                 val muxed = info.videoStreams

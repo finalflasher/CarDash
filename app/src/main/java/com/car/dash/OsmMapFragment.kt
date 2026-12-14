@@ -723,10 +723,14 @@ class OsmMapFragment : Fragment(), LocationListener {
             ellipsize = TextUtils.TruncateAt.END
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus && text.isNullOrBlank()) showRecentPlacesDropdown()
+                if (hasFocus) {
+                    val q = text?.toString().orEmpty().trim()
+                    if (q.isEmpty()) showRecentPlacesDropdown() else schedulePlaceSuggestions(q)
+                }
             }
             setOnClickListener {
-                if (text.isNullOrBlank()) showRecentPlacesDropdown()
+                val q = text?.toString().orEmpty().trim()
+                if (q.isEmpty()) showRecentPlacesDropdown() else schedulePlaceSuggestions(q)
             }
             setOnEditorActionListener { v, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
@@ -2001,7 +2005,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let destCoord = $initDestJs;
                 let lastLat = $currentLat, lastLon = $currentLon, lastBearing = $currentBearing;
                 let presetZoom = $initZoom, presetPitch = $initPitch;
-                let userExploring = false, relockTimer = null;
+                let userExploring = false, isOverviewLock = false, relockTimer = null;
                 let trafficVisible = $trafficOn;
                 let pendingRouteGeoJson = $initRouteJson;
 
@@ -2028,20 +2032,21 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
 
                 function buildShadowQuad(halfW, halfL) {
-                  const sw = halfW * 1.12, sl = halfL * 1.08;
-                  const y = 0.025;
-                  const pts = [
-                    [-sw, y, -sl], [sw, y, -sl], [sw, y, sl],
-                    [-sw, y, -sl], [sw, y, sl], [-sw, y, sl]
+                  // Generous penumbra quad with normalized UV [-1, 1] stored in a_norm.xz for soft elliptical radial fade
+                  const sw = halfW * 1.48, sl = halfL * 1.38;
+                  const y = 0.022;
+                  const verts = [
+                    [-sw, y, -sl, -1, -1], [ sw, y, -sl,  1, -1], [ sw, y,  sl,  1,  1],
+                    [-sw, y, -sl, -1, -1], [ sw, y,  sl,  1,  1], [-sw, y,  sl, -1,  1]
                   ];
-                  const out = new Float32Array(pts.length * 10);
+                  const out = new Float32Array(verts.length * 10);
                   let o = 0;
-                  for (const pt of pts) {
-                    out[o++]=pt[0]; out[o++]=pt[1]; out[o++]=pt[2];
-                    out[o++]=0; out[o++]=1; out[o++]=0;
+                  for (const v of verts) {
+                    out[o++]=v[0]; out[o++]=v[1]; out[o++]=v[2];
+                    out[o++]=v[3]; out[o++]=1.0;  out[o++]=v[4];
                     out[o++]=0.02; out[o++]=0.04; out[o++]=0.08; out[o++]=1.0;
                   }
-                  return { data: out, count: pts.length };
+                  return { data: out, count: verts.length };
                 }
 
                 function buildArrowTriangles(paintRgb, isStock) {
@@ -2168,10 +2173,21 @@ class OsmMapFragment : Fragment(), LocationListener {
                     const fs = `
                       precision highp float;
                       uniform float u_alpha;
+                      uniform float u_is_shadow;
                       varying vec3 v_norm;
                       varying vec3 v_col;
                       varying float v_em;
                       void main() {
+                        if (u_is_shadow > 0.5) {
+                          vec2 uv = vec2(v_norm.x, v_norm.z);
+                          float d = length(uv);
+                          if (d >= 1.0) discard;
+                          float core = smoothstep(0.76, 0.18, d);
+                          float penumbra = smoothstep(1.0, 0.12, d);
+                          float a = (core * 0.40 + penumbra * 0.22) * u_alpha;
+                          gl_FragColor = vec4(0.02, 0.04, 0.08, a);
+                          return;
+                        }
                         vec3 n = normalize(v_norm);
                         if (!gl_FrontFacing) n = -n;
                         vec3 sunDir = normalize(vec3(0.38, 0.85, -0.36));
@@ -2199,6 +2215,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     this.aEm = gl.getAttribLocation(this.program, 'a_em');
                     this.uMvp = gl.getUniformLocation(this.program, 'u_mvp');
                     this.uAlpha = gl.getUniformLocation(this.program, 'u_alpha');
+                    this.uIsShadow = gl.getUniformLocation(this.program, 'u_is_shadow');
                     this.bodyVbo = gl.createBuffer();
                     this.shadowVbo = gl.createBuffer();
                     this.hasVao = (typeof gl.createVertexArray === 'function');
@@ -2274,12 +2291,13 @@ class OsmMapFragment : Fragment(), LocationListener {
                     gl.disable(gl.STENCIL_TEST);
                     gl.disable(gl.CULL_FACE);
 
-                    // Pass 1: Soft translucent ground contact shadow under tires
+                    // Pass 1: Soft feathered elliptical ground contact shadow under tires
                     if (carShadowData && carShadowVertCount > 0) {
                       gl.enable(gl.BLEND);
                       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                       gl.depthMask(false);
-                      gl.uniform1f(this.uAlpha, 0.42);
+                      gl.uniform1f(this.uIsShadow, 1.0);
+                      gl.uniform1f(this.uAlpha, currentDarkStyle ? 0.92 : 0.78);
                       if (this.hasVao) {
                         gl.bindVertexArray(this.shadowVao);
                       } else {
@@ -2291,6 +2309,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     // Pass 2: Solid 3D car body mesh with crisp depth buffer & zero jitter
                     gl.disable(gl.BLEND);
                     gl.depthMask(true);
+                    gl.uniform1f(this.uIsShadow, 0.0);
                     gl.uniform1f(this.uAlpha, 1.0);
                     if (this.hasVao) {
                       gl.bindVertexArray(this.bodyVao);
@@ -2306,12 +2325,25 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                 function attachCustomLayers() {
                   const layers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : [];
-                  let firstSymbolId = undefined;
-                  for (const l of layers) {
-                    if (l.type === 'symbol') { firstSymbolId = l.id; break; }
+                  // Find the first label symbol layer AFTER all road, bridge, railway, and building geometry layers!
+                  // Previously matching the first symbol hit water_name / road_one_way_arrow UNDER roads & buildings,
+                  // hiding both the Google Traffic overlay and the traffic-colored navigation route.
+                  let lastGeomIdx = -1;
+                  for (let i = 0; i < layers.length; i++) {
+                    const l = layers[i];
+                    if (l.type !== 'symbol' && !(l.id && l.id.indexOf('boundary') !== -1)) {
+                      lastGeomIdx = i;
+                    }
+                  }
+                  let labelInsertBeforeId = undefined;
+                  for (let i = lastGeomIdx + 1; i < layers.length; i++) {
+                    if (layers[i].type === 'symbol') {
+                      labelInsertBeforeId = layers[i].id;
+                      break;
+                    }
                   }
 
-                  // 1. Live Google Traffic pure transparent overlay (ZERO Google text labels; OpenFreeMap upright labels stay ON TOP!)
+                  // 1. Live Google Traffic pure transparent overlay (ON TOP of roads/bridges/buildings; OpenFreeMap upright labels stay ON TOP!)
                   if (!map.getSource('google-traffic')) {
                     map.addSource('google-traffic', {
                       type: 'raster',
@@ -2329,8 +2361,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                       type: 'raster',
                       source: 'google-traffic',
                       layout: { visibility: trafficVisible ? 'visible' : 'none' },
-                      paint: { 'raster-opacity': 0.90 }
-                    }, firstSymbolId);
+                      paint: { 'raster-opacity': 0.92 }
+                    }, labelInsertBeforeId);
                   }
 
                   // 2. Real-Time Traffic-Colored Navigation Route Layer (Blue / Yellow / Orange / Red segments)
@@ -2341,15 +2373,22 @@ class OsmMapFragment : Fragment(), LocationListener {
                       type: 'line',
                       source: 'vektor-route',
                       layout: { 'line-join': 'round', 'line-cap': 'round' },
-                      paint: { 'line-color': currentDarkStyle ? '#0f172a' : '#ffffff', 'line-width': 11, 'line-opacity': 0.88 }
-                    }, firstSymbolId);
+                      paint: {
+                        'line-color': currentDarkStyle ? '#0f172a' : '#ffffff',
+                        'line-width': ['interpolate', ['linear'], ['zoom'], 8, 7.5, 13, 10.5, 17, 13.5],
+                        'line-opacity': 0.92
+                      }
+                    }, labelInsertBeforeId);
                     map.addLayer({
                       id: 'vektor-route-line',
                       type: 'line',
                       source: 'vektor-route',
                       layout: { 'line-join': 'round', 'line-cap': 'round' },
-                      paint: { 'line-color': ['coalesce', ['get', 'color'], '#1A73E8'], 'line-width': 7.5 }
-                    }, firstSymbolId);
+                      paint: {
+                        'line-color': ['coalesce', ['get', 'color'], '#1A73E8'],
+                        'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4.8, 13, 7.2, 17, 9.2]
+                      }
+                    }, labelInsertBeforeId);
                   }
 
                   // 3. Road-Plane 3D WebGL Car Layer (Float64 MVP)
@@ -2380,8 +2419,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                 };
 
                 function scheduleRelock() {
+                  if (isOverviewLock) return;
                   if (relockTimer) clearTimeout(relockTimer);
                   relockTimer = setTimeout(() => {
+                    if (isOverviewLock) return;
                     userExploring = false;
                     map.easeTo({ center: [lastLon, lastLat], bearing: lastBearing, zoom: presetZoom, pitch: presetPitch, duration: 650 });
                   }, 3500);
@@ -2390,7 +2431,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   map.on(ev, (e) => { if (e && e.originalEvent) { userExploring = true; if (relockTimer) clearTimeout(relockTimer); } });
                 });
                 ['dragend', 'rotateend', 'pitchend', 'zoomend'].forEach(ev => {
-                  map.on(ev, (e) => { if (e && e.originalEvent) scheduleRelock(); });
+                  map.on(ev, (e) => { if (e && e.originalEvent && !isOverviewLock) scheduleRelock(); });
                 });
 
                 window.setTrafficVisible = function(on) {
@@ -2403,15 +2444,49 @@ class OsmMapFragment : Fragment(), LocationListener {
                   pendingRouteGeoJson = geojsonObj || { type: 'FeatureCollection', features: [] };
                   const src = map.getSource('vektor-route');
                   if (src) src.setData(pendingRouteGeoJson);
+                  map.triggerRepaint();
                 };
                 window.clearTrafficRoute = function() {
                   pendingRouteGeoJson = { type: 'FeatureCollection', features: [] };
                   const src = map.getSource('vektor-route');
                   if (src) src.setData(pendingRouteGeoJson);
                   destCoord = null;
+                  isOverviewLock = false;
+                  userExploring = false;
                   if (destMarker) { destMarker.remove(); destMarker = null; }
+                  map.triggerRepaint();
+                };
+                window.showRouteOverview = function(minLon, minLat, maxLon, maxLat) {
+                  isOverviewLock = true;
+                  userExploring = true;
+                  if (relockTimer) clearTimeout(relockTimer);
+                  try {
+                    const spanLon = Math.max(Math.abs(maxLon - minLon), 0.004);
+                    const spanLat = Math.max(Math.abs(maxLat - minLat), 0.004);
+                    const padLon = spanLon * 0.08;
+                    const padLat = spanLat * 0.08;
+                    map.fitBounds(
+                      [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
+                      { padding: { top: 115, bottom: 95, left: 60, right: 60 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 750 }
+                    );
+                  } catch (e) {
+                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 700 });
+                  }
+                  map.triggerRepaint();
+                };
+                window.resumeChaseCamera = function(z, p, lat, lon, bearing) {
+                  isOverviewLock = false;
+                  userExploring = false;
+                  if (relockTimer) clearTimeout(relockTimer);
+                  if (typeof z === 'number') presetZoom = z;
+                  if (typeof p === 'number') presetPitch = p;
+                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
+                  if (typeof bearing === 'number') lastBearing = bearing;
+                  map.easeTo({ center: [lastLon, lastLat], zoom: presetZoom, pitch: presetPitch, bearing: lastBearing, duration: 650 });
+                  map.triggerRepaint();
                 };
                 window.applyCamPreset = function(z, p, lat, lon) {
+                  isOverviewLock = false;
                   presetZoom = z; presetPitch = p;
                   if (typeof lat === 'number') { lastLat = lat; lastLon = lon; }
                   userExploring = false;
@@ -2422,7 +2497,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 window.updateCarLocation = function(lat, lon, bearing) {
                   lastLat = lat; lastLon = lon;
                   if (typeof bearing === 'number') lastBearing = bearing;
-                  if (!userExploring) {
+                  if (!userExploring && !isOverviewLock) {
                     map.easeTo({ center: [lon, lat], bearing: lastBearing, duration: 650 });
                   }
                   map.triggerRepaint();
@@ -2431,7 +2506,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                   destCoord = [lon, lat];
                   if (destMarker) destMarker.remove();
                   destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(destCoord).addTo(map);
-                  map.flyTo({ center: [lon, lat], zoom: 16.5, pitch: 50, duration: 900 });
+                  map.flyTo({ center: [lon, lat], zoom: 16.0, pitch: 38, duration: 850 });
+                };
+                window.setDestPin = function(lat, lon) {
+                  destCoord = [lon, lat];
+                  if (destMarker) destMarker.remove();
+                  destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(destCoord).addTo(map);
                 };
               </script>
             </body>
@@ -2889,9 +2969,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                     previewCard.isVisible = true
                     selectPreviewRoute(0)
                     try {
-                        val allPts = routes.flatMap { it.points } + origin
+                        val allPts = routes.flatMap { it.points } + origin + destPt
                         val bb = BoundingBox.fromGeoPointsSafe(allPts)
                         mapView.zoomToBoundingBox(bb.increaseByScale(1.25f), true)
+                        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
+                            webMapView?.evaluateJavascript(
+                                "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
+                                    "window.showRouteOverview && window.showRouteOverview(${bb.lonWest}, ${bb.latSouth}, ${bb.lonEast}, ${bb.latNorth});",
+                                null
+                            )
+                        }
                     } catch (_: Exception) {
                         mapView.controller.animateTo(destPt)
                     }
@@ -3025,6 +3112,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
         mapView.controller.setZoom(initZoom)
         mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
+        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
+            val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
+            val ofmPitch = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg.coerceIn(0f, 60f) else 0f
+            val ofmZoom = (initZoom - 0.6).coerceIn(14.0, 19.0)
+            webMapView?.evaluateJavascript(
+                "window.resumeChaseCamera && window.resumeChaseCamera($ofmZoom, $ofmPitch, $currentLat, $currentLon, $currentBearing);",
+                null
+            )
+        }
 
         lastBroadcastEtaMin = route.totalDurMin
         (activity as? MainActivity)?.updateNavigationEta(route.totalDurMin, route.destName)
@@ -3045,9 +3141,19 @@ class OsmMapFragment : Fragment(), LocationListener {
             mapView.setMapCenterOffset(0, 0)
             mapView.mapOrientation = 0f
             try {
-                val pts = route.points + GeoPoint(currentLat, currentLon)
+                val pts = route.points + GeoPoint(currentLat, currentLon) + route.destPoint
                 val bb = BoundingBox.fromGeoPointsSafe(pts)
                 mapView.zoomToBoundingBox(bb.increaseByScale(1.24f), true)
+                if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
+                    val pushRouteJs = if (lastTrafficRouteGeoJson.isNotBlank()) {
+                        "window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);"
+                    } else ""
+                    webMapView?.evaluateJavascript(
+                        pushRouteJs +
+                            "window.showRouteOverview && window.showRouteOverview(${bb.lonWest}, ${bb.latSouth}, ${bb.lonEast}, ${bb.latNorth});",
+                        null
+                    )
+                }
             } catch (_: Exception) {
                 mapView.controller.setZoom(13.0)
                 mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
@@ -3063,6 +3169,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
             if (currentSpeedKmh >= 4) mapView.mapOrientation = -currentBearing
             mapView.invalidate()
+            if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
+                val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
+                val ofmPitch = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg.coerceIn(0f, 60f) else 0f
+                val ofmZoom = (initZoom - 0.6).coerceIn(14.0, 19.0)
+                webMapView?.evaluateJavascript(
+                    "window.resumeChaseCamera && window.resumeChaseCamera($ofmZoom, $ofmPitch, $currentLat, $currentLon, $currentBearing);",
+                    null
+                )
+            }
         }
     }
 

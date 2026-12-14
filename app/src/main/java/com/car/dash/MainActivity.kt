@@ -823,6 +823,27 @@ class MainActivity : AppCompatActivity() {
 
         // ---- TAB 3: MEDIA & SYSTEM ----
         fun renderMediaSystemTab() {
+            val musicFilterCard = addCard(rightPane, "Music & Audio Filters")
+            addToggle(
+                musicFilterCard,
+                "Block AI-Generated Songs (Suno / Udio / AI Covers)",
+                AppConfig.isBlockAiMusicEnabled(ctx)
+            ) { on ->
+                AppConfig.setBlockAiMusicEnabled(ctx, on)
+                mediaFragment()?.onAiMusicFilterChanged()
+                Toast.makeText(
+                    ctx,
+                    if (on) "AI Music Blocker ON" else "AI Music Blocker OFF",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            musicFilterCard.addView(TextView(ctx).apply {
+                text = "Filters Suno, Udio, AI voice clones & synthetic tracks across Music feed, search, radio & playlists."
+                textSize = 11.5f
+                setTextColor(p.textSecondary)
+                setPadding(0, 2, 0, 2)
+            })
+
             val kinoCard = addCard(rightPane, "Kino Movie Library")
             val kinoInput = EditText(ctx).apply {
                 setText(AppConfig.getKinoAlbumUrl(ctx))
