@@ -1,7 +1,8 @@
-### What's New in Vektor v3.5.0
-- **Kino TV-Grade Posters, Season Posters & Official Episode Titles**: Ported Kino TV's smart poster waterfall (IMDb + TVMaze + iTunes + Wikipedia `pilicense=any` + Wikidata `P345` IMDb bridge), official Season posters, real Episode titles & thumbnails, Story-Themed fallback posters, and clean duration-only cards (zero `WEB-DL`/`1080p` format clutter).
-- **Per-Tab Scroll & Drill-Down Memory**: Music, YouTube, and Kino now remember your exact scroll position (and open Kino Series/Season) when switching tabs — tap the already-active tab again to jump back to top.
-- **India / Ghaziabad–NCR 3-Layer Speed Camera Detector**: Combines built-in Ghaziabad (16 roads) + Delhi–Meerut Expressway / Delhi Ring Road / Noida / Yamuna / EPE camera zones, live OpenStreetMap (`highway=speed_camera`) sync, and a 1-tap `Pin Cam` button on Maps with 500m visual HUD & voice alerts.
-- **1-Tap Nearby CNG Pump Finder**: Instantly find & navigate to the nearest IGL / Adani / GAIL CNG stations right from the map bar.
-- **Kino Web Series Last-15s Up Next + Long-Press Remove**: Hands-free auto-play Up Next capsule with official next episode title in the final 15 seconds, plus long-press Continue Watching cards to remove them cleanly.
-- **Mini Resettable Trip Meter & Auto-Resume Media**: Live Trip km / Avg Speed / Drive Time pill on Maps (persisted across restarts) and optional Auto-Resume Last Media toggle in Settings.
+# Vektor v3.6.0
+
+## What's New
+- **Single Unified Map Engine (OpenFreeMap)**: Removed Google Road, Google Satellite, and the `osmdroid` dependency (~2,500+ lines of dual-engine bloat removed for faster startup, lower RAM, and smaller APK).
+- **Performance Mode (2D Top-Down) vs 3D Toggle (Default ON = 2D)**: Map opens strictly top-down (`pitch: 0`, tilt locked off, 3D buildings hidden, lighter WebGL load) for smooth FPS on Android 9 headunits. Toggle `2D / 3D` directly on the map bar or in Navigation Settings to enable 3D buildings & tilted chase camera anytime.
+- **Liquid Glass & Blur Completely Removed**: Removed all Liquid Glass drawables, real-time backdrop bitmap blur loops, and blur sliders for noticeably snappier UI rendering.
+- **Minimalist Modern Material You UI + 6 Color Palettes**: Crisp hairline-bordered tonal surfaces and 6 curated automotive palettes (Cobalt Blue, Emerald Mint, Sunset Amber, Crimson GT, Violet Dusk, OLED Mono) with tailored Dark & Light themes.
+- **Keep Screen Always On**: Prevents headunit/tablet sleep while driving.

@@ -1,23 +1,11 @@
 package com.car.dash
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorFilter
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
-import android.os.Build
-import android.view.View
 import android.view.Window
-import android.view.WindowManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -33,22 +21,16 @@ enum class ThemeMode(val id: Int, val label: String) {
     }
 }
 
-enum class VisualStyle(val id: Int, val label: String) {
-    MATERIAL_YOU(0, "Material You"),
-    LIQUID_GLASS(1, "Liquid Glass");
+enum class ColorPalette(val id: Int, val label: String, val swatchHex: Int) {
+    COBALT_BLUE(0, "Cobalt Blue", 0xFF3B82F6.toInt()),
+    EMERALD_MINT(1, "Emerald Mint", 0xFF10B981.toInt()),
+    SUNSET_AMBER(2, "Sunset Amber", 0xFFF59E0B.toInt()),
+    CRIMSON_GT(3, "Crimson GT", 0xFFEF4444.toInt()),
+    VIOLET_DUSK(4, "Violet Dusk", 0xFF8B5CF6.toInt()),
+    OLED_MONO(5, "OLED Mono", 0xFFE2E8F0.toInt());
 
     companion object {
-        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: MATERIAL_YOU
-    }
-}
-
-enum class MapProvider(val id: Int, val label: String) {
-    GOOGLE_TRAFFIC(2, "Google Road"),
-    GOOGLE_SATELLITE(3, "Google Satellite"),
-    OPEN_FREE_MAP(4, "OpenFreeMap 3D");
-
-    companion object {
-        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: GOOGLE_TRAFFIC
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: COBALT_BLUE
     }
 }
 
@@ -93,7 +75,6 @@ data class RecentPlace(
 
 data class Palette(
     val isDark: Boolean,
-    val isGlass: Boolean,
     val bgRoot: Int,
     val surface: Int,
     val surfaceContainer: Int,
@@ -101,94 +82,17 @@ data class Palette(
     val onPrimary: Int,
     val textPrimary: Int,
     val textSecondary: Int,
-    val outline: Int,
-    val highlight: Int
+    val outline: Int
 )
-
-/**
- * Shared holder for the live downscaled + blurred backdrop bitmap behind Liquid Glass overlays.
- */
-class GlassBackdropState {
-    @Volatile var blurredBitmap: Bitmap? = null
-    @Volatile var sourceWidth: Int = 1
-    @Volatile var sourceHeight: Int = 1
-    @Volatile var anchorScreenX: Int = 0
-    @Volatile var anchorScreenY: Int = 0
-}
-
-/**
- * Real optical frosted Liquid Glass Drawable:
- * Crops & draws the live blurred backdrop directly behind the host view (works on API 28..34!),
- * then overlays the translucent frosted tint, specular rim border, and top glass sheen.
- */
-class FrostedGlassDrawable(
-    private val hostView: View,
-    private val backdrop: GlassBackdropState,
-    private val tintDrawable: Drawable,
-    private val radiusPx: Float
-) : Drawable() {
-
-    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val clipPath = Path()
-    private val dstRectF = RectF()
-    private val srcRect = Rect()
-    private val viewLoc = IntArray(2)
-
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        if (b.width() <= 0 || b.height() <= 0) return
-
-        val bmp = backdrop.blurredBitmap
-        if (bmp != null && !bmp.isRecycled && backdrop.sourceWidth > 0 && backdrop.sourceHeight > 0) {
-            hostView.getLocationInWindow(viewLoc)
-            val relX = (viewLoc[0] - backdrop.anchorScreenX).toFloat()
-            val relY = (viewLoc[1] - backdrop.anchorScreenY).toFloat()
-            val sx = bmp.width.toFloat() / backdrop.sourceWidth.toFloat()
-            val sy = bmp.height.toFloat() / backdrop.sourceHeight.toFloat()
-
-            val left = (relX * sx).toInt().coerceIn(0, bmp.width - 1)
-            val top = (relY * sy).toInt().coerceIn(0, bmp.height - 1)
-            val right = ((relX + b.width()) * sx).roundToInt().coerceIn(left + 1, bmp.width)
-            val bottom = ((relY + b.height()) * sy).roundToInt().coerceIn(top + 1, bmp.height)
-
-            srcRect.set(left, top, right, bottom)
-            dstRectF.set(b)
-
-            val save = canvas.save()
-            clipPath.reset()
-            clipPath.addRoundRect(dstRectF, radiusPx, radiusPx, Path.Direction.CW)
-            canvas.clipPath(clipPath)
-            canvas.drawBitmap(bmp, srcRect, b, bmpPaint)
-            canvas.restoreToCount(save)
-        }
-
-        tintDrawable.bounds = b
-        tintDrawable.draw(canvas)
-    }
-
-    override fun setAlpha(alpha: Int) {
-        bmpPaint.alpha = alpha
-        tintDrawable.alpha = alpha
-    }
-
-    override fun setColorFilter(colorFilter: ColorFilter?) {
-        tintDrawable.colorFilter = colorFilter
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.5.0"
+    const val APP_VERSION = "3.6.0"
     const val CURRENT_CHANGELOG =
-        "• Kino TV-Grade Posters & Episodes: Official Season posters, real Episode titles & stills, Wikipedia/Wikidata IMDb bridge, Story-Themed fallbacks & clean duration-only cards\n" +
-        "• Per-Tab Scroll Memory: Music, YouTube & Kino restore your exact scroll spot & open Season when switching tabs\n" +
-        "• 3-Layer India Speed Camera Detector: Ghaziabad + Delhi-NCR/Expressways pack + live OSM cameras + 1-tap Pin Cam with 500m HUD & voice alerts\n" +
-        "• 1-Tap Nearby CNG Finder: Instantly locate & route to nearest CNG stations from the map\n" +
-        "• Kino Up Next Capsule (Last 15s) & Long-Press Remove from Continue Watching\n" +
-        "• Mini Resettable Trip Meter (km / avg speed / time) & optional Auto-Resume Last Media toggle"
+        "• Single Unified Map Engine: Removed Google Road, Google Satellite & osmdroid for a leaner, faster OpenFreeMap experience\n" +
+        "• Performance Mode (2D Top-Down, Default ON): Flat 2D map with zero tilt & lower GPU load; 1-tap 2D/3D switch anytime\n" +
+        "• Liquid Glass Removed: Stripped all blur loops & sliders for snappier rendering\n" +
+        "• Minimalist Modern Material You UI + 6 Color Palettes: Cobalt Blue, Emerald Mint, Sunset Amber, Crimson GT, Violet Dusk & OLED Mono"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -222,23 +126,17 @@ object AppConfig {
     fun isNavBannerAtBottom(ctx: Context): Boolean = prefs(ctx).getBoolean("nav_banner_bottom", false)
     fun setNavBannerAtBottom(ctx: Context, bottom: Boolean) = prefs(ctx).edit().putBoolean("nav_banner_bottom", bottom).apply()
 
-    fun isMapZoomButtonsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_zoom_btns", false)
-    fun setMapZoomButtonsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_zoom_btns", enabled).apply()
+    fun getColorPalette(ctx: Context): ColorPalette =
+        ColorPalette.fromId(prefs(ctx).getInt("color_palette_v1", ColorPalette.COBALT_BLUE.id))
 
-    fun isAutoUnloadPreviousMap(ctx: Context): Boolean = prefs(ctx).getBoolean("auto_unload_map", true)
-    fun setAutoUnloadPreviousMap(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("auto_unload_map", enabled).apply()
+    fun setColorPalette(ctx: Context, palette: ColorPalette) =
+        prefs(ctx).edit().putInt("color_palette_v1", palette.id).apply()
 
-    fun getVisualStyle(ctx: Context): VisualStyle = VisualStyle.fromId(prefs(ctx).getInt("visual_style", 0))
-    fun setVisualStyle(ctx: Context, style: VisualStyle) = prefs(ctx).edit().putInt("visual_style", style.id).apply()
+    // Performance Mode (Default ON = 2D flat top-down map with zero tilt; OFF = 3D chase camera + 3D buildings)
+    fun isMapPerformanceMode(ctx: Context): Boolean = prefs(ctx).getBoolean("map_perf_mode_2d", true)
+    fun setMapPerformanceMode(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_perf_mode_2d", enabled).apply()
 
-    // Liquid Glass Blur Intensity (0..100, default 65%)
-    fun getGlassBlurLevel(ctx: Context): Int = prefs(ctx).getInt("glass_blur_level", 65).coerceIn(0, 100)
-    fun setGlassBlurLevel(ctx: Context, level: Int) = prefs(ctx).edit().putInt("glass_blur_level", level.coerceIn(0, 100)).apply()
-
-    fun getMapProvider(ctx: Context): MapProvider = MapProvider.fromId(prefs(ctx).getInt("map_provider", MapProvider.GOOGLE_TRAFFIC.id))
-    fun setMapProvider(ctx: Context, provider: MapProvider) = prefs(ctx).edit().putInt("map_provider", provider.id).apply()
-
-    // 3D Vehicle Model + Paint Color + Tilt & Particle FX
+    // 3D Vehicle Model + Paint Color
     fun getCarAvatarStyle(ctx: Context): CarAvatarStyle =
         CarAvatarStyle.fromId(prefs(ctx).getInt("car_avatar_style", CarAvatarStyle.SUPER_CAR.id))
 
@@ -250,12 +148,6 @@ object AppConfig {
 
     fun setCarPaintColor(ctx: Context, color: CarPaintColor) =
         prefs(ctx).edit().putInt("car_paint_color", color.id).apply()
-
-    fun isNav3DTiltEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("nav_3d_tilt", true)
-    fun setNav3DTiltEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("nav_3d_tilt", enabled).apply()
-
-    fun isCarParticlesEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("car_particles_fx", true)
-    fun setCarParticlesEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("car_particles_fx", enabled).apply()
 
     fun isTrafficLayerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_traffic_layer", true)
     fun setTrafficLayerEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_traffic_layer", enabled).apply()
@@ -472,66 +364,145 @@ object AppConfig {
 
     fun getPalette(ctx: Context): Palette {
         val dark = isNightNow(ctx)
-        val glass = getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS
-        val blurFrac = getGlassBlurLevel(ctx) / 100f
-        return when {
-            glass && dark -> {
-                // True frosted Liquid Glass: let blurred backdrop shine through while keeping crisp legibility
-                val surfAlpha = (0x72 + (blurFrac * 0x46).roundToInt()).coerceIn(0x68, 0xCC)
-                val contAlpha = (0x64 + (blurFrac * 0x44).roundToInt()).coerceIn(0x58, 0xC2)
-                Palette(
-                    isDark = true, isGlass = true,
-                    bgRoot = Color.parseColor("#090E1A"),
-                    surface = Color.argb(surfAlpha, 16, 26, 44),
-                    surfaceContainer = Color.argb(contAlpha, 28, 42, 66),
-                    primary = Color.parseColor("#8AB4F8"),
-                    onPrimary = Color.parseColor("#062E6F"),
+        val cp = getColorPalette(ctx)
+        return if (dark) {
+            when (cp) {
+                ColorPalette.EMERALD_MINT -> Palette(
+                    isDark = true,
+                    bgRoot = Color.parseColor("#08100D"),
+                    surface = Color.parseColor("#111B17"),
+                    surfaceContainer = Color.parseColor("#1A2822"),
+                    primary = Color.parseColor("#34D399"),
+                    onPrimary = Color.parseColor("#042F22"),
+                    textPrimary = Color.parseColor("#ECFDF5"),
+                    textSecondary = Color.parseColor("#8FAEA1"),
+                    outline = Color.parseColor("#283E35")
+                )
+                ColorPalette.SUNSET_AMBER -> Palette(
+                    isDark = true,
+                    bgRoot = Color.parseColor("#110D0A"),
+                    surface = Color.parseColor("#1B1510"),
+                    surfaceContainer = Color.parseColor("#271F18"),
+                    primary = Color.parseColor("#FBBF24"),
+                    onPrimary = Color.parseColor("#3B2102"),
+                    textPrimary = Color.parseColor("#FEF8EE"),
+                    textSecondary = Color.parseColor("#B5A492"),
+                    outline = Color.parseColor("#3D3126")
+                )
+                ColorPalette.CRIMSON_GT -> Palette(
+                    isDark = true,
+                    bgRoot = Color.parseColor("#110A0C"),
+                    surface = Color.parseColor("#1B1215"),
+                    surfaceContainer = Color.parseColor("#281A1F"),
+                    primary = Color.parseColor("#F87171"),
+                    onPrimary = Color.parseColor("#3D080A"),
+                    textPrimary = Color.parseColor("#FBF0F2"),
+                    textSecondary = Color.parseColor("#B598A0"),
+                    outline = Color.parseColor("#3E2930")
+                )
+                ColorPalette.VIOLET_DUSK -> Palette(
+                    isDark = true,
+                    bgRoot = Color.parseColor("#0C0B14"),
+                    surface = Color.parseColor("#161423"),
+                    surfaceContainer = Color.parseColor("#211E33"),
+                    primary = Color.parseColor("#A78BFA"),
+                    onPrimary = Color.parseColor("#200F4C"),
+                    textPrimary = Color.parseColor("#F3F1FC"),
+                    textSecondary = Color.parseColor("#9E98BA"),
+                    outline = Color.parseColor("#342F4D")
+                )
+                ColorPalette.OLED_MONO -> Palette(
+                    isDark = true,
+                    bgRoot = Color.parseColor("#000000"),
+                    surface = Color.parseColor("#111214"),
+                    surfaceContainer = Color.parseColor("#1C1E22"),
+                    primary = Color.parseColor("#F8FAFC"),
+                    onPrimary = Color.parseColor("#090B0E"),
                     textPrimary = Color.parseColor("#F8FAFC"),
-                    textSecondary = Color.parseColor("#CBD5E1"),
-                    outline = Color.parseColor("#5CFFFFFF"),
-                    highlight = Color.parseColor("#36FFFFFF")
+                    textSecondary = Color.parseColor("#94A3B8"),
+                    outline = Color.parseColor("#2B2F36")
+                )
+                else -> Palette(
+                    isDark = true,
+                    bgRoot = Color.parseColor("#0B0F17"),
+                    surface = Color.parseColor("#131A26"),
+                    surfaceContainer = Color.parseColor("#1E283A"),
+                    primary = Color.parseColor("#60A5FA"),
+                    onPrimary = Color.parseColor("#07224A"),
+                    textPrimary = Color.parseColor("#F1F5F9"),
+                    textSecondary = Color.parseColor("#94A3B8"),
+                    outline = Color.parseColor("#2B384F")
                 )
             }
-            glass && !dark -> {
-                val surfAlpha = (0x84 + (blurFrac * 0x48).roundToInt()).coerceIn(0x78, 0xDC)
-                val contAlpha = (0x78 + (blurFrac * 0x44).roundToInt()).coerceIn(0x6E, 0xD2)
-                Palette(
-                    isDark = false, isGlass = true,
-                    bgRoot = Color.parseColor("#D8E3F2"),
-                    surface = Color.argb(surfAlpha, 244, 248, 255),
-                    surfaceContainer = Color.argb(contAlpha, 226, 236, 252),
-                    primary = Color.parseColor("#1A73E8"),
-                    onPrimary = Color.parseColor("#FFFFFF"),
+        } else {
+            when (cp) {
+                ColorPalette.EMERALD_MINT -> Palette(
+                    isDark = false,
+                    bgRoot = Color.parseColor("#EEF6F2"),
+                    surface = Color.parseColor("#FFFFFF"),
+                    surfaceContainer = Color.parseColor("#E1EFE8"),
+                    primary = Color.parseColor("#059669"),
+                    onPrimary = Color.WHITE,
+                    textPrimary = Color.parseColor("#0F1F18"),
+                    textSecondary = Color.parseColor("#4B6358"),
+                    outline = Color.parseColor("#C4DCD0")
+                )
+                ColorPalette.SUNSET_AMBER -> Palette(
+                    isDark = false,
+                    bgRoot = Color.parseColor("#F7F3EC"),
+                    surface = Color.parseColor("#FFFFFF"),
+                    surfaceContainer = Color.parseColor("#EFE6D8"),
+                    primary = Color.parseColor("#D97706"),
+                    onPrimary = Color.WHITE,
+                    textPrimary = Color.parseColor("#1F1810"),
+                    textSecondary = Color.parseColor("#665645"),
+                    outline = Color.parseColor("#DFD1BD")
+                )
+                ColorPalette.CRIMSON_GT -> Palette(
+                    isDark = false,
+                    bgRoot = Color.parseColor("#F7EFF1"),
+                    surface = Color.parseColor("#FFFFFF"),
+                    surfaceContainer = Color.parseColor("#F0E1E5"),
+                    primary = Color.parseColor("#DC2626"),
+                    onPrimary = Color.WHITE,
+                    textPrimary = Color.parseColor("#1F1014"),
+                    textSecondary = Color.parseColor("#694E55"),
+                    outline = Color.parseColor("#E0C8CE")
+                )
+                ColorPalette.VIOLET_DUSK -> Palette(
+                    isDark = false,
+                    bgRoot = Color.parseColor("#F2F0FA"),
+                    surface = Color.parseColor("#FFFFFF"),
+                    surfaceContainer = Color.parseColor("#E6E1F5"),
+                    primary = Color.parseColor("#7C3AED"),
+                    onPrimary = Color.WHITE,
+                    textPrimary = Color.parseColor("#171326"),
+                    textSecondary = Color.parseColor("#575070"),
+                    outline = Color.parseColor("#D0C8E8")
+                )
+                ColorPalette.OLED_MONO -> Palette(
+                    isDark = false,
+                    bgRoot = Color.parseColor("#F3F4F6"),
+                    surface = Color.parseColor("#FFFFFF"),
+                    surfaceContainer = Color.parseColor("#E5E7EB"),
+                    primary = Color.parseColor("#111827"),
+                    onPrimary = Color.WHITE,
                     textPrimary = Color.parseColor("#0F172A"),
-                    textSecondary = Color.parseColor("#334155"),
-                    outline = Color.parseColor("#CCFFFFFF"),
-                    highlight = Color.parseColor("#99FFFFFF")
+                    textSecondary = Color.parseColor("#4B5563"),
+                    outline = Color.parseColor("#D1D5DB")
+                )
+                else -> Palette(
+                    isDark = false,
+                    bgRoot = Color.parseColor("#EFF3F9"),
+                    surface = Color.parseColor("#FFFFFF"),
+                    surfaceContainer = Color.parseColor("#E2E9F4"),
+                    primary = Color.parseColor("#2563EB"),
+                    onPrimary = Color.WHITE,
+                    textPrimary = Color.parseColor("#0F172A"),
+                    textSecondary = Color.parseColor("#526075"),
+                    outline = Color.parseColor("#CBD5E1")
                 )
             }
-            dark -> Palette(
-                isDark = true, isGlass = false,
-                bgRoot = Color.parseColor("#0F131A"),
-                surface = Color.parseColor("#181D26"),
-                surfaceContainer = Color.parseColor("#242B38"),
-                primary = Color.parseColor("#A8C7FA"),
-                onPrimary = Color.parseColor("#062E6F"),
-                textPrimary = Color.parseColor("#E3E8F1"),
-                textSecondary = Color.parseColor("#9AA5B8"),
-                outline = Color.parseColor("#3B4558"),
-                highlight = Color.TRANSPARENT
-            )
-            else -> Palette(
-                isDark = false, isGlass = false,
-                bgRoot = Color.parseColor("#EDF2FA"),
-                surface = Color.parseColor("#FFFFFF"),
-                surfaceContainer = Color.parseColor("#E1E8F5"),
-                primary = Color.parseColor("#1A73E8"),
-                onPrimary = Color.WHITE,
-                textPrimary = Color.parseColor("#111827"),
-                textSecondary = Color.parseColor("#526075"),
-                outline = Color.parseColor("#CBD5E1"),
-                highlight = Color.TRANSPARENT
-            )
         }
     }
 
@@ -544,139 +515,17 @@ object AppConfig {
         }
     }
 
-    fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 22): Drawable {
-        val r = dp(ctx, radiusDp, applyUiScale = false).toFloat()
-        if (!p.isGlass) return roundedBg(ctx, p.surface, radiusDp)
-        val base = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(p.surface, p.surfaceContainer, p.surface)
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = r
-            setStroke(dp(ctx, 1, false), p.outline)
-        }
-        val specular = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(p.highlight, Color.TRANSPARENT, Color.TRANSPARENT)
-        ).apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = r
-        }
-        return LayerDrawable(arrayOf(base, specular))
+    fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 20): Drawable =
+        roundedBg(ctx, p.surface, radiusDp, p.outline)
+
+    fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 18): Drawable {
+        val alpha = if (p.isDark) 0xEB else 0xF5
+        val col = Color.argb(alpha, Color.red(p.surface), Color.green(p.surface), Color.blue(p.surface))
+        return roundedBg(ctx, col, radiusDp, p.outline)
     }
 
-    /**
-     * Builds a real optical blurred Liquid Glass background when in Liquid Glass mode + blurLevel > 0,
-     * falling back cleanly to standard surfaceBg in Material You or when blur == 0.
-     */
-    fun frostedOverlayBg(
-        ctx: Context,
-        hostView: View,
-        backdrop: GlassBackdropState,
-        p: Palette,
-        radiusDp: Int = 22
-    ): Drawable {
-        val tint = surfaceBg(ctx, p, radiusDp)
-        if (!p.isGlass || getGlassBlurLevel(ctx) <= 0) return tint
-        val rPx = dp(ctx, radiusDp, applyUiScale = false).toFloat()
-        return FrostedGlassDrawable(hostView, backdrop, tint, rPx)
-    }
-
-    /**
-     * Applies native Android 12+ hardware window blur behind dialogs when Liquid Glass is active.
-     */
-    fun applyDialogGlassBlur(window: Window?, ctx: Context) {
-        if (window == null) return
-        val isGlass = getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS
-        val blurLevel = getGlassBlurLevel(ctx)
-        if (Build.VERSION.SDK_INT >= 31) {
-            val blurPx = if (isGlass && blurLevel > 0) (blurLevel * 0.78f).roundToInt().coerceIn(4, 78) else 0
-            try {
-                if (blurPx > 0) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    val attrs = window.attributes
-                    attrs.blurBehindRadius = blurPx
-                    window.attributes = attrs
-                    window.setBackgroundBlurRadius(blurPx)
-                    window.setDimAmount(0.16f)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    val attrs = window.attributes
-                    attrs.blurBehindRadius = 0
-                    window.attributes = attrs
-                    window.setBackgroundBlurRadius(0)
-                    window.setDimAmount(0.32f)
-                }
-            } catch (_: Exception) {
-                window.setDimAmount(if (isGlass) 0.22f else 0.32f)
-            }
-        } else {
-            window.setDimAmount(if (isGlass) 0.24f else 0.32f)
-        }
-    }
-
-    /**
-     * Ultra-fast 2-pass separable box blur in pure Kotlin (runs in < 1.2ms on 1/12th scale bitmaps).
-     * Zero RenderScript deprecation, 100% API 28..34 compatible!
-     */
-    fun blurBitmapFast(src: Bitmap, radius: Int): Bitmap {
-        val r = radius.coerceIn(1, 18)
-        val w = src.width
-        val h = src.height
-        if (w <= 2 || h <= 2) return src
-
-        val pix = IntArray(w * h)
-        src.getPixels(pix, 0, w, 0, 0, w, h)
-        val tmp = IntArray(w * h)
-        val div = r * 2 + 1
-
-        repeat(2) {
-            // Horizontal pass
-            for (y in 0 until h) {
-                val rowOff = y * w
-                var sr = 0
-                var sg = 0
-                var sb = 0
-                for (i in -r..r) {
-                    val c = pix[rowOff + i.coerceIn(0, w - 1)]
-                    sr += (c shr 16) and 0xFF
-                    sg += (c shr 8) and 0xFF
-                    sb += c and 0xFF
-                }
-                for (x in 0 until w) {
-                    tmp[rowOff + x] = (0xFF shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
-                    val cAdd = pix[rowOff + (x + r + 1).coerceAtMost(w - 1)]
-                    val cSub = pix[rowOff + (x - r).coerceAtLeast(0)]
-                    sr += ((cAdd shr 16) and 0xFF) - ((cSub shr 16) and 0xFF)
-                    sg += ((cAdd shr 8) and 0xFF) - ((cSub shr 8) and 0xFF)
-                    sb += (cAdd and 0xFF) - (cSub and 0xFF)
-                }
-            }
-            // Vertical pass
-            for (x in 0 until w) {
-                var sr = 0
-                var sg = 0
-                var sb = 0
-                for (i in -r..r) {
-                    val c = tmp[i.coerceIn(0, h - 1) * w + x]
-                    sr += (c shr 16) and 0xFF
-                    sg += (c shr 8) and 0xFF
-                    sb += c and 0xFF
-                }
-                for (y in 0 until h) {
-                    pix[y * w + x] = (0xFF shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
-                    val cAdd = tmp[(y + r + 1).coerceAtMost(h - 1) * w + x]
-                    val cSub = tmp[(y - r).coerceAtLeast(0) * w + x]
-                    sr += ((cAdd shr 16) and 0xFF) - ((cSub shr 16) and 0xFF)
-                    sg += ((cAdd shr 8) and 0xFF) - ((cSub shr 8) and 0xFF)
-                    sb += (cAdd and 0xFF) - (cSub and 0xFF)
-                }
-            }
-        }
-
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(pix, 0, w, 0, 0, w, h)
-        return out
+    fun styleDialogWindow(window: Window?) {
+        window?.setDimAmount(0.42f)
     }
 
     fun isPanelsSwapped(ctx: Context): Boolean = prefs(ctx).getBoolean("panels_swapped", false)

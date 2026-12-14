@@ -353,7 +353,7 @@ object GoogleAuthManager {
                 (activity.resources.displayMetrics.widthPixels * 0.78).toInt(),
                 (activity.resources.displayMetrics.heightPixels * 0.88).toInt()
             )
-            AppConfig.applyDialogGlassBlur(this, activity)
+            AppConfig.styleDialogWindow(this)
         }
         d.show()
 

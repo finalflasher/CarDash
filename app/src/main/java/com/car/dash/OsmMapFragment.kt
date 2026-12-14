@@ -1,17 +1,12 @@
 package com.car.dash
 
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.Paint
-import android.graphics.Point
 import android.graphics.drawable.GradientDrawable
 import android.location.GnssStatus
 import android.location.Location
@@ -51,6 +46,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.isVisible
@@ -69,26 +65,7 @@ import okhttp3.FormBody
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import org.osmdroid.config.Configuration
-import org.osmdroid.events.MapListener
-import org.osmdroid.events.ScrollEvent
-import org.osmdroid.events.ZoomEvent
-import org.osmdroid.tileprovider.cachemanager.CacheManager
-import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
-import org.osmdroid.util.BoundingBox
-import org.osmdroid.util.GeoPoint
-import org.osmdroid.util.MapTileIndex
-import org.osmdroid.views.CustomZoomButtonsController
-import org.osmdroid.views.MapView
-import org.osmdroid.views.Projection
-import org.osmdroid.views.overlay.Marker
-import org.osmdroid.views.overlay.Overlay
-import org.osmdroid.views.overlay.Polyline
-import org.osmdroid.views.overlay.mylocation.IMyLocationConsumer
-import org.osmdroid.views.overlay.mylocation.IMyLocationProvider
-import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
 import java.io.BufferedReader
-import java.io.File
 import java.io.InputStreamReader
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -101,10 +78,12 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
-import kotlin.math.tan
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
+
+private data class MapPt(val latitude: Double, val longitude: Double)
 
 private data class PlaceSuggestion(
     val name: String,
@@ -117,63 +96,30 @@ private data class PlaceSuggestion(
 private data class WaypointStop(
     val name: String,
     val subtitle: String,
-    val point: GeoPoint
+    val point: MapPt
 )
 
 private data class NavStep(
     val instruction: String,
     val spokenText: String,
-    val point: GeoPoint,
+    val point: MapPt,
     val distanceMeters: Double
 )
 
 private data class ActiveRouteData(
     val destName: String,
     val destSubtitle: String,
-    val destPoint: GeoPoint,
-    val points: List<GeoPoint>,
+    val destPoint: MapPt,
+    val points: List<MapPt>,
     val totalDistKm: Double,
     val totalDurMin: Int,
     val steps: List<NavStep>,
     val summaryRoad: String = ""
 )
 
-private class UnifiedMapLocationProvider : IMyLocationProvider {
-    private var consumer: IMyLocationConsumer? = null
-    @Volatile
-    private var latest: Location? = null
-
-    fun pushLocation(loc: Location) {
-        latest = loc
-        consumer?.onLocationChanged(loc, this)
-    }
-
-    override fun startLocationProvider(myLocationConsumer: IMyLocationConsumer?): Boolean {
-        consumer = myLocationConsumer
-        latest?.let { consumer?.onLocationChanged(it, this) }
-        return true
-    }
-
-    override fun stopLocationProvider() {
-        consumer = null
-    }
-
-    override fun getLastKnownLocation(): Location? = latest
-
-    override fun destroy() {
-        consumer = null
-    }
-}
-
 class OsmMapFragment : Fragment(), LocationListener {
 
     private lateinit var mapRoot: FrameLayout
-    private lateinit var mapViewportContainer: FrameLayout
-    private lateinit var mapView: MapView
-    private lateinit var horizonFadeView: View
-    private lateinit var car3DRoadRenderer: Car3DRoadRenderer
-    private var car3DMapOverlay: Overlay? = null
-    private val carGeoScratch = GeoPoint(0.0, 0.0)
     private var webMapView: WebView? = null
     private lateinit var speedText: TextView
     private lateinit var unitText: TextView
@@ -193,26 +139,12 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var quickRow: LinearLayout
     private lateinit var gpsBadge: TextView
     private lateinit var btnTrafficToggle: Button
-    private lateinit var btnSatToggle: Button
-    private lateinit var topOverlayRef: LinearLayout
-    private lateinit var bottomStackRef: LinearLayout
+    private lateinit var btnViewMode: Button
+    private lateinit var btnPinCam: Button
     private lateinit var speedCamBanner: TextView
     private lateinit var tripMeterPill: TextView
-    private lateinit var btnPinCam: Button
-    private var speedCamOverlay: Overlay? = null
-
-    // Real-time optical blurred Liquid Glass backdrop state (API 28-34)
-    private val glassBackdrop = GlassBackdropState()
-    private val glassHandler = Handler(Looper.getMainLooper())
-    private var lastGlassCaptureMs = 0L
-    private var glassCapturePending = false
-    private var glassScratchBmp: Bitmap? = null
-    private var glassScratchCanvas: Canvas? = null
-    private val glassLocScratch = IntArray(2)
-    private val glassCaptureRunnable = Runnable {
-        glassCapturePending = false
-        captureGlassBackdropNow()
-    }
+    private lateinit var topOverlayRef: LinearLayout
+    private lateinit var bottomStackRef: LinearLayout
 
     // In-Navigation Floating Add-Stop Magnifying Glass Button + Route Pit-Stop Search Panel
     private lateinit var btnAddStopNav: ImageButton
@@ -232,23 +164,13 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private var locationManager: LocationManager? = null
     private var gnssCallback: GnssStatus.Callback? = null
-    private val unifiedLocationProvider = UnifiedMapLocationProvider()
-    private var myLocationOverlay: MyLocationNewOverlay? = null
-    private var transparentDotBmp: Bitmap? = null
-    private var routeLine: Polyline? = null
-    private var routeCasingLine: Polyline? = null
-    private val trafficRouteLines = mutableListOf<Polyline>()
-    private val alternateRouteLines = mutableListOf<Polyline>()
     private var routeTrafficJob: Job? = null
     private var routeTrafficRefreshJob: Job? = null
     private var lastTrafficRouteGeoJson: String = ""
     private var lastBroadcastEtaMin: Int = -1
     private var previewRoutes: List<ActiveRouteData> = emptyList()
     private var selectedRouteIndex = 0
-    private var destMarker: Marker? = null
-    private val stopMarkers = mutableListOf<Marker>()
     private val activeStops = mutableListOf<WaypointStop>()
-    private var activeProvider: MapProvider? = null
 
     private var hotspotTcpJob: Job? = null
     private var hotspotUdpJob: Job? = null
@@ -259,18 +181,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var cngSearchJob: Job? = null
     private var suppressSearchWatch = false
 
-    // Speed Camera Alert & Mini Trip Meter state
-    private var lastSpeedCamSpokenId: String = ""
-    private var lastSpeedCamSpokenMs: Long = 0L
-    private var tripDistanceMeters: Double = 0.0
-    private var tripActiveMs: Long = 0L
-    private var tripMaxSpeedKmh: Int = 0
-    private var lastTripFixLat: Double = Double.NaN
-    private var lastTripFixLon: Double = Double.NaN
-    private var lastTripFixMs: Long = 0L
-    private var lastTripPersistMs: Long = 0L
-
-    // Turn-by-Turn Navigation + TTS + Auto-Reroute + Speed-Dynamic 3D Chase Camera state
+    // Turn-by-Turn Navigation + TTS + Auto-Reroute + Camera Presets
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var audioManager: AudioManager? = null
@@ -278,31 +189,24 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var pendingRoute: ActiveRouteData? = null
     private var isNavigating = false
     private var isOverviewMode = false
-    private data class ChaseCamPreset(
+
+    private data class CamPreset(
         val label: String,
-        val baseZoom: Double,
-        val tiltDeg: Float,
-        val anchorY: Float,
-        val ofmZoom: Double,
-        val ofmPitch: Float
+        val zoom2D: Double,
+        val zoom3D: Double,
+        val pitch3D: Float
     )
-    // Game-style 'C' camera toggle presets (GPS button cycles: Close -> Medium -> Far -> Zoom Out)
+
     private val cameraPresets = listOf(
-        ChaseCamPreset("Close",    19.6, 48f, 0.64f, 19.8, 60f),
-        ChaseCamPreset("Medium",   18.3, 40f, 0.66f, 18.4, 50f),
-        ChaseCamPreset("Far",      16.9, 30f, 0.70f, 16.9, 35f),
-        ChaseCamPreset("Zoom Out", 15.4,  0f, 0.50f, 15.2,  0f)
+        CamPreset("Close", 18.8, 19.8, 60f),
+        CamPreset("Medium", 17.5, 18.4, 50f),
+        CamPreset("Far", 16.0, 16.9, 35f),
+        CamPreset("Zoom Out", 14.8, 15.2, 0f)
     )
     private var activeCamPresetIdx = 0
-    private var is3DChaseActive = false
-    private var userTiltDeg = 48f
-    private var activeAnchorYRatio = 0.64f
-    private val carProjPt = Point()
-    // Temporary unlock while user pans/rotates/zooms -> smoothly auto-relocks behind car after 3.5s!
     private var userExploringMap = false
-    private var orientationAnim: ValueAnimator? = null
     private val autoRelockHandler = Handler(Looper.getMainLooper())
-    private val autoRelockRunnable = Runnable { performAutoRelockToCar() }
+    private val clearExploreRunnable = Runnable { userExploringMap = false }
     @Volatile private var lastNonHwGpsMs: Long = 0L
     @Volatile private var hasDeviceHwGps: Boolean = true
     @Volatile private var locationListenersActive: Boolean = false
@@ -317,6 +221,17 @@ class OsmMapFragment : Fragment(), LocationListener {
     @Volatile private var lastRoadLimitFetchMs: Long = 0L
     @Volatile private var lastOverspeedVoiceMs: Long = 0L
 
+    // Speed Camera Alert & Mini Trip Meter state
+    private var lastSpeedCamSpokenId: String = ""
+    private var lastSpeedCamSpokenMs: Long = 0L
+    private var tripDistanceMeters: Double = 0.0
+    private var tripActiveMs: Long = 0L
+    private var tripMaxSpeedKmh: Int = 0
+    private var lastTripFixLat: Double = Double.NaN
+    private var lastTripFixLon: Double = Double.NaN
+    private var lastTripFixMs: Long = 0L
+    private var lastTripPersistMs: Long = 0L
+
     // Hardware GNSS + iPhone NMEA GPS State (strictly zero IP geolocation!)
     @Volatile private var currentLat: Double = 28.6096
     @Volatile private var currentLon: Double = 77.4290
@@ -328,45 +243,10 @@ class OsmMapFragment : Fragment(), LocationListener {
     @Volatile private var lastGpsAccuracyM: Float = 999f
     @Volatile private var gnssSatUsed: Int = 0
     @Volatile private var gnssSatTotal: Int = 0
-    private var hasCenteredOnLiveFix = false
-
-    private fun makeGoogleTileSource(name: String, lyrs: String, ext: String): OnlineTileSourceBase {
-        return object : OnlineTileSourceBase(
-            name, 1, 20, 256, ext,
-            arrayOf(
-                "https://mt0.google.com/vt/lyrs=$lyrs&hl=en&",
-                "https://mt1.google.com/vt/lyrs=$lyrs&hl=en&",
-                "https://mt2.google.com/vt/lyrs=$lyrs&hl=en&",
-                "https://mt3.google.com/vt/lyrs=$lyrs&hl=en&"
-            )
-        ) {
-            override fun getTileURLString(pMapTileIndex: Long): String {
-                val z = MapTileIndex.getZoom(pMapTileIndex)
-                val x = MapTileIndex.getX(pMapTileIndex)
-                val y = MapTileIndex.getY(pMapTileIndex)
-                return "${baseUrl}x=$x&y=$y&z=$z"
-            }
-        }
-    }
-
-    private val googleRoadTrafficTiles = makeGoogleTileSource("GoogleRoadTraffic", "m,traffic", ".png")
-    private val googleRoadCleanTiles = makeGoogleTileSource("GoogleRoadClean", "m", ".png")
-    private val googleSatTrafficTiles = makeGoogleTileSource("GoogleSatTraffic", "y,traffic", ".jpg")
-    private val googleSatCleanTiles = makeGoogleTileSource("GoogleSatClean", "y", ".jpg")
 
     fun reloadCarAvatar() {
-        if (!isAdded || myLocationOverlay == null) return
-        val ctx = requireContext()
-        if (::car3DRoadRenderer.isInitialized) {
-            car3DRoadRenderer.refreshAppearance(ctx)
-        }
-        if (isNavigating && !isOverviewMode) {
-            applyNav3DTiltMode(AppConfig.isNav3DTiltEnabled(ctx))
-        } else {
-            applyTiltAngle(userTiltDeg, animate = false)
-        }
-        mapView.invalidate()
-        pushCarMeshToOpenFreeMap()
+        if (!isAdded) return
+        pushCarMeshToMap()
     }
 
     private fun buildCarMeshJsPayload(): Triple<String, String, Boolean> {
@@ -389,120 +269,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         return Triple(b64, rgb, paint.isStock)
     }
 
-    private fun pushCarMeshToOpenFreeMap() {
+    private fun pushCarMeshToMap() {
         val wv = webMapView ?: return
-        if (!wv.isVisible || activeProvider != MapProvider.OPEN_FREE_MAP) return
         val (b64, rgb, isStock) = buildCarMeshJsPayload()
         wv.evaluateJavascript("window.setCarMesh && window.setCarMesh('$b64', [$rgb], $isStock);", null)
     }
 
-    private fun applyFlatMapCarBitmap() {
-        if (!isAdded || myLocationOverlay == null) return
-        val ctx = requireContext()
-        val avatarBmp = CarAvatarRenderer.render(
-            ctx,
-            AppConfig.getCarAvatarStyle(ctx),
-            AppConfig.getCarPaintColor(ctx)
-        )
-        myLocationOverlay?.apply {
-            setDirectionArrow(avatarBmp, avatarBmp)
-            setPersonAnchor(0.5f, 0.5f)
-            setDirectionAnchor(0.5f, 0.5f)
-        }
-    }
-
-    private fun getTransparentDot(): Bitmap {
-        return transparentDotBmp ?: Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).also {
-            transparentDotBmp = it
-        }
-    }
-
-    // ==================== REAL OPTICAL BLURRED LIQUID GLASS ENGINE ====================
-
-    private fun invalidateGlassOverlays() {
-        if (!::searchBar.isInitialized) return
-        searchBar.invalidate()
-        speedCard.invalidate()
-        previewCard.invalidate()
-        addStopPanel.invalidate()
-        searchSuggestionsBox.invalidate()
-        btnTrafficToggle.invalidate()
-        btnSatToggle.invalidate()
-        if (::btnPinCam.isInitialized) btnPinCam.invalidate()
-        if (::tripMeterPill.isInitialized) tripMeterPill.invalidate()
-        gpsBadge.invalidate()
-        for (i in 0 until quickRow.childCount) {
-            quickRow.getChildAt(i)?.invalidate()
-        }
-    }
-
-    private fun scheduleGlassBackdropRefresh(immediate: Boolean = false) {
-        if (!isAdded || !::mapViewportContainer.isInitialized) return
-        val ctx = requireContext()
-        val isGlass = AppConfig.getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS
-        val blurLevel = AppConfig.getGlassBlurLevel(ctx)
-        if (!isGlass || blurLevel <= 0 || !mapViewportContainer.isVisible) {
-            if (glassBackdrop.blurredBitmap != null) {
-                glassBackdrop.blurredBitmap = null
-                invalidateGlassOverlays()
-            }
-            return
-        }
-        val now = System.currentTimeMillis()
-        val elapsed = now - lastGlassCaptureMs
-        val minInterval = if (immediate) 45L else 180L
-        if (elapsed >= minInterval && !glassCapturePending) {
-            glassCapturePending = true
-            glassHandler.post(glassCaptureRunnable)
-        } else if (!glassCapturePending) {
-            glassCapturePending = true
-            glassHandler.postDelayed(glassCaptureRunnable, (minInterval - elapsed).coerceAtLeast(32L))
-        }
-    }
-
-    private fun captureGlassBackdropNow() {
-        if (!isAdded || !::mapViewportContainer.isInitialized) return
-        val ctx = requireContext()
-        if (AppConfig.getVisualStyle(ctx) != VisualStyle.LIQUID_GLASS) return
-        val blurLevel = AppConfig.getGlassBlurLevel(ctx)
-        if (blurLevel <= 0 || !mapViewportContainer.isVisible) return
-
-        val w = mapViewportContainer.width
-        val h = mapViewportContainer.height
-        if (w <= 0 || h <= 0) return
-
-        try {
-            val scaleDiv = 12
-            val sw = (w / scaleDiv).coerceIn(36, 160)
-            val sh = (h / scaleDiv).coerceIn(24, 120)
-            var scratch = glassScratchBmp
-            if (scratch == null || scratch.isRecycled || scratch.width != sw || scratch.height != sh) {
-                scratch = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-                glassScratchBmp = scratch
-                glassScratchCanvas = Canvas(scratch)
-            }
-            val c = glassScratchCanvas ?: return
-            c.drawColor(if (AppConfig.isNightNow(ctx)) 0xFF0B1220.toInt() else 0xFFE2E8F0.toInt())
-            c.save()
-            c.scale(sw.toFloat() / w.toFloat(), sh.toFloat() / h.toFloat())
-            mapViewportContainer.draw(c)
-            c.restore()
-
-            mapViewportContainer.getLocationInWindow(glassLocScratch)
-            glassBackdrop.anchorScreenX = glassLocScratch[0]
-            glassBackdrop.anchorScreenY = glassLocScratch[1]
-            glassBackdrop.sourceWidth = w
-            glassBackdrop.sourceHeight = h
-
-            val radius = (blurLevel / 6).coerceIn(1, 16)
-            glassBackdrop.blurredBitmap = AppConfig.blurBitmapFast(scratch, radius)
-            lastGlassCaptureMs = System.currentTimeMillis()
-            invalidateGlassOverlays()
-        } catch (_: Exception) {
-        }
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
+    @SuppressLint("ClickableViewAccessibility", "SetJavaScriptEnabled")
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -527,284 +300,59 @@ class OsmMapFragment : Fragment(), LocationListener {
         val savedLoc = AppConfig.getLastLocation(ctx)
         currentLat = savedLoc.first
         currentLon = savedLoc.second
+        currentLocSource = "GPS Locking..."
         tripDistanceMeters = AppConfig.getTripDistanceMeters(ctx).toDouble()
         tripActiveMs = AppConfig.getTripActiveMs(ctx)
         tripMaxSpeedKmh = AppConfig.getTripMaxSpeedKmh(ctx)
-        currentLocSource = "GPS Locking..."
-
-        val osmBase = File(ctx.cacheDir, "osmdroid").apply { mkdirs() }
-        val osmTiles = File(osmBase, "tiles").apply { mkdirs() }
-        Configuration.getInstance().apply {
-            userAgentValue = "Vektor/${AppConfig.APP_VERSION} (com.car.dash)"
-            osmdroidBasePath = osmBase
-            osmdroidTileCache = osmTiles
-        }
 
         mapRoot = FrameLayout(ctx)
 
-        // Clipping 3D viewport container: holds tilted MapView + Horizon Fade + Live 3D Chase Car Overlay
-        mapViewportContainer = FrameLayout(ctx).apply {
-            clipChildren = true
-            clipToPadding = true
-        }
-
-        mapView = MapView(ctx).apply {
-            setMultiTouchControls(true)
-            isTilesScaledToDpi = true
-            maxZoomLevel = 21.5
-            controller.setZoom(cameraPresets[activeCamPresetIdx].baseZoom)
-            controller.setCenter(GeoPoint(currentLat, currentLon))
-        }
-
-        myLocationOverlay = MyLocationNewOverlay(unifiedLocationProvider, mapView).apply {
-            setDrawAccuracyEnabled(false)
-            enableMyLocation()
-            enableFollowLocation()
-        }
-        applyFlatMapCarBitmap()
-        mapView.overlays.add(myLocationOverlay)
-
-        // Speed Camera Pins Overlay (Google Road & Satellite) — always drawn BELOW 3D car!
-        val camCirclePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val camStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.WHITE
-        }
-        val camTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textAlign = Paint.Align.CENTER
-            isFakeBoldText = true
-        }
-        val camGeoScratch = GeoPoint(0.0, 0.0)
-        val camPtScratch = Point()
-        val camOverlay = object : Overlay() {
-            override fun draw(canvas: Canvas, projection: Projection) {
-                if (!isAdded || !mapView.isVisible || !AppConfig.isSpeedCamAlertsEnabled(ctx)) return
-                if (mapView.zoomLevelDouble < 11.2) return
-                val cams = SpeedCameraManager.getAllCameras(ctx)
-                if (cams.isEmpty()) return
-                val density = resources.displayMetrics.density
-                val radius = 10.5f * density
-                camStrokePaint.strokeWidth = 2f * density
-                camTextPaint.textSize = 9.5f * density
-                val w = mapView.width
-                val h = mapView.height
-                val margin = 80f * density
-                for (cam in cams) {
-                    if (abs(cam.lat - currentLat) > 0.25 || abs(cam.lon - currentLon) > 0.25) continue
-                    camGeoScratch.setCoords(cam.lat, cam.lon)
-                    projection.toPixels(camGeoScratch, camPtScratch)
-                    val cx = camPtScratch.x.toFloat()
-                    val cy = camPtScratch.y.toFloat()
-                    if (cx < -margin || cx > w + margin || cy < -margin || cy > h + margin) continue
-                    camCirclePaint.color = when (cam.source) {
-                        "CUSTOM" -> 0xFF0EA5E9.toInt()
-                        "OSM" -> 0xFFF59E0B.toInt()
-                        else -> 0xFFDC2626.toInt()
-                    }
-                    canvas.drawCircle(cx, cy, radius, camCirclePaint)
-                    canvas.drawCircle(cx, cy, radius, camStrokePaint)
-                    val fm = camTextPaint.fontMetrics
-                    val ty = cy - (fm.ascent + fm.descent) * 0.5f
-                    canvas.drawText(cam.speedLimitKmh.toString(), cx, ty, camTextPaint)
-                }
-            }
-        }
-        speedCamOverlay = camOverlay
-        mapView.overlays.add(camOverlay)
-
-        // Same-Universe 3D Car Overlay: drawn DIRECTLY inside MapView's own Canvas + Projection
-        // so car and road tiles share the exact same transform matrix (0.000px drift on pan/fling/zoom/rotate/tilt!)
-        car3DRoadRenderer = Car3DRoadRenderer(ctx)
-        val carOverlay = object : Overlay() {
-            override fun draw(canvas: Canvas, projection: Projection) {
-                if (!isAdded || !is3DChaseActive || !mapView.isVisible || !car3DRoadRenderer.active) return
-                val w = mapView.width
-                val h = mapView.height
-                if (w <= 0 || h <= 0) return
-
-                carGeoScratch.setCoords(currentLat, currentLon)
-                projection.toPixels(carGeoScratch, carProjPt)
-                val px = carProjPt.x.toFloat()
-                val py = carProjPt.y.toFloat()
-
-                // Rotation-safe viewport cull so car never disappears near rotated corners
-                val halfW = w * 0.5f
-                val halfH = h * 0.5f
-                val maxDist = kotlin.math.hypot(halfW.toDouble(), halfH.toDouble()).toFloat() + 220f
-                if (abs(px - halfW) > maxDist || abs(py - halfH) > maxDist) return
-
-                val density = resources.displayMetrics.density
-                val mapScale = mapView.scaleX.coerceAtLeast(0.5f)
-                // Locked 1:1 to real car length (4.9m = ~2.0m lane width) on ground plane across ALL zoom levels!
-                val realCarLenPx = projection.metersToPixels(4.9f)
-                val minPx = (10f * density) / mapScale
-                val maxPx = (520f * density) / mapScale
-                val carScalePx = (realCarLenPx / 1.58f).coerceIn(minPx, maxPx)
-
-                val needsAnim = car3DRoadRenderer.drawOnRoadPlane(
-                    canvas = canvas,
-                    px = px,
-                    py = py,
-                    carScalePx = carScalePx,
-                    bearingDeg = currentBearing,
-                    mapOrientationDeg = mapView.mapOrientation,
-                    tiltDeg = mapView.rotationX
-                )
-                if (needsAnim) {
-                    mapView.postInvalidateOnAnimation()
-                }
-            }
-
-            override fun onSingleTapConfirmed(e: MotionEvent, mapView: MapView): Boolean {
-                if (!isAdded || !mapView.isVisible) return false
-                carGeoScratch.setCoords(currentLat, currentLon)
-                mapView.projection.toPixels(carGeoScratch, carProjPt)
-                val hitRadius = AppConfig.dp(requireContext(), 48, false).toDouble()
-                val dist = kotlin.math.hypot((e.x - carProjPt.x).toDouble(), (e.y - carProjPt.y).toDouble())
-                if (dist <= hitRadius) {
-                    (activity as? MainActivity)?.showQuickCarPicker()
-                    return true
-                }
-                return false
-            }
-        }
-        car3DMapOverlay = carOverlay
-        mapView.overlays.add(carOverlay)
-
-        horizonFadeView = View(ctx).apply {
-            visibility = View.GONE
-            isClickable = false
-            isFocusable = false
-        }
-
-        mapViewportContainer.addView(mapView, FrameLayout.LayoutParams(-1, -1))
-        mapViewportContainer.addView(
-            horizonFadeView,
-            FrameLayout.LayoutParams(-1, AppConfig.dp(ctx, 110, false), Gravity.TOP)
-        )
-
-        mapView.addMapListener(object : MapListener {
-            override fun onScroll(event: ScrollEvent?): Boolean {
-                scheduleGlassBackdropRefresh()
-                return false
-            }
-            override fun onZoom(event: ZoomEvent?): Boolean {
-                scheduleGlassBackdropRefresh()
-                return false
-            }
-        })
-
-        var twoFingerDown = false
-        var tiltGestureLocked = false
-        var rotateGestureActive = false
-        var startY0 = 0f
-        var startY1 = 0f
-        var startSpan = 0f
-        var prevMidY = 0f
-        var startAngleDeg = 0f
-        var prevAngleDeg = 0f
-        mapView.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    // Temporarily unlock camera while user interacts; auto-relocks 3.5s after release
-                    userExploringMap = true
-                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
-                    orientationAnim?.cancel()
-                }
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    userExploringMap = true
-                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
-                    orientationAnim?.cancel()
-                    if (ev.pointerCount == 2) {
-                        twoFingerDown = true
-                        tiltGestureLocked = false
-                        rotateGestureActive = false
-                        startY0 = ev.getY(0)
-                        startY1 = ev.getY(1)
-                        prevMidY = (startY0 + startY1) * 0.5f
-                        val dx = (ev.getX(1) - ev.getX(0)).toDouble()
-                        val dy = (startY1 - startY0).toDouble()
-                        startSpan = kotlin.math.hypot(dx, dy).toFloat()
-                        startAngleDeg = Math.toDegrees(atan2(dy, dx)).toFloat()
-                        prevAngleDeg = startAngleDeg
+        // Single Unified OpenFreeMap (MapLibre GL) WebView Engine
+        val dragSlopPx = AppConfig.dp(ctx, 12, false).toFloat()
+        var wvDownX = 0f
+        var wvDownY = 0f
+        webMapView = WebView(ctx).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun onCarTapped() {
+                    activity?.runOnUiThread {
+                        if (isAdded) (activity as? MainActivity)?.showQuickCarPicker()
                     }
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    userExploringMap = true
-                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
-                    if (twoFingerDown && ev.pointerCount == 2) {
-                        val y0 = ev.getY(0)
-                        val y1 = ev.getY(1)
-                        val midY = (y0 + y1) * 0.5f
-                        val dx = (ev.getX(1) - ev.getX(0)).toDouble()
-                        val dy = (y1 - y0).toDouble()
-                        val span = kotlin.math.hypot(dx, dy).toFloat()
-                        val curAngleDeg = Math.toDegrees(atan2(dy, dx)).toFloat()
-                        val dAngle = wrapAngleDeltaDeg(curAngleDeg - prevAngleDeg)
-                        val totalAngle = abs(wrapAngleDeltaDeg(curAngleDeg - startAngleDeg))
-
-                        if (!tiltGestureLocked && !rotateGestureActive) {
-                            val totalDy0 = y0 - startY0
-                            val totalDy1 = y1 - startY1
-                            val totalMidDy = (totalDy0 + totalDy1) * 0.5f
-                            val totalDSpan = abs(span - startSpan)
-                            val slop = 14f * resources.displayMetrics.density
-                            if (abs(totalMidDy) > slop && totalDy0 * totalDy1 > 0f && abs(totalMidDy) > totalDSpan * 1.35f && totalAngle < 12f) {
-                                tiltGestureLocked = true
-                                prevMidY = midY
-                            } else if (totalAngle > 3.5f) {
-                                rotateGestureActive = true
-                            }
+            }, "VektorMapBridge")
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        wvDownX = ev.x
+                        wvDownY = ev.y
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (abs(ev.x - wvDownX) > dragSlopPx || abs(ev.y - wvDownY) > dragSlopPx) {
+                            userExploringMap = true
+                            autoRelockHandler.removeCallbacks(clearExploreRunnable)
                         }
-
-                        if (tiltGestureLocked) {
-                            val dMidY = midY - prevMidY
-                            userTiltDeg = (userTiltDeg - dMidY * 0.24f).coerceIn(0f, 55f)
-                            applyTiltAngle(userTiltDeg, animate = false)
-                            prevMidY = midY
-                            prevAngleDeg = curAngleDeg
-                            return@setOnTouchListener true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (userExploringMap && !isOverviewMode) {
+                            autoRelockHandler.removeCallbacks(clearExploreRunnable)
+                            autoRelockHandler.postDelayed(clearExploreRunnable, 3500L)
                         }
-
-                        if (rotateGestureActive && abs(dAngle) > 0.15f) {
-                            // Smooth live 2-finger rotation (works simultaneously with pinch-zoom!)
-                            mapView.mapOrientation = ((mapView.mapOrientation + dAngle) % 360f + 360f) % 360f
-                            mapView.invalidate()
-                        }
-                        prevMidY = midY
-                        prevAngleDeg = curAngleDeg
                     }
                 }
-                MotionEvent.ACTION_POINTER_UP -> {
-                    val wasLocked = tiltGestureLocked
-                    if (ev.pointerCount <= 2) {
-                        twoFingerDown = false
-                        tiltGestureLocked = false
-                        rotateGestureActive = false
-                    }
-                    if (wasLocked) return@setOnTouchListener true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val wasLocked = tiltGestureLocked
-                    twoFingerDown = false
-                    tiltGestureLocked = false
-                    rotateGestureActive = false
-                    // Schedule smooth auto-relock behind car 3.5 seconds after user lets go!
-                    if (!isOverviewMode) {
-                        autoRelockHandler.removeCallbacks(autoRelockRunnable)
-                        autoRelockHandler.postDelayed(autoRelockRunnable, 3500L)
-                    }
-                    if (wasLocked) return@setOnTouchListener true
-                }
+                false
             }
-            false
         }
+        mapRoot.addView(webMapView, FrameLayout.LayoutParams(-1, -1))
+        loadOpenFreeMapHtml(webMapView!!)
 
         // Top Search Bar
         searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            elevation = AppConfig.dp(ctx, 4, false).toFloat()
         }
         searchInput = EditText(ctx).apply {
             hint = "Search destination..."
@@ -861,12 +409,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         searchSuggestionsBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            elevation = AppConfig.dp(ctx, 5, false).toFloat()
         }
 
         // Speedometer Card + Classic Red-Ring Live Road Speed Limit Sign
         speedCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            elevation = AppConfig.dp(ctx, 4, false).toFloat()
         }
         speedText = TextView(ctx).apply { text = "0" }
         unitText = TextView(ctx).apply { text = "km/h" }
@@ -877,6 +427,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             text = "60"
             gravity = Gravity.CENTER
             setTextColor(Color.BLACK)
+            elevation = AppConfig.dp(ctx, 4, false).toFloat()
         }
 
         val speedCluster = LinearLayout(ctx).apply {
@@ -892,6 +443,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
+            elevation = AppConfig.dp(ctx, 6, false).toFloat()
         }
         val navTextCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         navBannerText = TextView(ctx).apply {
@@ -957,6 +509,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopPanel = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            elevation = AppConfig.dp(ctx, 6, false).toFloat()
         }
         val addStopHeader = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1029,6 +582,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            elevation = AppConfig.dp(ctx, 6, false).toFloat()
         }
         previewTitle = TextView(ctx).apply {
             maxLines = 1
@@ -1069,7 +623,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewCard.addView(routeOptionsScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
         previewCard.addView(previewBtnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
 
-        // Bottom Quick Row: Home, Work, CNG, Recenter, Traffic, Satellite Toggle, GPS Badge
+        // Bottom Quick Row: Home, Work, CNG, Recenter, Traffic, 2D/3D Toggle, Cam+, GPS Badge
         quickRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1085,7 +639,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnLongClickListener { showSavePlaceDialog("work", "Work"); true }
         }
         val btnCng = makeIconBtn(ctx, R.drawable.ic_fuel, "Nearby CNG Pumps") { openNearbyCngFinder() }
-        val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Toggle / Recenter") { handleCameraOrRecenterTap() }
+        val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Zoom / Recenter") { handleCameraOrRecenterTap() }
 
         btnTrafficToggle = Button(ctx).apply {
             isAllCaps = false
@@ -1096,32 +650,29 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnClickListener {
                 val next = !AppConfig.isTrafficLayerEnabled(ctx)
                 AppConfig.setTrafficLayerEnabled(ctx, next)
-                if (activeProvider == MapProvider.OPEN_FREE_MAP) {
-                    webMapView?.evaluateJavascript("window.setTrafficVisible && window.setTrafficVisible($next);", null)
-                } else if (activeProvider == MapProvider.GOOGLE_TRAFFIC || activeProvider == MapProvider.GOOGLE_SATELLITE) {
-                    applyMapProvider(activeProvider!!, forceReload = true)
-                }
+                webMapView?.evaluateJavascript("window.setTrafficVisible && window.setTrafficVisible($next);", null)
                 updateTrafficChipLabel()
                 Toast.makeText(ctx, if (next) "Live Traffic: ON" else "Live Traffic: OFF", Toast.LENGTH_SHORT).show()
             }
         }
 
-        btnSatToggle = Button(ctx).apply {
-            text = "Road"
+        // 1-Tap 2D Performance Mode <-> 3D Map Mode Toggle
+        btnViewMode = Button(ctx).apply {
+            text = "2D"
             isAllCaps = false
             minWidth = 0
             minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
             setOnClickListener {
-                val next = when (activeProvider) {
-                    MapProvider.GOOGLE_TRAFFIC -> MapProvider.GOOGLE_SATELLITE
-                    MapProvider.GOOGLE_SATELLITE -> MapProvider.OPEN_FREE_MAP
-                    else -> MapProvider.GOOGLE_TRAFFIC
-                }
-                AppConfig.setMapProvider(ctx, next)
-                applyMapProvider(next, forceReload = true)
-                Toast.makeText(ctx, next.label, Toast.LENGTH_SHORT).show()
+                val nextPerf = !AppConfig.isMapPerformanceMode(ctx)
+                AppConfig.setMapPerformanceMode(ctx, nextPerf)
+                applyPerformanceMode(nextPerf)
+                Toast.makeText(
+                    ctx,
+                    if (nextPerf) "Performance Mode: 2D Top-Down" else "3D Map Mode",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
 
@@ -1141,6 +692,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
+            elevation = AppConfig.dp(ctx, 6, false).toFloat()
             setOnClickListener { showPinSpeedCameraDialog() }
         }
 
@@ -1148,12 +700,14 @@ class OsmMapFragment : Fragment(), LocationListener {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
+            elevation = AppConfig.dp(ctx, 3, false).toFloat()
             setOnClickListener { showTripMeterDialog() }
         }
 
         gpsBadge = TextView(ctx).apply {
             text = currentLocSource
             maxLines = 1
+            elevation = AppConfig.dp(ctx, 3, false).toFloat()
             setOnClickListener {
                 val lm = locationManager ?: (ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
                 if (lm != null && !lm.isLocationEnabled && (System.currentTimeMillis() - lastHotspotGpsMs) >= 10_000L) {
@@ -1178,7 +732,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             })
         }
         quickRow.addView(btnTrafficToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
-        quickRow.addView(btnSatToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
+        quickRow.addView(btnViewMode, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
         quickRow.addView(btnPinCam, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
         quickRow.addView(gpsBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = AppConfig.dp(ctx, 5) })
 
@@ -1218,7 +772,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         bottomStack.addView(bottomBarRow, LinearLayout.LayoutParams(-1, -2))
         applyNavBannerPosition()
 
-        mapRoot.addView(mapViewportContainer, FrameLayout.LayoutParams(-1, -1))
         mapRoot.addView(
             topOverlay,
             FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
@@ -1234,14 +787,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         )
 
-        applyMapProvider(AppConfig.getMapProvider(ctx), forceReload = true)
         applyAppearance()
-        mapView.post {
-            applyCameraPreset(activeCamPresetIdx, animate = false, showToast = false)
-            scheduleGlassBackdropRefresh(immediate = true)
-        }
         updateTrafficChipLabel()
-        updateSatChipStyle()
+        updateViewModeChipStyle()
         startHardwareGpsUpdates()
         restartAutoLocationEngine()
         refreshRoadSpeedLimitIfNeeded(currentLat, currentLon, force = true)
@@ -1250,91 +798,62 @@ class OsmMapFragment : Fragment(), LocationListener {
         return mapRoot
     }
 
-    // ==================== SPEED-DYNAMIC 3D PERSPECTIVE TILT + CHASE CAMERA ====================
+    // ==================== CAMERA PRESETS & PERFORMANCE MODE (2D / 3D) ====================
 
-    private fun wrapAngleDeltaDeg(delta: Float): Float {
-        var d = ((delta + 180f) % 360f + 360f) % 360f - 180f
-        if (d < -180f) d += 360f
-        return d
-    }
-
-    private fun animateMapOrientationTo(targetDeg: Float, durationMs: Long = 420L) {
-        if (!isAdded || !::mapView.isInitialized) return
-        val start = mapView.mapOrientation
-        val normalizedTarget = ((targetDeg % 360f) + 360f) % 360f
-        val delta = wrapAngleDeltaDeg(normalizedTarget - start)
-        if (abs(delta) < 0.8f) {
-            mapView.mapOrientation = normalizedTarget
-            mapView.invalidate()
-            return
-        }
-        orientationAnim?.cancel()
-        orientationAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durationMs
-            addUpdateListener { anim ->
-                if (!isAdded || userExploringMap) {
-                    anim.cancel()
-                    return@addUpdateListener
-                }
-                val f = anim.animatedValue as Float
-                mapView.mapOrientation = ((start + delta * f) % 360f + 360f) % 360f
-                mapView.invalidate()
-            }
-            start()
+    private fun computeCameraParams(speedKmh: Int): Pair<Double, Float> {
+        val ctx = context ?: return 17.5 to 0f
+        val perf2D = AppConfig.isMapPerformanceMode(ctx)
+        val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
+        val t = ((speedKmh - 15f) / 85f).coerceIn(0f, 1f)
+        return if (perf2D) {
+            val zoom = (preset.zoom2D - t * 1.1).coerceIn(13.8, 19.2)
+            zoom to 0f
+        } else {
+            val pitch = preset.pitch3D.coerceIn(0f, 60f)
+            val pullback = if (pitch <= 1f) t * 1.0 else t * 1.5
+            val zoom = (preset.zoom3D - pullback).coerceIn(14.2, 20.2)
+            zoom to pitch
         }
     }
 
-    /**
-     * Continuous speed-dynamic chase camera anchored on the active camera preset:
-     * - Slow (0-12 km/h): stays zoomed close at active preset baseZoom (e.g. 19.3 on Close!)
-     * - Fast (90+ km/h): smoothly pulls back up to -2.0 zoom levels & lowers car anchor so upcoming turns appear early!
-     */
-    private fun computeDynamicChaseParams(speedKmh: Int): Pair<Double, Float> {
-        val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
-        val t = ((speedKmh - 15f) / 85f).coerceIn(0f, 1f)
-        val zoomPullback = if (preset.tiltDeg <= 1f) t * 1.1 else t * 1.8
-        val targetZoom = (preset.baseZoom - zoomPullback).coerceIn(14.5, 20.0)
-        val anchorY = if (preset.tiltDeg <= 1f) 0.50f else (preset.anchorY + t * 0.08f).coerceAtMost(0.75f)
-        return targetZoom to anchorY
+    fun applyPerformanceMode(perf2D: Boolean) {
+        if (!isAdded) return
+        updateViewModeChipStyle()
+        val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
+        val brg = if (isNavigating || currentSpeedKmh >= 4) currentBearing else 0f
+        webMapView?.evaluateJavascript(
+            "window.setPerformanceMode && window.setPerformanceMode($perf2D, $zoom, $pitch, $currentLat, $currentLon, $brg);",
+            null
+        )
     }
 
-    private fun computeOpenFreeMapChaseParams(speedKmh: Int): Pair<Double, Float> {
-        val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
-        val allowTilt = isAdded && AppConfig.isNav3DTiltEnabled(requireContext())
-        val pitch = if (allowTilt) preset.ofmPitch.coerceIn(0f, 60f) else 0f
-        val t = ((speedKmh - 15f) / 85f).coerceIn(0f, 1f)
-        val pullback = if (pitch <= 1f) t * 1.0 else t * 1.5
-        val zoom = (preset.ofmZoom - pullback).coerceIn(14.2, 20.2)
-        return zoom to pitch
+    private fun updateViewModeChipStyle() {
+        if (!isAdded || !::btnViewMode.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val perf2D = AppConfig.isMapPerformanceMode(ctx)
+        btnViewMode.text = if (perf2D) "2D" else "3D"
+        btnViewMode.background = if (!perf2D) {
+            AppConfig.roundedBg(ctx, p.primary, 17)
+        } else {
+            AppConfig.floatingSurfaceBg(ctx, p, 17)
+        }
+        btnViewMode.setTextColor(if (!perf2D) p.onPrimary else p.textPrimary)
     }
 
-    private fun applyCameraPreset(idx: Int, animate: Boolean, showToast: Boolean) {
-        if (!isAdded || !::mapView.isInitialized) return
+    private fun applyCameraPreset(idx: Int, showToast: Boolean) {
+        if (!isAdded) return
         activeCamPresetIdx = ((idx % cameraPresets.size) + cameraPresets.size) % cameraPresets.size
         val preset = cameraPresets[activeCamPresetIdx]
         userExploringMap = false
-        autoRelockHandler.removeCallbacks(autoRelockRunnable)
+        autoRelockHandler.removeCallbacks(clearExploreRunnable)
 
-        if (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true) {
-            val (ofmZoom, ofmPitch) = computeOpenFreeMapChaseParams(currentSpeedKmh)
-            val brg = if (isNavigating || currentSpeedKmh >= 4) currentBearing else 0f
-            webMapView?.evaluateJavascript(
-                "window.applyCamPreset && window.applyCamPreset($ofmZoom, $ofmPitch, $currentLat, $currentLon, $brg);",
-                null
-            )
-        } else if (mapView.isVisible) {
-            val (dynZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-            userTiltDeg = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg else 0f
-            myLocationOverlay?.enableFollowLocation()
-            applyTiltAngle(userTiltDeg, animate = animate)
-            mapView.controller.setZoom(dynZoom)
-            mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
-            if (isNavigating || currentSpeedKmh >= 4) {
-                animateMapOrientationTo(-currentBearing, durationMs = if (animate) 380L else 0L)
-            }
-            scheduleGlassBackdropRefresh(immediate = true)
-        }
-
+        val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
+        val brg = if (isNavigating || currentSpeedKmh >= 4) currentBearing else 0f
+        webMapView?.evaluateJavascript(
+            "window.applyCamPreset && window.applyCamPreset($zoom, $pitch, $currentLat, $currentLon, $brg);",
+            null
+        )
         if (showToast && isAdded) {
             Toast.makeText(requireContext(), "Camera: ${preset.label}", Toast.LENGTH_SHORT).show()
         }
@@ -1345,143 +864,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (isNavigating && isOverviewMode) {
             isOverviewMode = false
             btnRouteOverview.text = "Overview"
-            applyCameraPreset(activeCamPresetIdx, animate = true, showToast = true)
+            applyCameraPreset(activeCamPresetIdx, showToast = true)
             return
         }
-        val isOfm = (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true)
-        val wasUnlocked = userExploringMap || (!isOfm && mapView.isVisible && myLocationOverlay?.isFollowLocationEnabled != true)
-        if (wasUnlocked) {
-            // 1st tap while panned/rotated away: immediately snap & lock back behind car!
-            applyCameraPreset(activeCamPresetIdx, animate = true, showToast = true)
+        if (userExploringMap) {
+            applyCameraPreset(activeCamPresetIdx, showToast = true)
         } else {
-            // Already locked on car: cycle like game 'C' camera button (Close -> Medium -> Far -> Zoom Out -> Close)!
-            applyCameraPreset((activeCamPresetIdx + 1) % cameraPresets.size, animate = true, showToast = true)
+            applyCameraPreset((activeCamPresetIdx + 1) % cameraPresets.size, showToast = true)
         }
-    }
-
-    private fun performAutoRelockToCar() {
-        if (!isAdded || isOverviewMode || !::mapView.isInitialized || !mapView.isVisible) return
-        userExploringMap = false
-        myLocationOverlay?.enableFollowLocation()
-        val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
-        val (dynZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-        userTiltDeg = if (AppConfig.isNav3DTiltEnabled(requireContext())) preset.tiltDeg else 0f
-        applyTiltAngle(userTiltDeg, animate = true)
-        mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
-        if (abs(mapView.zoomLevelDouble - dynZoom) > 0.25) {
-            mapView.controller.setZoom(dynZoom)
-        }
-        val targetOrient = if (isNavigating || currentSpeedKmh >= 4) -currentBearing else 0f
-        animateMapOrientationTo(targetOrient, durationMs = 450L)
-        scheduleGlassBackdropRefresh(immediate = true)
-    }
-
-    private fun bringCar3DOverlayToTop() {
-        if (!::mapView.isInitialized) return
-        car3DMapOverlay?.let { ov ->
-            mapView.overlays.remove(ov)
-            mapView.overlays.add(ov)
-        }
-    }
-
-    private fun updateDynamicChaseAnchor(speedKmh: Int) {
-        if (!isAdded || !::mapView.isInitialized || !::car3DRoadRenderer.isInitialized) return
-        val chaseEngaged = is3DChaseActive && !isOverviewMode && (isNavigating || (myLocationOverlay?.isFollowLocationEnabled == true && userTiltDeg > 8f))
-        if (!chaseEngaged) return
-        val (_, desiredAnchorY) = computeDynamicChaseParams(speedKmh)
-        if (abs(desiredAnchorY - activeAnchorYRatio) < 0.008f) return
-        activeAnchorYRatio += (desiredAnchorY - activeAnchorYRatio) * 0.30f
-
-        val h = mapViewportContainer.height.takeIf { it > 0 } ?: mapView.height.takeIf { it > 0 } ?: 600
-        val pivotScreenY = h * activeAnchorYRatio
-        val offsetY = (pivotScreenY - h * 0.5f).roundToInt().coerceAtLeast(0)
-        mapView.pivotY = pivotScreenY
-        mapView.setMapCenterOffset(0, offsetY)
-        mapView.invalidate()
-    }
-
-    private fun applyNav3DTiltMode(enable3DChase: Boolean) {
-        if (!isAdded || !::mapView.isInitialized || !::car3DRoadRenderer.isInitialized) return
-        val ctx = requireContext()
-        val targetTilt = if (enable3DChase && mapView.isVisible && AppConfig.isNav3DTiltEnabled(ctx)) 42f else 0f
-        userTiltDeg = targetTilt
-        applyTiltAngle(targetTilt, animate = true)
-    }
-
-    private fun applyTiltAngle(tiltDeg: Float, animate: Boolean) {
-        if (!isAdded || !::mapView.isInitialized || !::car3DRoadRenderer.isInitialized) return
-        val ctx = requireContext()
-        val clampedTilt = tiltDeg.coerceIn(0f, 55f)
-        val use3DOverlay = mapView.isVisible && AppConfig.isNav3DTiltEnabled(ctx)
-        is3DChaseActive = use3DOverlay
-
-        val w = mapViewportContainer.width.takeIf { it > 0 } ?: mapView.width.takeIf { it > 0 } ?: 800
-        val h = mapViewportContainer.height.takeIf { it > 0 } ?: mapView.height.takeIf { it > 0 } ?: 600
-        val useChaseOffset = !isOverviewMode && clampedTilt > 8f && (isNavigating || myLocationOverlay?.isFollowLocationEnabled == true)
-        val anchorYRatio = if (useChaseOffset) computeDynamicChaseParams(currentSpeedKmh).second else 0.50f
-        activeAnchorYRatio = anchorYRatio
-        val pivotScreenY = h * anchorYRatio
-        val offsetY = (pivotScreenY - h * 0.5f).roundToInt().coerceAtLeast(0)
-
-        val density = resources.displayMetrics.density
-        mapView.cameraDistance = 9500f * density
-        mapView.pivotX = w * 0.5f
-        mapView.pivotY = pivotScreenY
-
-        if (useChaseOffset) {
-            mapView.setMapCenterOffset(0, offsetY)
-        } else {
-            mapView.setMapCenterOffset(0, 0)
-        }
-
-        val tiltRatio = clampedTilt / 55f
-        val targetScale = 1f + tiltRatio * 0.44f
-        val dur = if (animate && AppConfig.isSmoothAnimations(ctx)) 320L else 0L
-        mapView.animate().cancel()
-        if (dur > 0L) {
-            mapView.animate()
-                .rotationX(clampedTilt)
-                .scaleX(targetScale)
-                .scaleY(targetScale)
-                .setDuration(dur)
-                .setUpdateListener { mapView.invalidate() }
-                .withEndAction {
-                    mapView.invalidate()
-                    scheduleGlassBackdropRefresh(immediate = true)
-                }
-                .start()
-        } else {
-            mapView.rotationX = clampedTilt
-            mapView.scaleX = targetScale
-            mapView.scaleY = targetScale
-            scheduleGlassBackdropRefresh()
-        }
-
-        if (clampedTilt > 5f) {
-            updateHorizonFadeGradient()
-            horizonFadeView.alpha = (clampedTilt / 42f).coerceIn(0f, 1f)
-            horizonFadeView.isVisible = true
-        } else {
-            horizonFadeView.isVisible = false
-        }
-
-        if (use3DOverlay) {
-            val dot = getTransparentDot()
-            myLocationOverlay?.apply {
-                setDrawAccuracyEnabled(false)
-                setDirectionArrow(dot, dot)
-                setPersonAnchor(0.5f, 0.5f)
-                setDirectionAnchor(0.5f, 0.5f)
-            }
-            car3DRoadRenderer.refreshAppearance(ctx)
-            car3DRoadRenderer.setActive(true)
-            car3DRoadRenderer.updateTelemetry(currentSpeedKmh, 0f)
-            bringCar3DOverlayToTop()
-        } else {
-            car3DRoadRenderer.setActive(false)
-            applyFlatMapCarBitmap()
-        }
-        mapView.invalidate()
     }
 
     private fun openSystemLocationSettings() {
@@ -1493,18 +883,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    private fun updateHorizonFadeGradient() {
-        if (!isAdded || !::horizonFadeView.isInitialized) return
-        val dark = AppConfig.isNightNow(requireContext())
-        val topCol = if (dark) 0xDD0B1220.toInt() else 0xCCF1F5F9.toInt()
-        val midCol = if (dark) 0x550B1220 else 0x55F1F5F9
-        horizonFadeView.background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(topCol, midCol, Color.TRANSPARENT)
-        )
-    }
-
-    // ==================== ADD STOP ALONG ROUTE (GOOGLE MAPS STYLE) ====================
+    // ==================== ADD STOP ALONG ROUTE ====================
 
     private fun toggleAddStopPanel() {
         if (!isNavigating) return
@@ -1514,7 +893,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             rebuildAddStopCategoryChips()
             addStopResultsBox.removeAllViews()
             addStopInput.setText("")
-            scheduleGlassBackdropRefresh(immediate = true)
         } else {
             hideKeyboard(addStopInput)
         }
@@ -1579,7 +957,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val biasPt = if (route != null && route.points.size >= 4) {
                 route.points[(route.points.size * 0.30).toInt().coerceIn(0, route.points.lastIndex)]
             } else {
-                GeoPoint(currentLat, currentLon)
+                MapPt(currentLat, currentLon)
             }
 
             val nearCar = fetchPlacesNearPoint(query, currentLat, currentLon, limit = 5)
@@ -1617,7 +995,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 val row = LinearLayout(ctx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
+                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
                     setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 7, false))
                 }
                 val textCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -1652,7 +1030,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     setTextColor(Color.WHITE)
                     setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 5, false))
                     setOnClickListener {
-                        addStopToActiveRoute(WaypointStop(item.name, item.subtitle, GeoPoint(item.lat, item.lon)))
+                        addStopToActiveRoute(WaypointStop(item.name, item.subtitle, MapPt(item.lat, item.lon)))
                     }
                 }
                 row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
@@ -1668,6 +1046,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopPanel.isVisible = false
         activeStops.add(stop)
         updateViaStopBar()
+        pushStopPinsToMap()
         Toast.makeText(requireContext(), "Added stop: ${stop.name}", Toast.LENGTH_SHORT).show()
         speakNav("Adding stop at ${stop.name}")
         previewRouteToPoint(route.destPoint, route.destName, route.destSubtitle, autoResumeNav = true)
@@ -1676,29 +1055,21 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun clearAllStopsAndReroute() {
         val route = pendingRoute ?: return
         activeStops.clear()
-        removeStopMarkers()
+        pushStopPinsToMap()
         updateViaStopBar()
         Toast.makeText(requireContext(), "Pit-stop removed — rerouting direct", Toast.LENGTH_SHORT).show()
         previewRouteToPoint(route.destPoint, route.destName, route.destSubtitle, autoResumeNav = true)
     }
 
-    private fun removeStopMarkers() {
-        stopMarkers.forEach { mapView.overlays.remove(it) }
-        stopMarkers.clear()
-    }
-
-    private fun refreshStopMarkersOnMap() {
-        removeStopMarkers()
-        activeStops.forEachIndexed { idx, st ->
-            val m = Marker(mapView).apply {
-                position = st.point
-                title = "Stop ${idx + 1}: ${st.name}"
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-            }
-            stopMarkers.add(m)
-            mapView.overlays.add(m)
+    private fun pushStopPinsToMap() {
+        val arr = JSONArray()
+        activeStops.forEach { st ->
+            arr.put(JSONArray().apply {
+                put(st.point.longitude)
+                put(st.point.latitude)
+            })
         }
-        bringCar3DOverlayToTop()
+        webMapView?.evaluateJavascript("window.setStopPins && window.setStopPins($arr);", null)
     }
 
     private fun updateViaStopBar() {
@@ -1730,8 +1101,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         lastRoadLimitFetchMs = now
 
         roadLimitJob?.cancel()
-        routeTrafficJob?.cancel()
-        routeTrafficRefreshJob?.cancel()
         roadLimitJob = lifecycleScope.launch(Dispatchers.IO) {
             val resolved = queryOsmRoadSpeedLimit(lat, lon)
             if (resolved != null && isAdded) {
@@ -1808,7 +1177,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         if (activeLimit > 0 && speedKmh > activeLimit + 3) {
-            speedCard.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 20)
+            speedCard.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 18)
             speedText.setTextColor(Color.WHITE)
             unitText.setTextColor(0xFFFEE2E2.toInt())
             val now = System.currentTimeMillis()
@@ -1817,7 +1186,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 speakNav("Speed limit $activeLimit")
             }
         } else {
-            speedCard.background = AppConfig.frostedOverlayBg(ctx, speedCard, glassBackdrop, p, 20)
+            speedCard.background = AppConfig.floatingSurfaceBg(ctx, p, 18)
             speedText.setTextColor(p.textPrimary)
             unitText.setTextColor(p.textSecondary)
         }
@@ -1852,26 +1221,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             topOverlayRef.addView(navBannerCard, insertIdx, navLp)
             topOverlayRef.addView(viaStopBar, insertIdx + 1, viaLp)
         }
-    }
-
-    private fun updateSatChipStyle() {
-        if (!isAdded || !::btnSatToggle.isInitialized) return
-        val ctx = requireContext()
-        val p = AppConfig.getPalette(ctx)
-        val isSat = (activeProvider == MapProvider.GOOGLE_SATELLITE)
-        val isVec = (activeProvider == MapProvider.OPEN_FREE_MAP)
-        btnSatToggle.text = when {
-            isSat -> "Satellite"
-            isVec -> "3D Map"
-            else -> "Road"
-        }
-        val highlight = isSat || isVec
-        btnSatToggle.background = if (highlight) {
-            AppConfig.roundedBg(ctx, p.primary, 17)
-        } else {
-            AppConfig.frostedOverlayBg(ctx, btnSatToggle, glassBackdrop, p, 17)
-        }
-        btnSatToggle.setTextColor(if (highlight) p.onPrimary else p.textPrimary)
     }
 
     private fun showSavePlaceDialog(key: String, label: String) {
@@ -1976,7 +1325,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         searchSuggestionsBox.removeAllViews()
-        searchSuggestionsBox.background = AppConfig.frostedOverlayBg(ctx, searchSuggestionsBox, glassBackdrop, p, 16)
+        searchSuggestionsBox.background = AppConfig.floatingSurfaceBg(ctx, p, 16)
         searchSuggestionsBox.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false))
 
         items.forEach { item ->
@@ -1990,7 +1339,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     searchSuggestionsBox.isVisible = false
                     hideKeyboard(searchInput)
                     AppConfig.addRecentPlace(ctx, RecentPlace(item.name, item.subtitle, item.lat, item.lon))
-                    previewRouteToPoint(GeoPoint(item.lat, item.lon), item.name, item.subtitle)
+                    previewRouteToPoint(MapPt(item.lat, item.lon), item.name, item.subtitle)
                 }
             }
             val title = TextView(ctx).apply {
@@ -2016,7 +1365,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             searchSuggestionsBox.addView(row, LinearLayout.LayoutParams(-1, -2))
         }
         searchSuggestionsBox.isVisible = true
-        scheduleGlassBackdropRefresh(immediate = true)
     }
 
     private fun hideKeyboard(v: View) {
@@ -2035,128 +1383,23 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    // ==================== MAP PROVIDERS & THEME ====================
+    // ==================== UNIFIED OPENFREEMAP (MAPLIBRE GL) ENGINE ====================
 
-    @SuppressLint("SetJavaScriptEnabled")
-    fun applyMapProvider(provider: MapProvider, forceReload: Boolean = false) {
-        if (!::mapView.isInitialized || (!forceReload && activeProvider == provider)) return
-        val ctx = requireContext()
-        val unloadPrev = AppConfig.isAutoUnloadPreviousMap(ctx)
-        activeProvider = provider
-
-        if (unloadPrev && !forceReload) {
-            mapView.tileProvider.clearTileCache()
-            webMapView?.let { wv ->
-                wv.loadUrl("about:blank")
-                wv.clearCache(true)
-                mapRoot.removeView(wv)
-                wv.destroy()
-            }
-            webMapView = null
-        }
-
-        val isWebMap = provider == MapProvider.OPEN_FREE_MAP
-        val trafficOn = AppConfig.isTrafficLayerEnabled(ctx)
-        btnTrafficToggle.isVisible = true
-        btnSatToggle.isVisible = true
-        updateSatChipStyle()
-
-        if (!isWebMap) {
-            webMapView?.isVisible = false
-            mapViewportContainer.isVisible = true
-            mapView.isVisible = true
-            val ts = when (provider) {
-                MapProvider.GOOGLE_SATELLITE -> if (trafficOn) googleSatTrafficTiles else googleSatCleanTiles
-                else -> if (trafficOn) googleRoadTrafficTiles else googleRoadCleanTiles
-            }
-            mapView.setTileSource(ts)
-            mapView.controller.setCenter(GeoPoint(currentLat, currentLon))
-            applyMapTileTheme()
-            mapView.invalidate()
-            mapViewportContainer.postDelayed({ scheduleGlassBackdropRefresh(immediate = true) }, 350L)
-        } else {
-            mapView.isVisible = false
-            mapViewportContainer.isVisible = false
-            userExploringMap = false
-            autoRelockHandler.removeCallbacks(autoRelockRunnable)
-            if (webMapView == null) {
-                val dragSlopPx = AppConfig.dp(ctx, 12, false).toFloat()
-                var wvDownX = 0f
-                var wvDownY = 0f
-                webMapView = WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.databaseEnabled = true
-                    addJavascriptInterface(object {
-                        @JavascriptInterface
-                        fun onCarTapped() {
-                            activity?.runOnUiThread {
-                                if (isAdded) (activity as? MainActivity)?.showQuickCarPicker()
-                            }
-                        }
-                    }, "VektorMapBridge")
-                    setOnTouchListener { _, ev ->
-                        when (ev.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
-                                wvDownX = ev.x
-                                wvDownY = ev.y
-                            }
-                            MotionEvent.ACTION_MOVE -> {
-                                if (abs(ev.x - wvDownX) > dragSlopPx || abs(ev.y - wvDownY) > dragSlopPx) {
-                                    userExploringMap = true
-                                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
-                                }
-                            }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                if (userExploringMap && !isOverviewMode) {
-                                    autoRelockHandler.removeCallbacks(autoRelockRunnable)
-                                    autoRelockHandler.postDelayed({ userExploringMap = false }, 3500L)
-                                }
-                            }
-                        }
-                        false
-                    }
-                }
-                mapRoot.addView(webMapView, 1, FrameLayout.LayoutParams(-1, -1))
-            }
-            webMapView?.isVisible = true
-            loadOpenFreeMap3DHtml(webMapView!!)
-        }
-    }
-
-    private fun applyMapTileTheme() {
-        if (!isAdded || !::mapView.isInitialized) return
-        val dark = AppConfig.isNightNow(requireContext())
-        val allowInvert = dark && activeProvider != MapProvider.GOOGLE_SATELLITE
-        if (allowInvert) {
-            val inverseMatrix = floatArrayOf(
-                -1.0f, 0.0f, 0.0f, 0.0f, 255f,
-                0.0f, -1.0f, 0.0f, 0.0f, 255f,
-                0.0f, 0.0f, -1.0f, 0.0f, 255f,
-                0.0f, 0.0f, 0.0f, 1.0f, 0.0f
-            )
-            mapView.overlayManager.tilesOverlay.setColorFilter(ColorMatrixColorFilter(inverseMatrix))
-        } else {
-            mapView.overlayManager.tilesOverlay.setColorFilter(null)
-        }
-        if (webMapView != null && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            webMapView?.evaluateJavascript("window.setMapDarkTheme && window.setMapDarkTheme($dark);", null)
-        }
-        updateHorizonFadeGradient()
-    }
-
-    private fun loadOpenFreeMap3DHtml(wv: WebView) {
+    private fun loadOpenFreeMapHtml(wv: WebView) {
         val ctx = requireContext()
         val dark = AppConfig.isNightNow(ctx)
         val trafficOn = AppConfig.isTrafficLayerEnabled(ctx)
+        val perfMode = AppConfig.isMapPerformanceMode(ctx)
         val styleUrl = if (dark) {
             "https://tiles.openfreemap.org/styles/dark"
         } else {
             "https://tiles.openfreemap.org/styles/liberty"
         }
         val (carB64, carRgb, carIsStock) = buildCarMeshJsPayload()
-        val (initZoom, initPitchVal) = computeOpenFreeMapChaseParams(currentSpeedKmh)
-        val initPitch = initPitchVal.toDouble()
+        val (initZoom, initPitchVal) = computeCameraParams(currentSpeedKmh)
+        val initPitch = if (perfMode) 0.0 else initPitchVal.toDouble()
+        val initMaxPitch = if (perfMode) 0 else 60
+        val initAntialias = !perfMode
         val initRouteJson = if (lastTrafficRouteGeoJson.isNotBlank()) lastTrafficRouteGeoJson else "{\"type\":\"FeatureCollection\",\"features\":[]}"
         val initSpeedCamsJson = if (AppConfig.isSpeedCamAlertsEnabled(ctx)) {
             SpeedCameraManager.toGeoJsonString(ctx, currentLat, currentLon)
@@ -2174,7 +1417,7 @@ class OsmMapFragment : Fragment(), LocationListener {
               <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
               <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
               <style>
-                html,body,#map{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b1120" else "#e2e8f0"};overflow:hidden;}
+                html,body,#map{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b0f17" else "#e2e8f0"};overflow:hidden;}
                 .maplibregl-ctrl-attrib,.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left,.maplibregl-ctrl-logo{display:none!important;visibility:hidden!important;pointer-events:none!important;}
               </style>
             </head>
@@ -2182,26 +1425,31 @@ class OsmMapFragment : Fragment(), LocationListener {
               <div id="map"></div>
               <script>
                 let currentDarkStyle = $dark;
+                let perfMode2D = $perfMode;
                 const map = new maplibregl.Map({
                   container: 'map',
                   style: '$styleUrl',
                   center: [$currentLon, $currentLat],
                   zoom: $initZoom,
                   pitch: $initPitch,
+                  maxPitch: $initMaxPitch,
+                  pitchWithRotate: ${!perfMode},
                   bearing: $currentBearing,
                   maxZoom: 21.5,
-                  antialias: true,
+                  fadeDuration: ${if (perfMode) 0 else 200},
+                  antialias: $initAntialias,
                   attributionControl: false
                 });
 
                 let destMarker = null;
+                let stopMarkers = [];
                 let destCoord = $initDestJs;
                 let lastLat = $currentLat, lastLon = $currentLon, lastBearing = $currentBearing;
                 let presetZoom = $initZoom, presetPitch = $initPitch;
                 let userExploring = false, isOverviewLock = false, relockTimer = null;
                 let presetAnimUntilMs = 0;
                 function getChasePadding(pitch) {
-                  return (pitch > 5)
+                  return (!perfMode2D && pitch > 5)
                     ? { top: Math.round(window.innerHeight * 0.28), bottom: 0, left: 0, right: 0 }
                     : { top: 0, bottom: 0, left: 0, right: 0 };
                 }
@@ -2209,9 +1457,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let pendingRouteGeoJson = $initRouteJson;
                 let pendingSpeedCamsGeoJson = $initSpeedCamsJson;
 
-                // ---- Vektor v3.1.0 Float64-Precision 3D WebGL Car Engine ----
-                // Computes MVP = ProjMatrix * ModelMatrix in 64-bit IEEE-754 double on CPU
-                // before uploading u_mvp, completely eliminating float32 Mercator vertex snapping/glitching!
+                // ---- Vektor Float64-Precision WebGL 3D Car Engine ----
                 let carBodyData = null;
                 let carBodyVertCount = 0;
                 let carShadowData = null;
@@ -2232,7 +1478,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
 
                 function buildShadowQuad(halfW, halfL) {
-                  // Generous penumbra quad with normalized UV [-1, 1] stored in a_norm.xz for soft elliptical radial fade
                   const sw = halfW * 1.48, sl = halfL * 1.38;
                   const y = 0.022;
                   const verts = [
@@ -2388,18 +1633,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                           gl_FragColor = vec4(0.02, 0.04, 0.08, a);
                           return;
                         }
-                        // Always-Daylight Studio Automotive Shading (bright & crisp in BOTH Day and Night modes!)
                         vec3 n = normalize(v_norm);
                         vec3 keyDir = normalize(vec3(0.35, 0.90, 0.45));
                         vec3 fillDir = normalize(vec3(-0.55, 0.65, -0.45));
                         vec3 viewDir = normalize(vec3(0.0, 0.72, -0.70));
-                        // Half-Lambert wrapped lighting so zero panels fall into black shadow
                         float keyDiff = dot(n, keyDir) * 0.5 + 0.5;
                         float fillDiff = dot(n, fillDir) * 0.5 + 0.5;
                         float topSky = max(n.y, 0.0) * 0.5 + 0.5;
                         vec3 halfV = normalize(keyDir + viewDir);
                         float spec = pow(max(dot(n, halfV), 0.0), 22.0) * 0.28;
-                        // Lift dark linear PBR glTF vertex albedos into vibrant daylight sRGB colors
                         vec3 baseCol = pow(clamp(v_col, 0.0, 1.0), vec3(0.68));
                         float shade = 0.72 + 0.34 * keyDiff + 0.16 * fillDiff + 0.10 * topSky;
                         vec3 lit = mix(baseCol * shade + vec3(spec), min(baseCol * 1.18, vec3(1.0)), v_em);
@@ -2428,7 +1670,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                     this.hasVao = (typeof gl.createVertexArray === 'function');
                     this.bodyVao = this.hasVao ? gl.createVertexArray() : null;
                     this.shadowVao = this.hasVao ? gl.createVertexArray() : null;
-                    // Force fresh GPU buffer upload whenever style.load re-adds this layer!
                     carMeshDirty = true;
                   },
                   onRemove: function(mapInst, gl) {
@@ -2477,7 +1718,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
 
                     const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
-                    // .vmesh assets are in exact real meters (~4.2m long x ~1.9m wide); 1.15x = true road-lane proportion at EVERY zoom!
                     const s = merc.meterInMercatorCoordinateUnits() * 1.15;
                     const rad = lastBearing * Math.PI / 180.0;
                     const cs = Math.cos(rad) * s;
@@ -2500,31 +1740,23 @@ class OsmMapFragment : Fragment(), LocationListener {
                     gl.disable(gl.STENCIL_TEST);
                     gl.disable(gl.CULL_FACE);
 
-                    // Pass 1: Soft feathered elliptical ground contact shadow under tires
                     if (carShadowData && carShadowVertCount > 0) {
                       gl.enable(gl.BLEND);
                       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                       gl.depthMask(false);
                       gl.uniform1f(this.uIsShadow, 1.0);
                       gl.uniform1f(this.uAlpha, currentDarkStyle ? 0.92 : 0.78);
-                      if (this.hasVao) {
-                        gl.bindVertexArray(this.shadowVao);
-                      } else {
-                        this.bindAttrs(gl, this.shadowVbo);
-                      }
+                      if (this.hasVao) gl.bindVertexArray(this.shadowVao);
+                      else this.bindAttrs(gl, this.shadowVbo);
                       gl.drawArrays(gl.TRIANGLES, 0, carShadowVertCount);
                     }
 
-                    // Pass 2: Solid 3D car body mesh with crisp depth buffer & zero jitter
                     gl.disable(gl.BLEND);
                     gl.depthMask(true);
                     gl.uniform1f(this.uIsShadow, 0.0);
                     gl.uniform1f(this.uAlpha, 1.0);
-                    if (this.hasVao) {
-                      gl.bindVertexArray(this.bodyVao);
-                    } else {
-                      this.bindAttrs(gl, this.bodyVbo);
-                    }
+                    if (this.hasVao) gl.bindVertexArray(this.bodyVao);
+                    else this.bindAttrs(gl, this.bodyVbo);
                     gl.drawArrays(gl.TRIANGLES, 0, carBodyVertCount);
 
                     if (this.hasVao) gl.bindVertexArray(null);
@@ -2532,11 +1764,22 @@ class OsmMapFragment : Fragment(), LocationListener {
                   }
                 };
 
+                function apply3DBuildingsVisibility() {
+                  try {
+                    const layers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : [];
+                    const vis = perfMode2D ? 'none' : 'visible';
+                    for (let i = 0; i < layers.length; i++) {
+                      if (layers[i].type === 'fill-extrusion') {
+                        map.setLayoutProperty(layers[i].id, 'visibility', vis);
+                      }
+                    }
+                  } catch (e) {}
+                }
+
                 function attachCustomLayers() {
                   const layers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : [];
-                  // Find the first label symbol layer AFTER all road, bridge, railway, and building geometry layers!
-                  // Previously matching the first symbol hit water_name / road_one_way_arrow UNDER roads & buildings,
-                  // hiding both the Google Traffic overlay and the traffic-colored navigation route.
+                  apply3DBuildingsVisibility();
+
                   let lastGeomIdx = -1;
                   for (let i = 0; i < layers.length; i++) {
                     const l = layers[i];
@@ -2552,7 +1795,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
                   }
 
-                  // 1. Live Google Traffic pure transparent overlay (ON TOP of roads/bridges/buildings; OpenFreeMap upright labels stay ON TOP!)
+                  // 1. Live Google Traffic transparent overlay
                   if (!map.getSource('google-traffic')) {
                     map.addSource('google-traffic', {
                       type: 'raster',
@@ -2578,7 +1821,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }, labelInsertBeforeId);
                   }
 
-                  // 2. Real-Time Traffic-Colored Navigation Route Layer (Blue / Yellow / Orange / Red segments)
+                  // 2. Real-Time Traffic-Colored Navigation Route Layer
                   if (!map.getSource('vektor-route')) {
                     map.addSource('vektor-route', { type: 'geojson', data: pendingRouteGeoJson });
                     map.addLayer({
@@ -2604,7 +1847,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }, labelInsertBeforeId);
                   }
 
-                  // 2b. India/NCR + OSM + Custom Speed Camera Markers (below 3D Car)
+                  // 3. Speed Camera Markers (below 3D Car)
                   if (!map.getSource('vektor-speedcams')) {
                     map.addSource('vektor-speedcams', { type: 'geojson', data: pendingSpeedCamsGeoJson });
                     map.addLayer({
@@ -2636,7 +1879,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     });
                   }
 
-                  // 3. Road-Plane 3D WebGL Car Layer (Float64 MVP) — ALWAYS topmost above route, cameras & traffic lines!
+                  // 4. WebGL 3D Car Layer — ALWAYS topmost above route, cameras & traffic!
                   if (!map.getLayer('vektor-car-3d')) {
                     map.addLayer(car3DLayer);
                   }
@@ -2652,11 +1895,37 @@ class OsmMapFragment : Fragment(), LocationListener {
                   try { map.setPadding(getChasePadding(presetPitch)); } catch (e) {}
                 });
 
+                window.setPerformanceMode = function(isPerf, z, p, lat, lon, bearing) {
+                  perfMode2D = !!isPerf;
+                  try { map.setMaxPitch(perfMode2D ? 0 : 60); } catch (e) {}
+                  try {
+                    if (perfMode2D) map.touchPitch && map.touchPitch.disable();
+                    else map.touchPitch && map.touchPitch.enable();
+                  } catch (e) {}
+                  apply3DBuildingsVisibility();
+                  if (typeof z === 'number' && isFinite(z)) presetZoom = z;
+                  presetPitch = perfMode2D ? 0 : ((typeof p === 'number' && isFinite(p)) ? p : 50);
+                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
+                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  isOverviewLock = false;
+                  userExploring = false;
+                  presetAnimUntilMs = Date.now() + 700;
+                  map.easeTo({
+                    center: [lastLon, lastLat],
+                    zoom: presetZoom,
+                    pitch: presetPitch,
+                    bearing: lastBearing,
+                    padding: getChasePadding(presetPitch),
+                    duration: perfMode2D ? 320 : 550
+                  });
+                  map.triggerRepaint();
+                };
+
                 window.setMapDarkTheme = function(isDark) {
                   const wantDark = !!isDark;
                   if (wantDark === currentDarkStyle) return;
                   currentDarkStyle = wantDark;
-                  const bg = wantDark ? '#0b1120' : '#e2e8f0';
+                  const bg = wantDark ? '#0b0f17' : '#e2e8f0';
                   document.documentElement.style.background = bg;
                   document.body.style.background = bg;
                   const el = document.getElementById('map');
@@ -2667,20 +1936,25 @@ class OsmMapFragment : Fragment(), LocationListener {
                   map.setStyle(nextUrl);
                 };
 
+                window.triggerResize = function() {
+                  try { map.resize(); } catch (e) {}
+                };
+
                 function scheduleRelock() {
                   if (isOverviewLock) return;
                   if (relockTimer) clearTimeout(relockTimer);
                   relockTimer = setTimeout(() => {
                     if (isOverviewLock) return;
                     userExploring = false;
+                    const pNow = perfMode2D ? 0 : presetPitch;
                     presetAnimUntilMs = Date.now() + 750;
                     map.easeTo({
                       center: [lastLon, lastLat],
                       bearing: lastBearing,
                       zoom: presetZoom,
-                      pitch: presetPitch,
-                      padding: getChasePadding(presetPitch),
-                      duration: 650
+                      pitch: pNow,
+                      padding: getChasePadding(pNow),
+                      duration: 550
                     });
                   }, 3500);
                 }
@@ -2725,6 +1999,17 @@ class OsmMapFragment : Fragment(), LocationListener {
                   }
                   map.triggerRepaint();
                 };
+                window.setStopPins = function(coordsArr) {
+                  stopMarkers.forEach(m => m.remove());
+                  stopMarkers = [];
+                  if (Array.isArray(coordsArr)) {
+                    coordsArr.forEach(c => {
+                      if (Array.isArray(c) && c.length >= 2) {
+                        stopMarkers.push(new maplibregl.Marker({ color: '#f59e0b' }).setLngLat([c[0], c[1]]).addTo(map));
+                      }
+                    });
+                  }
+                };
                 window.setTrafficRoute = function(geojsonObj) {
                   pendingRouteGeoJson = geojsonObj || { type: 'FeatureCollection', features: [] };
                   const src = map.getSource('vektor-route');
@@ -2743,6 +2028,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                   userExploring = false;
                   applyTrafficOpacity(false);
                   if (destMarker) { destMarker.remove(); destMarker = null; }
+                  stopMarkers.forEach(m => m.remove());
+                  stopMarkers = [];
                   map.triggerRepaint();
                 };
                 window.showRouteOverview = function(minLon, minLat, maxLon, maxLat) {
@@ -2757,10 +2044,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                     const padLat = spanLat * 0.08;
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
-                      { padding: { top: 115, bottom: 95, left: 60, right: 60 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 750 }
+                      { padding: { top: 115, bottom: 95, left: 60, right: 60 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
                     );
                   } catch (e) {
-                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 700 });
+                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 600 });
                   }
                   map.triggerRepaint();
                 };
@@ -2770,27 +2057,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   applyTrafficOpacity(false);
                   if (relockTimer) clearTimeout(relockTimer);
                   if (typeof z === 'number' && isFinite(z)) presetZoom = z;
-                  if (typeof p === 'number' && isFinite(p)) presetPitch = p;
-                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
-                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
-                  presetAnimUntilMs = Date.now() + 800;
-                  map.easeTo({
-                    center: [lastLon, lastLat],
-                    zoom: presetZoom,
-                    pitch: presetPitch,
-                    bearing: lastBearing,
-                    padding: getChasePadding(presetPitch),
-                    duration: 650
-                  });
-                  map.triggerRepaint();
-                };
-                window.applyCamPreset = function(z, p, lat, lon, bearing) {
-                  isOverviewLock = false;
-                  userExploring = false;
-                  applyTrafficOpacity(false);
-                  if (relockTimer) clearTimeout(relockTimer);
-                  if (typeof z === 'number' && isFinite(z)) presetZoom = z;
-                  if (typeof p === 'number' && isFinite(p)) presetPitch = p;
+                  presetPitch = perfMode2D ? 0 : ((typeof p === 'number' && isFinite(p)) ? p : presetPitch);
                   if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
                   if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
                   presetAnimUntilMs = Date.now() + 750;
@@ -2804,18 +2071,39 @@ class OsmMapFragment : Fragment(), LocationListener {
                   });
                   map.triggerRepaint();
                 };
+                window.applyCamPreset = function(z, p, lat, lon, bearing) {
+                  isOverviewLock = false;
+                  userExploring = false;
+                  applyTrafficOpacity(false);
+                  if (relockTimer) clearTimeout(relockTimer);
+                  if (typeof z === 'number' && isFinite(z)) presetZoom = z;
+                  presetPitch = perfMode2D ? 0 : ((typeof p === 'number' && isFinite(p)) ? p : presetPitch);
+                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
+                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  presetAnimUntilMs = Date.now() + 700;
+                  map.easeTo({
+                    center: [lastLon, lastLat],
+                    zoom: presetZoom,
+                    pitch: presetPitch,
+                    bearing: lastBearing,
+                    padding: getChasePadding(presetPitch),
+                    duration: 480
+                  });
+                  map.triggerRepaint();
+                };
                 window.updateCarLocation = function(lat, lon, bearing, dynZoom) {
                   lastLat = lat; lastLon = lon;
                   if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
                   if (!userExploring && !isOverviewLock && Date.now() >= presetAnimUntilMs) {
                     const targetZ = (typeof dynZoom === 'number' && isFinite(dynZoom)) ? dynZoom : presetZoom;
+                    const pNow = perfMode2D ? 0 : presetPitch;
                     map.easeTo({
                       center: [lon, lat],
                       bearing: lastBearing,
                       zoom: targetZ,
-                      pitch: presetPitch,
-                      padding: getChasePadding(presetPitch),
-                      duration: 550
+                      pitch: pNow,
+                      padding: getChasePadding(pNow),
+                      duration: perfMode2D ? 450 : 550
                     });
                   }
                   map.triggerRepaint();
@@ -2824,7 +2112,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   destCoord = [lon, lat];
                   if (destMarker) destMarker.remove();
                   destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(destCoord).addTo(map);
-                  map.flyTo({ center: [lon, lat], zoom: 16.0, pitch: 38, duration: 850 });
+                  map.flyTo({ center: [lon, lat], zoom: 16.0, pitch: perfMode2D ? 0 : 38, duration: 750 });
                 };
                 window.setDestPin = function(lat, lon) {
                   destCoord = [lon, lat];
@@ -2847,7 +2135,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val coordMatch = Regex("^(-?\\d+\\.\\d+)\\s*,\\s*(-?\\d+\\.\\d+)$").find(query)
         if (coordMatch != null) {
             activeStops.clear()
-            previewRouteToPoint(GeoPoint(coordMatch.groupValues[1].toDouble(), coordMatch.groupValues[2].toDouble()), "Saved Location", query)
+            previewRouteToPoint(MapPt(coordMatch.groupValues[1].toDouble(), coordMatch.groupValues[2].toDouble()), "Saved Location", query)
             return
         }
 
@@ -2855,7 +2143,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewTitle.text = "Searching: $query..."
         previewMeta.text = "Finding closest match..."
         btnStartNav.isEnabled = false
-        scheduleGlassBackdropRefresh(immediate = true)
 
         lifecycleScope.launch {
             val photon = fetchPlacesNearPoint(query, currentLat, currentLon, limit = 5)
@@ -2863,7 +2150,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 val best = photon.first()
                 AppConfig.addRecentPlace(requireContext(), RecentPlace(best.name, best.subtitle, best.lat, best.lon))
                 activeStops.clear()
-                previewRouteToPoint(GeoPoint(best.lat, best.lon), best.name, best.subtitle)
+                previewRouteToPoint(MapPt(best.lat, best.lon), best.name, best.subtitle)
                 return@launch
             }
             val dest = withContext(Dispatchers.IO) {
@@ -2878,7 +2165,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         val arr = JSONArray(resp.body?.string().orEmpty())
                         if (arr.length() == 0) return@withContext null
                         val obj = arr.getJSONObject(0)
-                        val pt = GeoPoint(obj.getDouble("lat"), obj.getDouble("lon"))
+                        val pt = MapPt(obj.getDouble("lat"), obj.getDouble("lon"))
                         val disp = obj.optString("display_name", query)
                         Triple(pt, disp.substringBefore(","), disp.substringAfter(",", "").trim().take(60))
                     }
@@ -2897,19 +2184,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    private fun removeAllRoutePolylines() {
-        routeTrafficJob?.cancel()
-        routeCasingLine?.let { mapView.overlays.remove(it) }
-        routeCasingLine = null
-        routeLine?.let { mapView.overlays.remove(it) }
-        routeLine = null
-        trafficRouteLines.forEach { mapView.overlays.remove(it) }
-        trafficRouteLines.clear()
-        alternateRouteLines.forEach { mapView.overlays.remove(it) }
-        alternateRouteLines.clear()
-    }
-
-    private fun buildRouteGeoJson(segments: List<Pair<List<GeoPoint>, Int>>): String {
+    private fun buildRouteGeoJson(segments: List<Pair<List<MapPt>, Int>>): String {
         val features = JSONArray()
         for ((pts, colorInt) in segments) {
             if (pts.size < 2) continue
@@ -2936,70 +2211,27 @@ class OsmMapFragment : Fragment(), LocationListener {
         }.toString()
     }
 
-    private fun pushRouteToOpenFreeMap(segments: List<Pair<List<GeoPoint>, Int>>) {
+    private fun pushRouteToMap(segments: List<Pair<List<MapPt>, Int>>) {
         val json = buildRouteGeoJson(segments)
         lastTrafficRouteGeoJson = json
-        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($json);", null)
-        }
+        webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($json);", null)
     }
 
-    private fun drawTrafficSegmentsOnMapView(
-        fullPoints: List<GeoPoint>,
-        segments: List<Pair<List<GeoPoint>, Int>>
-    ) {
-        if (!isAdded || !::mapView.isInitialized) return
-        routeCasingLine?.let { mapView.overlays.remove(it) }
-        routeCasingLine = null
-        routeLine?.let { mapView.overlays.remove(it) }
-        routeLine = null
-        trafficRouteLines.forEach { mapView.overlays.remove(it) }
-        trafficRouteLines.clear()
-
-        if (fullPoints.size >= 2) {
-            routeCasingLine = Polyline(mapView).apply {
-                setPoints(fullPoints)
-                outlinePaint.color = 0xCC0F172A.toInt()
-                outlinePaint.strokeWidth = 15f
-            }
-            mapView.overlays.add(routeCasingLine)
+    private fun computeBounds(pts: List<MapPt>): DoubleArray {
+        var minLon = Double.POSITIVE_INFINITY
+        var maxLon = Double.NEGATIVE_INFINITY
+        var minLat = Double.POSITIVE_INFINITY
+        var maxLat = Double.NEGATIVE_INFINITY
+        for (p in pts) {
+            if (p.longitude < minLon) minLon = p.longitude
+            if (p.longitude > maxLon) maxLon = p.longitude
+            if (p.latitude < minLat) minLat = p.latitude
+            if (p.latitude > maxLat) maxLat = p.latitude
         }
-
-        for ((pts, col) in segments) {
-            if (pts.size < 2) continue
-            val segLine = Polyline(mapView).apply {
-                setPoints(pts)
-                outlinePaint.color = col
-                outlinePaint.strokeWidth = 10.5f
-            }
-            trafficRouteLines.add(segLine)
-            mapView.overlays.add(segLine)
-        }
-
-        refreshStopMarkersOnMap()
-        myLocationOverlay?.let {
-            mapView.overlays.remove(it)
-            mapView.overlays.add(it)
-        }
-        destMarker?.let {
-            mapView.overlays.remove(it)
-            mapView.overlays.add(it)
-        }
-        bringCar3DOverlayToTop()
-        mapView.invalidate()
+        return doubleArrayOf(minLon, minLat, maxLon, maxLat)
     }
 
-    /**
-     * Real-Time Google Maps Traffic Route Coloring Engine:
-     * Fetches Google's lightweight 4.7 KB transparent live traffic tiles (z=15) along the route in parallel,
-     * classifies each road vertex into:
-     *   - Heavy Traffic: Red (#DC2626)
-     *   - Medium Traffic: Orange (#F97316)
-     *   - Below-Average Traffic: Yellow (#FACC15)
-     *   - Free-Flow Clear: Google Blue (#1A73E8)
-     * Merges consecutive same-color runs so both MapView & OpenFreeMap 3D render crisp live traffic routes!
-     */
-    private suspend fun sampleRouteTrafficColors(points: List<GeoPoint>): List<Pair<List<GeoPoint>, Int>> =
+    private suspend fun sampleRouteTrafficColors(points: List<MapPt>): List<Pair<List<MapPt>, Int>> =
         withContext(Dispatchers.IO) {
             val blue = 0xFF1A73E8.toInt()
             val yellow = 0xFFFACC15.toInt()
@@ -3020,7 +2252,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                 return intArrayOf(tx, ty, px, py)
             }
 
-            // Collect unique tiles along route (capped at 16 tiles for instant <300ms fetch)
             val coordsInfo = Array(points.size) { idx ->
                 latLonToTilePx(points[idx].latitude, points[idx].longitude)
             }
@@ -3068,7 +2299,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                     val cx = c[2]
                     val cy = c[3]
                     var worst = 0
-                    // Sample 7x7 road footprint (~12m radius) to catch traffic lines despite slight road centerline offsets
                     for (dy in -3..3) {
                         val py = (cy + dy).coerceIn(0, bmp.height - 1)
                         for (dx in -3..3) {
@@ -3080,11 +2310,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                             val g = (pix ushr 8) and 0xFF
                             val b = pix and 0xFF
                             val s = when {
-                                // Heavy jam: bright red OR Google dark maroon (112,32,32)
                                 r > 92 && g < 78 && b < 78 && (r - g) >= 40 -> 3
-                                // Medium traffic: orange
                                 r > 175 && g in 72..156 && b < 95 && (r - g) >= 46 -> 2
-                                // Below average traffic: yellow / amber
                                 r > 180 && g in 145..238 && b < 115 && (r - g) < 55 -> 1
                                 else -> 0
                             }
@@ -3096,7 +2323,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                     sev[i] = worst
                 }
 
-                // Smooth 1-vertex isolated spikes so color transitions look sleek and continuous
                 for (i in 1 until sev.size - 1) {
                     if (sev[i - 1] == sev[i + 1] && sev[i] != sev[i - 1]) {
                         sev[i] = sev[i - 1]
@@ -3110,7 +2336,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     else -> blue
                 }
 
-                val out = mutableListOf<Pair<List<GeoPoint>, Int>>()
+                val out = mutableListOf<Pair<List<MapPt>, Int>>()
                 var runColor = sevToColor(maxOf(sev[0], sev[1]))
                 var runPts = mutableListOf(points[0], points[1])
                 for (i in 1 until points.size - 1) {
@@ -3137,8 +2363,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         routeTrafficJob = lifecycleScope.launch {
             val segments = sampleRouteTrafficColors(route.points)
             if (!isAdded || pendingRoute !== route) return@launch
-            drawTrafficSegmentsOnMapView(route.points, segments)
-            pushRouteToOpenFreeMap(segments)
+            pushRouteToMap(segments)
         }
     }
 
@@ -3153,34 +2378,12 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    private fun renderPreviewRoutesOnMap(showAlternates: Boolean) {
-        removeAllRoutePolylines()
+    private fun renderActiveRouteOnMap() {
         val routes = previewRoutes
         if (routes.isEmpty()) return
-        val activeIdx = selectedRouteIndex.coerceIn(0, routes.lastIndex)
-
-        if (showAlternates) {
-            routes.forEachIndexed { idx, r ->
-                if (idx == activeIdx) return@forEachIndexed
-                val altLine = Polyline(mapView).apply {
-                    setPoints(r.points)
-                    outlinePaint.color = Color.parseColor("#94A3B8")
-                    outlinePaint.strokeWidth = 9f
-                    setOnClickListener { _, _, _ ->
-                        selectPreviewRoute(idx)
-                        true
-                    }
-                }
-                alternateRouteLines.add(altLine)
-                mapView.overlays.add(altLine)
-            }
-        }
-
-        val active = routes[activeIdx]
+        val active = routes[selectedRouteIndex.coerceIn(0, routes.lastIndex)]
         val initialSegments = listOf(active.points to 0xFF1A73E8.toInt())
-        drawTrafficSegmentsOnMapView(active.points, initialSegments)
-        pushRouteToOpenFreeMap(initialSegments)
-        // Immediately overlay real-time Google Traffic colors (Blue / Yellow / Orange / Red) along the route!
+        pushRouteToMap(initialSegments)
         refreshActiveRouteTrafficOverlay(active)
     }
 
@@ -3214,7 +2417,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 minimumHeight = 0
                 textSize = AppConfig.sp(ctx, 11.5f)
                 typeface = tfBold
-                background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 14)
+                background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 14, if (selected) 0 else p.outline)
                 setTextColor(if (selected) p.onPrimary else p.textPrimary)
                 setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
                 setOnClickListener { selectPreviewRoute(idx) }
@@ -3236,14 +2439,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         val subPart = if (route.destSubtitle.isNotBlank()) " • ${route.destSubtitle}" else ""
         previewMeta.text = "${route.totalDurMin} min (${String.format(Locale.US, "%.1f", route.totalDistKm)} km)$via$subPart"
         rebuildRouteOptionChips()
-        renderPreviewRoutesOnMap(showAlternates = !isNavigating)
+        renderActiveRouteOnMap()
         lastBroadcastEtaMin = route.totalDurMin
         (activity as? MainActivity)?.updateNavigationEta(route.totalDurMin, route.destName)
     }
 
-    private fun previewRouteToPoint(destPt: GeoPoint, destName: String, destSubtitle: String, autoResumeNav: Boolean = false) {
+    private fun previewRouteToPoint(destPt: MapPt, destName: String, destSubtitle: String, autoResumeNav: Boolean = false) {
         if (!autoResumeNav) {
-            applyNav3DTiltMode(false)
             previewCard.isVisible = true
             routeOptionsScroll.isVisible = false
             previewTitle.text = destName
@@ -3252,24 +2454,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         lifecycleScope.launch {
-            val origin = GeoPoint(currentLat, currentLon)
+            val origin = MapPt(currentLat, currentLon)
             val waypoints = activeStops.map { it.point }
             val routes = fetchOsrmRoutesWithSteps(origin, waypoints, destPt, destName, destSubtitle)
-
-            if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-                webMapView?.evaluateJavascript("window.flyToDest && window.flyToDest(${destPt.latitude}, ${destPt.longitude});", null)
-            }
-
-            removeAllRoutePolylines()
-            destMarker?.let { mapView.overlays.remove(it) }
-
-            destMarker = Marker(mapView).apply {
-                position = destPt
-                title = destName
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-            }
-            mapView.overlays.add(destMarker)
-            bringCar3DOverlayToTop()
+            if (!isAdded) return@launch
 
             if (routes.isNotEmpty()) {
                 previewRoutes = routes
@@ -3277,29 +2465,22 @@ class OsmMapFragment : Fragment(), LocationListener {
                 pendingRoute = routes[0]
 
                 if (autoResumeNav && isNavigating) {
-                    renderPreviewRoutesOnMap(showAlternates = false)
+                    renderActiveRouteOnMap()
                     activeStepIdx = 0
                     lastSpokenKey = ""
                     updateViaStopBar()
-                    updateTurnByTurnProgress(GeoPoint(currentLat, currentLon))
+                    updateTurnByTurnProgress(MapPt(currentLat, currentLon))
                 } else {
                     btnStartNav.isEnabled = true
                     previewCard.isVisible = true
                     selectPreviewRoute(0)
-                    try {
-                        val allPts = routes.flatMap { it.points } + origin + destPt
-                        val bb = BoundingBox.fromGeoPointsSafe(allPts)
-                        mapView.zoomToBoundingBox(bb.increaseByScale(1.25f), true)
-                        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-                            webMapView?.evaluateJavascript(
-                                "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
-                                    "window.showRouteOverview && window.showRouteOverview(${bb.lonWest}, ${bb.latSouth}, ${bb.lonEast}, ${bb.latNorth});",
-                                null
-                            )
-                        }
-                    } catch (_: Exception) {
-                        mapView.controller.animateTo(destPt)
-                    }
+                    val allPts = routes.flatMap { it.points } + origin + destPt
+                    val b = computeBounds(allPts)
+                    webMapView?.evaluateJavascript(
+                        "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
+                            "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]});",
+                        null
+                    )
                 }
             } else {
                 val directKm = haversineKm(origin.latitude, origin.longitude, destPt.latitude, destPt.longitude)
@@ -3315,18 +2496,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                 previewTitle.text = destName
                 previewMeta.text = "${String.format(Locale.US, "%.1f", directKm)} km (direct)"
                 btnStartNav.isEnabled = true
-                renderPreviewRoutesOnMap(showAlternates = false)
-                mapView.controller.animateTo(destPt)
+                renderActiveRouteOnMap()
+                webMapView?.evaluateJavascript("window.flyToDest && window.flyToDest(${destPt.latitude}, ${destPt.longitude});", null)
             }
-            mapView.invalidate()
-            scheduleGlassBackdropRefresh(immediate = true)
         }
     }
 
     private suspend fun fetchOsrmRoutesWithSteps(
-        origin: GeoPoint,
-        waypoints: List<GeoPoint>,
-        destPt: GeoPoint,
+        origin: MapPt,
+        waypoints: List<MapPt>,
+        destPt: MapPt,
         destName: String,
         destSubtitle: String
     ): List<ActiveRouteData> = withContext(Dispatchers.IO) {
@@ -3348,10 +2527,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                     val distKm = rObj.optDouble("distance", 0.0) / 1000.0
                     val durMin = (rObj.optDouble("duration", 0.0) / 60.0).roundToInt().coerceAtLeast(1)
                     val coords = rObj.getJSONObject("geometry").getJSONArray("coordinates")
-                    val pts = ArrayList<GeoPoint>(coords.length())
+                    val pts = ArrayList<MapPt>(coords.length())
                     for (i in 0 until coords.length()) {
                         val c = coords.getJSONArray(i)
-                        pts.add(GeoPoint(c.getDouble(1), c.getDouble(0)))
+                        pts.add(MapPt(c.getDouble(1), c.getDouble(0)))
                     }
                     val steps = ArrayList<NavStep>()
                     var summaryRoad = ""
@@ -3365,7 +2544,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 val st = rawSteps.getJSONObject(i)
                                 val man = st.optJSONObject("maneuver") ?: continue
                                 val loc = man.optJSONArray("location") ?: continue
-                                val pt = GeoPoint(loc.getDouble(1), loc.getDouble(0))
+                                val pt = MapPt(loc.getDouble(1), loc.getDouble(0))
                                 val (uiText, speech) = formatManeuver(
                                     man.optString("type", "continue"),
                                     man.optString("modifier", ""),
@@ -3423,35 +2602,21 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopPanel.isVisible = false
         updateViaStopBar()
 
-        renderPreviewRoutesOnMap(showAlternates = false)
-        myLocationOverlay?.enableFollowLocation()
+        renderActiveRouteOnMap()
 
-        // Always launch navigation on the Close chase camera preset on BOTH maps!
         activeCamPresetIdx = 0
         userExploringMap = false
-        autoRelockHandler.removeCallbacks(autoRelockRunnable)
-        applyNav3DTiltMode(true)
-        if (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true) {
-            val (ofmZoom, ofmPitch) = computeOpenFreeMapChaseParams(currentSpeedKmh)
-            webMapView?.evaluateJavascript(
-                "window.resumeChaseCamera && window.resumeChaseCamera($ofmZoom, $ofmPitch, $currentLat, $currentLon, $currentBearing);",
-                null
-            )
-        } else {
-            val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-            userTiltDeg = if (AppConfig.isNav3DTiltEnabled(requireContext())) cameraPresets[0].tiltDeg else 0f
-            applyTiltAngle(userTiltDeg, animate = true)
-            mapView.controller.setZoom(initZoom)
-            mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
-            if (currentSpeedKmh >= 4) {
-                animateMapOrientationTo(-currentBearing, durationMs = 380L)
-            }
-        }
+        autoRelockHandler.removeCallbacks(clearExploreRunnable)
+        val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
+        webMapView?.evaluateJavascript(
+            "window.resumeChaseCamera && window.resumeChaseCamera($zoom, $pitch, $currentLat, $currentLon, $currentBearing);",
+            null
+        )
 
         lastBroadcastEtaMin = route.totalDurMin
         (activity as? MainActivity)?.updateNavigationEta(route.totalDurMin, route.destName)
         startRouteTrafficAutoRefresh()
-        updateTurnByTurnProgress(GeoPoint(currentLat, currentLon))
+        updateTurnByTurnProgress(MapPt(currentLat, currentLon))
         speakNav("Starting navigation to ${route.destName}. ${route.totalDurMin} minutes.")
     }
 
@@ -3462,49 +2627,25 @@ class OsmMapFragment : Fragment(), LocationListener {
             isOverviewMode = true
             btnRouteOverview.text = "Resume"
             addStopPanel.isVisible = false
-            applyNav3DTiltMode(false)
-            myLocationOverlay?.disableFollowLocation()
-            mapView.setMapCenterOffset(0, 0)
-            mapView.mapOrientation = 0f
-            try {
-                val pts = route.points + GeoPoint(currentLat, currentLon) + route.destPoint
-                val bb = BoundingBox.fromGeoPointsSafe(pts)
-                mapView.zoomToBoundingBox(bb.increaseByScale(1.24f), true)
-                if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-                    val pushRouteJs = if (lastTrafficRouteGeoJson.isNotBlank()) {
-                        "window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);"
-                    } else ""
-                    webMapView?.evaluateJavascript(
-                        pushRouteJs +
-                            "window.showRouteOverview && window.showRouteOverview(${bb.lonWest}, ${bb.latSouth}, ${bb.lonEast}, ${bb.latNorth});",
-                        null
-                    )
-                }
-            } catch (_: Exception) {
-                mapView.controller.setZoom(13.0)
-                mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
-            }
-            mapView.invalidate()
+            val pts = route.points + MapPt(currentLat, currentLon) + route.destPoint
+            val b = computeBounds(pts)
+            val pushRouteJs = if (lastTrafficRouteGeoJson.isNotBlank()) {
+                "window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);"
+            } else ""
+            webMapView?.evaluateJavascript(
+                pushRouteJs + "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]});",
+                null
+            )
         } else {
             isOverviewMode = false
             userExploringMap = false
-            autoRelockHandler.removeCallbacks(autoRelockRunnable)
+            autoRelockHandler.removeCallbacks(clearExploreRunnable)
             btnRouteOverview.text = "Overview"
-            if (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true) {
-                val (ofmZoom, ofmPitch) = computeOpenFreeMapChaseParams(currentSpeedKmh)
-                webMapView?.evaluateJavascript(
-                    "window.resumeChaseCamera && window.resumeChaseCamera($ofmZoom, $ofmPitch, $currentLat, $currentLon, $currentBearing);",
-                    null
-                )
-            } else {
-                myLocationOverlay?.enableFollowLocation()
-                applyNav3DTiltMode(true)
-                val (initZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-                mapView.controller.setZoom(initZoom)
-                mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
-                if (currentSpeedKmh >= 4) mapView.mapOrientation = -currentBearing
-                mapView.invalidate()
-            }
+            val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
+            webMapView?.evaluateJavascript(
+                "window.resumeChaseCamera && window.resumeChaseCamera($zoom, $pitch, $currentLat, $currentLon, $currentBearing);",
+                null
+            )
         }
     }
 
@@ -3517,10 +2658,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopPanel.isVisible = false
         viaStopBar.isVisible = false
         activeStops.clear()
-        removeStopMarkers()
-        applyNav3DTiltMode(false)
-        mapView.setMapCenterOffset(0, 0)
-        mapView.mapOrientation = 0f
         tts?.stop()
         releaseTtsAudioFocus()
         clearRouteAndPreview()
@@ -3537,27 +2674,18 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopPanel.isVisible = false
         viaStopBar.isVisible = false
         activeStops.clear()
-        removeStopMarkers()
         isNavigating = false
         isOverviewMode = false
         btnRouteOverview.text = "Overview"
-        applyNav3DTiltMode(false)
-        mapView.setMapCenterOffset(0, 0)
-        mapView.mapOrientation = 0f
+        routeTrafficJob?.cancel()
         routeTrafficRefreshJob?.cancel()
         lastTrafficRouteGeoJson = ""
         lastBroadcastEtaMin = 0
         (activity as? MainActivity)?.updateNavigationEta(0, "")
-        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            webMapView?.evaluateJavascript("window.clearTrafficRoute && window.clearTrafficRoute();", null)
-        }
-        removeAllRoutePolylines()
-        destMarker?.let { mapView.overlays.remove(it) }
-        destMarker = null
-        mapView.invalidate()
+        webMapView?.evaluateJavascript("window.clearTrafficRoute && window.clearTrafficRoute();", null)
     }
 
-    private fun updateTurnByTurnProgress(curPt: GeoPoint) {
+    private fun updateTurnByTurnProgress(curPt: MapPt) {
         val route = pendingRoute ?: return
 
         if (activeStops.isNotEmpty()) {
@@ -3565,7 +2693,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val dStopM = haversineKm(curPt.latitude, curPt.longitude, nextStop.point.latitude, nextStop.point.longitude) * 1000.0
             if (dStopM < 60.0) {
                 activeStops.removeAt(0)
-                refreshStopMarkersOnMap()
+                pushStopPinsToMap()
                 updateViaStopBar()
                 speakNav("Arrived at ${nextStop.name}. Continuing to ${route.destName}.")
             }
@@ -3573,7 +2701,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val distToDestM = haversineKm(curPt.latitude, curPt.longitude, route.destPoint.latitude, route.destPoint.longitude) * 1000.0
         if (activeStops.isEmpty() && distToDestM < 45.0) {
-            navBannerText.text = "🏁 Arrived at ${route.destName}"
+            navBannerText.text = "Arrived at ${route.destName}"
             navSubText.text = "Destination reached"
             routeTrafficRefreshJob?.cancel()
             lastBroadcastEtaMin = 0
@@ -3583,9 +2711,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             btnAddStopNav.isVisible = false
             addStopPanel.isVisible = false
             viaStopBar.isVisible = false
-            applyNav3DTiltMode(false)
-            mapView.setMapCenterOffset(0, 0)
-            mapView.mapOrientation = 0f
             return
         }
 
@@ -3596,7 +2721,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             if (minOffRouteM > 65.0) {
                 lastRerouteMs = now
-                navBannerText.text = "↻ Rerouting..."
+                navBannerText.text = "Rerouting..."
                 speakNav("Rerouting")
                 previewRouteToPoint(route.destPoint, route.destName, route.destSubtitle, autoResumeNav = true)
                 return
@@ -3636,13 +2761,22 @@ class OsmMapFragment : Fragment(), LocationListener {
                 speakNav(if (bucket == "now") nextStep.spokenText else "In $bucket, ${nextStep.spokenText}")
             }
         } else {
-            navBannerText.text = "↑ Head towards ${route.destName}"
+            navBannerText.text = "Head towards ${route.destName}"
             navSubText.text = String.format(Locale.US, "%.1f km remaining", distToDestM / 1000.0)
         }
     }
 
     private fun speakNav(text: String) {
         if (!isAdded || !ttsReady || !AppConfig.isVoiceNavEnabled(requireContext())) return
+        speakWithDucking(text, "nav_${System.currentTimeMillis()}")
+    }
+
+    private fun speakSpeedCamWarning(text: String) {
+        if (!isAdded || !ttsReady || !AppConfig.isSpeedCamVoiceEnabled(requireContext())) return
+        speakWithDucking(text, "cam_${System.currentTimeMillis()}")
+    }
+
+    private fun speakWithDucking(text: String, uttId: String) {
         try {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(
@@ -3654,7 +2788,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 .build()
             ttsFocusRequest = req
             audioManager?.requestAudioFocus(req)
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nav_${System.currentTimeMillis()}")
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId)
         } catch (_: Exception) {
         }
     }
@@ -3714,9 +2848,6 @@ class OsmMapFragment : Fragment(), LocationListener {
     ) {
         if (!isAdded) return
         val now = System.currentTimeMillis()
-        // Priority 5 = iPhone NMEA GPS hotspot bridge (strictly overrides headunit hardware GPS while fresh < 10s)
-        // Priority 4 = Hardware GNSS
-        // Priority 2-3 = High-accuracy Fused; Priority 1 = Wi-Fi BSSID
         if (priority < 5 && (now - lastHotspotGpsMs < 10_000L)) return
         if (priority < 4 && (now - lastHardwareGpsMs < 15_000L)) return
 
@@ -3724,12 +2855,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (source == "GPS") lastHardwareGpsMs = now else if (source != "NMEA GPS") lastNonHwGpsMs = now
         lastGpsAccuracyM = accuracyM
 
-        // Clamp stationary GPS jitter (< 3 km/h -> 0)
         val cleanSpeedKmh = speedKmh?.let { if (it < 3) 0 else it }
 
         val prevLat = currentLat
         val prevLon = currentLon
-        val prevBearing = currentBearing
         currentLat = lat
         currentLon = lon
         currentLocSource = source
@@ -3741,18 +2870,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             haversineKm(prevLat, prevLon, lat, lon) > 0.006 -> computeBearing(prevLat, prevLon, lat, lon)
             else -> currentBearing
         }
-        val bearingDelta = ((effectiveBearing - prevBearing + 540f) % 360f) - 180f
         currentBearing = effectiveBearing
-
-        val loc = Location(source).apply {
-            latitude = lat
-            longitude = lon
-            time = now
-            bearing = effectiveBearing
-            accuracy = accuracyM
-            if (cleanSpeedKmh != null) speed = cleanSpeedKmh / 3.6f
-        }
-        unifiedLocationProvider.pushLocation(loc)
 
         if (cleanSpeedKmh != null) {
             speedText.text = cleanSpeedKmh.toString()
@@ -3760,76 +2878,30 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         updateGpsBadgeUi()
 
-        // Feed real GPS speed & turn delta directly to Same-Plane 3D Road Car Overlay
-        if (::car3DRoadRenderer.isInitialized && is3DChaseActive) {
-            car3DRoadRenderer.updateTelemetry(currentSpeedKmh, if (currentSpeedKmh >= 4) bearingDelta else 0f)
-            if (::mapView.isInitialized && mapView.isVisible) mapView.invalidate()
-        }
-
         refreshRoadSpeedLimitIfNeeded(lat, lon)
         updateTripMeterFromFix(lat, lon, cleanSpeedKmh ?: currentSpeedKmh, now)
         evaluateSpeedCameras(lat, lon, effectiveBearing, currentSpeedKmh)
         refreshOsmSpeedCamerasAsync(lat, lon)
 
-        val pt = GeoPoint(lat, lon)
-        if (activeProvider == MapProvider.OPEN_FREE_MAP && webMapView?.isVisible == true) {
-            val brg = if (isNavigating || currentSpeedKmh >= 4) effectiveBearing else 0f
-            val (ofmZoom, _) = computeOpenFreeMapChaseParams(currentSpeedKmh)
-            webMapView?.evaluateJavascript(
-                "window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg, $ofmZoom);",
-                null
-            )
-            if (isNavigating) {
-                updateTurnByTurnProgress(pt)
-            }
-        } else if (mapView.isVisible) {
-            if (isNavigating) {
-                if (!isOverviewMode && !userExploringMap) {
-                    mapView.controller.animateTo(pt)
-                    if (currentSpeedKmh >= 4) {
-                        mapView.mapOrientation = -effectiveBearing
-                    }
-                    val (targetZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-                    val curZ = mapView.zoomLevelDouble
-                    val diff = targetZoom - curZ
-                    if (abs(diff) > 0.08) {
-                        mapView.controller.setZoom((curZ + diff * 0.28).coerceIn(14.5, 20.0))
-                    }
-                    updateDynamicChaseAnchor(currentSpeedKmh)
-                }
-                updateTurnByTurnProgress(pt)
-            } else if (!userExploringMap) {
-                val followOn = myLocationOverlay?.isFollowLocationEnabled == true
-                if (!hasCenteredOnLiveFix || (followOn && priority >= 4)) {
-                    hasCenteredOnLiveFix = true
-                    mapView.controller.animateTo(pt)
-                }
-                // Speed-dynamic zoom & heading behind car (zoomed IN close at low speed, smoothly pulls back at high speed!)
-                if (followOn && is3DChaseActive) {
-                    if (currentSpeedKmh >= 4) {
-                        mapView.mapOrientation = -effectiveBearing
-                    }
-                    val (targetZoom, _) = computeDynamicChaseParams(currentSpeedKmh)
-                    val curZ = mapView.zoomLevelDouble
-                    val diff = targetZoom - curZ
-                    if (abs(diff) > 0.08) {
-                        mapView.controller.setZoom((curZ + diff * 0.26).coerceIn(14.5, 20.0))
-                    }
-                    updateDynamicChaseAnchor(currentSpeedKmh)
-                }
-            }
-            scheduleGlassBackdropRefresh()
+        val brg = if (isNavigating || currentSpeedKmh >= 4) effectiveBearing else 0f
+        val (zoom, _) = computeCameraParams(currentSpeedKmh)
+        webMapView?.evaluateJavascript(
+            "window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg, $zoom);",
+            null
+        )
+        if (isNavigating) {
+            updateTurnByTurnProgress(MapPt(lat, lon))
         }
     }
 
     private fun recenterOnActiveLocation(showSourceToast: Boolean) {
         userExploringMap = false
-        autoRelockHandler.removeCallbacks(autoRelockRunnable)
+        autoRelockHandler.removeCallbacks(clearExploreRunnable)
         if (isNavigating && isOverviewMode) {
             isOverviewMode = false
             btnRouteOverview.text = "Overview"
         }
-        applyCameraPreset(activeCamPresetIdx, animate = true, showToast = false)
+        applyCameraPreset(activeCamPresetIdx, showToast = false)
         if (showSourceToast && isAdded) {
             val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
             if (lm != null && !lm.isLocationEnabled && (System.currentTimeMillis() - lastHotspotGpsMs) >= 10_000L) {
@@ -3865,10 +2937,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         return hosts.toList()
     }
 
-    /**
-     * iPhone / Phone NMEA GPS Bridge (real satellite $GPRMC/$GPGGA stream over hotspot).
-     * Runs at priority = 5 so iPhone GPS strictly overrides headunit GPS whenever active!
-     */
     fun restartAutoLocationEngine() {
         hotspotTcpJob?.cancel()
         hotspotUdpJob?.cancel()
@@ -3938,7 +3006,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    private fun parseAnyNmea(sentence: String): Triple<GeoPoint, Int?, Float?>? {
+    private fun parseAnyNmea(sentence: String): Triple<MapPt, Int?, Float?>? {
         return when {
             sentence.startsWith("\$GPRMC") || sentence.startsWith("\$GNRMC") -> parseNmeaRmc(sentence)
             sentence.startsWith("\$GPGGA") || sentence.startsWith("\$GNGGA") -> parseNmeaGga(sentence)
@@ -3946,7 +3014,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    private fun parseNmeaRmc(sentence: String): Triple<GeoPoint, Int?, Float?>? {
+    private fun parseNmeaRmc(sentence: String): Triple<MapPt, Int?, Float?>? {
         val parts = sentence.split(",")
         if (parts.size < 9 || parts[2] != "A") return null
         val lat = nmeaToDecimal(parts[3], parts[4]) ?: return null
@@ -3954,15 +3022,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         val knots = parts[7].toDoubleOrNull() ?: 0.0
         val course = parts[8].toFloatOrNull()
         val kmh = (knots * 1.852).roundToInt().coerceAtLeast(0)
-        return Triple(GeoPoint(lat, lon), if (kmh < 3) 0 else kmh, course)
+        return Triple(MapPt(lat, lon), if (kmh < 3) 0 else kmh, course)
     }
 
-    private fun parseNmeaGga(sentence: String): Triple<GeoPoint, Int?, Float?>? {
+    private fun parseNmeaGga(sentence: String): Triple<MapPt, Int?, Float?>? {
         val parts = sentence.split(",")
         if (parts.size < 7 || parts[6].toIntOrNull().let { it == null || it <= 0 }) return null
         val lat = nmeaToDecimal(parts[2], parts[3]) ?: return null
         val lon = nmeaToDecimal(parts[4], parts[5]) ?: return null
-        return Triple(GeoPoint(lat, lon), null, null)
+        return Triple(MapPt(lat, lon), null, null)
     }
 
     private fun nmeaToDecimal(rawStr: String, dir: String): Double? {
@@ -3994,20 +3062,15 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     // ==================== SPEED CAMERAS (GHAZIABAD/NCR + OSM + CUSTOM) ====================
 
-    private fun pushSpeedCamerasToMaps() {
+    private fun pushSpeedCamerasToMap() {
         if (!isAdded) return
         val ctx = requireContext()
-        if (::mapView.isInitialized && mapView.isVisible) {
-            mapView.invalidate()
+        val json = if (AppConfig.isSpeedCamAlertsEnabled(ctx)) {
+            SpeedCameraManager.toGeoJsonString(ctx, currentLat, currentLon)
+        } else {
+            "{\"type\":\"FeatureCollection\",\"features\":[]}"
         }
-        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
-            val json = if (AppConfig.isSpeedCamAlertsEnabled(ctx)) {
-                SpeedCameraManager.toGeoJsonString(ctx, currentLat, currentLon)
-            } else {
-                "{\"type\":\"FeatureCollection\",\"features\":[]}"
-            }
-            webMapView?.evaluateJavascript("window.setSpeedCameras && window.setSpeedCameras($json);", null)
-        }
+        webMapView?.evaluateJavascript("window.setSpeedCameras && window.setSpeedCameras($json);", null)
     }
 
     private fun refreshOsmSpeedCamerasAsync(lat: Double, lon: Double) {
@@ -4017,26 +3080,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             val ctx = context ?: return@launch
             val updated = SpeedCameraManager.refreshOsmCamerasIfNeeded(ctx, lat, lon)
             if (updated && isAdded) {
-                pushSpeedCamerasToMaps()
+                pushSpeedCamerasToMap()
             }
-        }
-    }
-
-    private fun speakSpeedCamWarning(text: String) {
-        if (!isAdded || !ttsReady || !AppConfig.isSpeedCamVoiceEnabled(requireContext())) return
-        try {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .build()
-            ttsFocusRequest = req
-            audioManager?.requestAudioFocus(req)
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cam_${System.currentTimeMillis()}")
-        } catch (_: Exception) {
         }
     }
 
@@ -4098,12 +3143,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                 if (which < limitValues.size) {
                     val lim = limitValues[which]
                     SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, lim, "Custom ${lim} km/h Cam")
-                    pushSpeedCamerasToMaps()
+                    pushSpeedCamerasToMap()
                     Toast.makeText(ctx, "Pinned ${lim} km/h speed camera here!", Toast.LENGTH_SHORT).show()
                 } else {
                     val removed = SpeedCameraManager.removeNearestCustomCamera(ctx, currentLat, currentLon, 600f)
                     if (removed != null) {
-                        pushSpeedCamerasToMaps()
+                        pushSpeedCamerasToMap()
                         Toast.makeText(ctx, "Removed custom camera: ${removed.name}", Toast.LENGTH_SHORT).show()
                     } else {
                         Toast.makeText(ctx, "No custom camera within 600m", Toast.LENGTH_SHORT).show()
@@ -4135,7 +3180,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         container.addView(statusTv)
 
         val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = android.widget.ScrollView(ctx).apply { addView(listBox) }
+        val scroll = ScrollView(ctx).apply { addView(listBox) }
         container.addView(scroll, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 260, false)).apply {
             topMargin = AppConfig.dp(ctx, 8, false)
         })
@@ -4172,7 +3217,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         dlg.dismiss()
                         activeStops.clear()
                         AppConfig.addRecentPlace(ctx, RecentPlace(st.name, st.subtitle, st.lat, st.lon))
-                        previewRouteToPoint(GeoPoint(st.lat, st.lon), st.name, st.subtitle)
+                        previewRouteToPoint(MapPt(st.lat, st.lon), st.name, st.subtitle)
                     }
                 }
                 val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -4338,30 +3383,22 @@ class OsmMapFragment : Fragment(), LocationListener {
             .show()
     }
 
-    // ==================== APPEARANCE & OFFLINE DOWNLOAD ====================
+    // ==================== MINIMALIST MATERIAL YOU APPEARANCE ====================
 
     fun applyAppearance() {
-        if (!isAdded || !::mapView.isInitialized) return
+        if (!isAdded || !::searchBar.isInitialized) return
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         val tf = AppConfig.getTypeface(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
 
-        mapView.zoomController.setVisibility(
-            if (AppConfig.isMapZoomButtonsEnabled(ctx))
-                CustomZoomButtonsController.Visibility.SHOW_AND_FADEOUT
-            else
-                CustomZoomButtonsController.Visibility.NEVER
-        )
-        applyMapTileTheme()
-        if (::car3DRoadRenderer.isInitialized) car3DRoadRenderer.refreshAppearance(ctx)
-        if (!is3DChaseActive) applyFlatMapCarBitmap()
-        mapView.invalidate()
+        val dark = AppConfig.isNightNow(ctx)
+        webMapView?.evaluateJavascript("window.setMapDarkTheme && window.setMapDarkTheme($dark);", null)
 
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
-        searchBar.background = AppConfig.frostedOverlayBg(ctx, searchBar, glassBackdrop, p, 22)
+        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 20)
         searchBar.setPadding(padH, padV, padH, padV)
 
         speedCard.setPadding(AppConfig.dp(ctx, 12), padV, AppConfig.dp(ctx, 12), padV)
@@ -4375,7 +3412,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         speedLimitSign.typeface = tfBold
         updateSpeedometerAndSign(currentSpeedKmh)
 
-        // Compact, centered, fully UI-Scaled green turn-by-turn pill banner (Top or Bottom via Settings)
         applyNavBannerPosition()
         navBannerCard.background = AppConfig.roundedBg(ctx, 0xEC15803D.toInt(), 16, 0x44FFFFFF)
         val navPadH = AppConfig.dp(ctx, 11)
@@ -4408,9 +3444,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnRemoveStop.textSize = AppConfig.sp(ctx, 11f)
         btnRemoveStop.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false))
 
-        addStopPanel.background = AppConfig.frostedOverlayBg(ctx, addStopPanel, glassBackdrop, p, 18)
+        addStopPanel.background = AppConfig.floatingSurfaceBg(ctx, p, 18)
         addStopPanel.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false))
-        addStopInput.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
+        addStopInput.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
         addStopInput.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 7, false))
         addStopInput.setTextColor(p.textPrimary)
         addStopInput.setHintTextColor(p.textSecondary)
@@ -4423,7 +3459,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         btnAddStopNav.setColorFilter(p.onPrimary)
 
-        previewCard.background = AppConfig.frostedOverlayBg(ctx, previewCard, glassBackdrop, p, 20)
+        previewCard.background = AppConfig.floatingSurfaceBg(ctx, p, 20)
         previewCard.setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false))
         previewTitle.setTextColor(p.textPrimary)
         previewTitle.textSize = AppConfig.sp(ctx, 15.5f)
@@ -4432,7 +3468,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewMeta.textSize = AppConfig.sp(ctx, 12.5f)
         btnStartNav.background = AppConfig.roundedBg(ctx, 0xFF16A34A.toInt(), 14)
         btnStartNav.typeface = tfBold
-        btnClosePreview.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
+        btnClosePreview.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
         btnClosePreview.setTextColor(p.textPrimary)
 
         searchInput.setTextColor(p.textPrimary)
@@ -4448,7 +3484,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val chipSz = AppConfig.dp(ctx, 34)
         for (i in 0 until quickRow.childCount) {
             (quickRow.getChildAt(i) as? ImageButton)?.apply {
-                background = AppConfig.frostedOverlayBg(ctx, this, glassBackdrop, p, 17)
+                background = AppConfig.floatingSurfaceBg(ctx, p, 17)
                 setColorFilter(p.textPrimary)
                 layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
                     width = chipSz
@@ -4457,44 +3493,40 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
         val pillPadH = AppConfig.dp(ctx, 10)
-        btnTrafficToggle.background = AppConfig.frostedOverlayBg(ctx, btnTrafficToggle, glassBackdrop, p, 17)
+        btnTrafficToggle.background = AppConfig.floatingSurfaceBg(ctx, p, 17)
         btnTrafficToggle.setTextColor(p.textPrimary)
         btnTrafficToggle.textSize = AppConfig.sp(ctx, 11f)
         btnTrafficToggle.typeface = tfBold
         btnTrafficToggle.setPadding(pillPadH, 0, pillPadH, 0)
         (btnTrafficToggle.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
 
-        btnSatToggle.textSize = AppConfig.sp(ctx, 11f)
-        btnSatToggle.typeface = tfBold
-        btnSatToggle.setPadding(pillPadH, 0, pillPadH, 0)
-        (btnSatToggle.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
-        updateSatChipStyle()
+        btnViewMode.textSize = AppConfig.sp(ctx, 11f)
+        btnViewMode.typeface = tfBold
+        btnViewMode.setPadding(pillPadH, 0, pillPadH, 0)
+        (btnViewMode.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
+        updateViewModeChipStyle()
 
-        if (::btnPinCam.isInitialized) {
-            btnPinCam.background = AppConfig.frostedOverlayBg(ctx, btnPinCam, glassBackdrop, p, 17)
-            btnPinCam.setTextColor(p.textPrimary)
-            btnPinCam.textSize = AppConfig.sp(ctx, 11f)
-            btnPinCam.typeface = tfBold
-            btnPinCam.setPadding(pillPadH, 0, pillPadH, 0)
-            (btnPinCam.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
-        }
-        if (::speedCamBanner.isInitialized) {
-            speedCamBanner.textSize = AppConfig.sp(ctx, 12f)
-            speedCamBanner.typeface = tfBold
-            speedCamBanner.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6))
-            if (!AppConfig.isSpeedCamAlertsEnabled(ctx)) speedCamBanner.isVisible = false
-        }
-        if (::tripMeterPill.isInitialized) {
-            tripMeterPill.background = AppConfig.frostedOverlayBg(ctx, tripMeterPill, glassBackdrop, p, 14)
-            tripMeterPill.setTextColor(p.textPrimary)
-            tripMeterPill.textSize = AppConfig.sp(ctx, 10.5f)
-            tripMeterPill.typeface = tfBold
-            tripMeterPill.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
-            updateTripMeterPillUi()
-        }
-        pushSpeedCamerasToMaps()
+        btnPinCam.background = AppConfig.floatingSurfaceBg(ctx, p, 17)
+        btnPinCam.setTextColor(p.textPrimary)
+        btnPinCam.textSize = AppConfig.sp(ctx, 11f)
+        btnPinCam.typeface = tfBold
+        btnPinCam.setPadding(pillPadH, 0, pillPadH, 0)
+        (btnPinCam.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
 
-        gpsBadge.background = AppConfig.frostedOverlayBg(ctx, gpsBadge, glassBackdrop, p, 14)
+        speedCamBanner.textSize = AppConfig.sp(ctx, 12f)
+        speedCamBanner.typeface = tfBold
+        speedCamBanner.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6))
+        if (!AppConfig.isSpeedCamAlertsEnabled(ctx)) speedCamBanner.isVisible = false
+
+        tripMeterPill.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+        tripMeterPill.setTextColor(p.textPrimary)
+        tripMeterPill.textSize = AppConfig.sp(ctx, 10.5f)
+        tripMeterPill.typeface = tfBold
+        tripMeterPill.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
+        updateTripMeterPillUi()
+        pushSpeedCamerasToMap()
+
+        gpsBadge.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
         gpsBadge.textSize = AppConfig.sp(ctx, 10.5f)
         gpsBadge.typeface = tfBold
         gpsBadge.setPadding(AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4))
@@ -4511,24 +3543,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
         }
-
-        mapViewportContainer.post { scheduleGlassBackdropRefresh(immediate = true) }
     }
 
     fun refreshMap() {
-        if (::mapView.isInitialized && mapView.isVisible) {
-            mapView.onResume()
-            mapView.invalidate()
-            scheduleGlassBackdropRefresh(immediate = true)
-        }
-    }
-
-    fun triggerOfflineAreaDownload() {
-        if (!isAdded || !::mapView.isInitialized) return
-        val ctx = requireContext()
-        val cm = CacheManager(mapView)
-        Toast.makeText(ctx, "Caching visible map area for offline use...", Toast.LENGTH_SHORT).show()
-        cm.downloadAreaAsync(ctx, mapView.boundingBox, 12, 16)
+        webMapView?.evaluateJavascript("window.triggerResize && window.triggerResize();", null)
     }
 
     fun onLocationPermissionGranted() {
@@ -4555,7 +3573,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             try { lm.removeUpdates(this) } catch (_: Exception) {}
             val netCap = if (hasDeviceHwGps) 180f else 800f
 
-            // 1. Seed immediately from best available last-known location
             val lastHwGps = if (hasDeviceHwGps) try { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) } catch (_: Exception) { null } else null
             val lastFused = if (Build.VERSION.SDK_INT >= 31 && providers.contains(LocationManager.FUSED_PROVIDER)) {
                 try { lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER) } catch (_: Exception) { null }
@@ -4578,7 +3595,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                 )
             }
 
-            // 2. Hardware GNSS Satellite Callback & 2Hz GPS updates (when GNSS hardware exists)
             if (hasDeviceHwGps) {
                 if (gnssCallback == null) {
                     val cb = object : GnssStatus.Callback() {
@@ -4606,7 +3622,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
 
-            // 3. Android 12+ HIGH_ACCURACY FUSED_PROVIDER (0m minDistance so stationary tablets lock immediately)
             if (Build.VERSION.SDK_INT >= 31 && providers.contains(LocationManager.FUSED_PROVIDER)) {
                 try {
                     val req = LocationRequest.Builder(1000L)
@@ -4623,7 +3638,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
 
-            // 4. Local Wi-Fi BSSID NETWORK_PROVIDER (0m minDistance for instant stationary fix)
             if (providers.contains(LocationManager.NETWORK_PROVIDER) && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 try {
                     lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1500L, 0f, this, Looper.getMainLooper())
@@ -4642,7 +3656,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         val prov = location.provider ?: return
         val acc = if (location.hasAccuracy()) location.accuracy else 999f
         val netCap = if (hasDeviceHwGps) 150f else 800f
-        Log.i("VektorGPS", "Fix prov=$prov acc=${acc.roundToInt()}m lat=${location.latitude} lon=${location.longitude}")
 
         when {
             prov == LocationManager.GPS_PROVIDER -> {
@@ -4688,38 +3701,30 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     override fun onResume() {
         super.onResume()
-        if (mapView.isVisible) mapView.onResume()
-        if (::car3DRoadRenderer.isInitialized && is3DChaseActive) {
-            car3DRoadRenderer.setActive(true)
-            mapView.invalidate()
-        }
+        webMapView?.onResume()
         val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
         if (lm != null && lm.isLocationEnabled && !locationListenersActive) {
             startHardwareGpsUpdates()
         } else {
             updateGpsBadgeUi()
         }
-        scheduleGlassBackdropRefresh(immediate = true)
     }
 
     override fun onPause() {
         super.onPause()
-        mapView.onPause()
-        if (::car3DRoadRenderer.isInitialized) {
-            car3DRoadRenderer.setActive(false)
-        }
+        webMapView?.onPause()
     }
 
     override fun onDestroyView() {
         super.onDestroyView()
-        glassHandler.removeCallbacksAndMessages(null)
         autoRelockHandler.removeCallbacksAndMessages(null)
-        orientationAnim?.cancel()
         hotspotTcpJob?.cancel()
         hotspotUdpJob?.cancel()
         placeSuggestJob?.cancel()
         addStopSearchJob?.cancel()
         roadLimitJob?.cancel()
+        routeTrafficJob?.cancel()
+        routeTrafficRefreshJob?.cancel()
         speedCamOsmJob?.cancel()
         cngSearchJob?.cancel()
         context?.let { AppConfig.saveTripStats(it, tripDistanceMeters.toFloat(), tripActiveMs, tripMaxSpeedKmh) }
@@ -4730,9 +3735,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         tts?.stop()
         tts?.shutdown()
         releaseTtsAudioFocus()
-        webMapView?.destroy()
-        glassScratchBmp?.recycle()
-        glassScratchBmp = null
-        glassBackdrop.blurredBitmap = null
+        webMapView?.let { wv ->
+            wv.loadUrl("about:blank")
+            wv.destroy()
+        }
+        webMapView = null
     }
 }

@@ -106,6 +106,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableImmersiveMode()
         enableHighRefreshRate()
         requestLocationPermissions()
@@ -528,7 +529,7 @@ class MainActivity : AppCompatActivity() {
         fun addCard(parent: LinearLayout, title: String? = null): LinearLayout {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, if (p.isGlass) p.outline else 0)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, p.outline)
                 val cp = AppConfig.dp(ctx, 12, false)
                 setPadding(cp, cp, cp, cp)
             }
@@ -680,52 +681,31 @@ class MainActivity : AppCompatActivity() {
             swatchScroll.addView(swatchRow)
             colorCard.addView(swatchScroll)
 
-            // Driving Effects Card
-            val fxCard = addCard(rightPane, "3D Driving Effects")
-            addToggle(fxCard, "Speed-Dynamic 3D Chase Camera", AppConfig.isNav3DTiltEnabled(ctx)) { on ->
-                AppConfig.setNav3DTiltEnabled(ctx, on)
-                mapFragment()?.reloadCarAvatar()
-            }
-            addToggle(fxCard, "GPS Speed Tire Dirt & Exhaust Smoke", AppConfig.isCarParticlesEnabled(ctx)) { on ->
-                AppConfig.setCarParticlesEnabled(ctx, on)
-                mapFragment()?.reloadCarAvatar()
-            }
+
         }
 
         // ---- TAB 1: NAVIGATION & GPS ----
         fun renderNavigationTab() {
-            val mapCard = addCard(rightPane, "Map Engine")
-            val mBtns = mutableListOf<Pair<MapProvider, Button>>()
-            fun refreshMapBtns() {
-                val cur = AppConfig.getMapProvider(ctx)
-                mBtns.forEach { (mp, b) ->
-                    val sel = mp == cur
-                    b.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12)
-                    b.setTextColor(if (sel) p.onPrimary else p.textPrimary)
-                }
+            val perfCard = addCard(rightPane, "Map View & Performance")
+            addToggle(
+                perfCard,
+                "Performance Mode (2D Top-Down • OFF = 3D)",
+                AppConfig.isMapPerformanceMode(ctx)
+            ) { on ->
+                AppConfig.setMapPerformanceMode(ctx, on)
+                mapFragment()?.applyPerformanceMode(on)
+                Toast.makeText(
+                    ctx,
+                    if (on) "Performance Mode: 2D Top-Down" else "3D Map Mode Enabled",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
-            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-            mapCard.addView(row)
-            MapProvider.entries.forEach { mp ->
-                val b = Button(ctx).apply {
-                    text = mp.label
-                    isAllCaps = false
-                    minWidth = 0
-                    minimumWidth = 0
-                    textSize = 11.5f
-                    typeface = tfBold
-                    setPadding(6, 8, 6, 8)
-                    setOnClickListener {
-                        AppConfig.setMapProvider(ctx, mp)
-                        refreshMapBtns()
-                        mapFragment()?.applyMapProvider(mp, forceReload = true)
-                        Toast.makeText(ctx, "Loaded: ${mp.label}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-                mBtns.add(mp to b)
-                row.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
-            }
-            refreshMapBtns()
+            perfCard.addView(TextView(ctx).apply {
+                text = "Default ON: flat top-down 2D map with zero tilt & lower GPU load. Turn OFF for 3D buildings & chase camera."
+                textSize = 11.5f
+                setTextColor(p.textSecondary)
+                setPadding(0, 2, 0, 2)
+            })
 
             val guidanceCard = addCard(rightPane, "Guidance & Speed Warning")
             addToggle(guidanceCard, "Turn-by-Turn Voice Guidance (TTS)", AppConfig.isVoiceNavEnabled(ctx)) {
@@ -735,10 +715,7 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.setNavBannerAtBottom(ctx, it)
                 applyGlobalAppearance()
             }
-            addToggle(guidanceCard, "Show Map Zoom (+/-) Buttons", AppConfig.isMapZoomButtonsEnabled(ctx)) {
-                AppConfig.setMapZoomButtonsEnabled(ctx, it)
-                applyGlobalAppearance()
-            }
+
             addToggle(guidanceCard, "Speed Camera Alerts (Ghaziabad/NCR + OSM)", AppConfig.isSpeedCamAlertsEnabled(ctx)) {
                 AppConfig.setSpeedCamAlertsEnabled(ctx, it)
                 mapFragment()?.applyAppearance()
@@ -750,9 +727,7 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.setTripMeterEnabled(ctx, it)
                 mapFragment()?.applyAppearance()
             }
-            addToggle(guidanceCard, "Auto-Unload Previous Map Cache", AppConfig.isAutoUnloadPreviousMap(ctx)) {
-                AppConfig.setAutoUnloadPreviousMap(ctx, it)
-            }
+
 
             fun formatLimit(v: Int): String = when {
                 v < 0 -> "Auto (Live Road Limit)"
@@ -791,7 +766,7 @@ class MainActivity : AppCompatActivity() {
                 })
             })
 
-            val gpsCard = addCard(rightPane, "iPhone NMEA GPS & Offline Maps")
+            val gpsCard = addCard(rightPane, "iPhone NMEA GPS Bridge")
             gpsCard.addView(TextView(ctx).apply {
                 text = "iPhone GPS2IP NMEA bridge (port 11123) overrides headunit GPS when enabled."
                 textSize = 11.5f
@@ -802,50 +777,21 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.setHotspotGpsEnabled(ctx, on)
                 mapFragment()?.restartAutoLocationEngine()
             }
-            val btnOffline = Button(ctx).apply {
-                text = "Download Visible Map Area Offline"
-                isAllCaps = false
-                typeface = tfBold
-                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
-                setTextColor(p.textPrimary)
-                setOnClickListener {
-                    dialog.dismiss()
-                    mapFragment()?.triggerOfflineAreaDownload()
-                }
-            }
-            gpsCard.addView(btnOffline, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
+
         }
 
         // ---- TAB 2: APPEARANCE ----
         fun renderAppearanceTab() {
-            val themeCard = addCard(rightPane, "Theme & Visual Style")
-            val styleRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-            VisualStyle.entries.forEach { st ->
-                val b = Button(ctx).apply {
-                    text = st.label
-                    isAllCaps = false
-                    typeface = tfBold
-                    background = AppConfig.roundedBg(ctx, if (AppConfig.getVisualStyle(ctx) == st) p.primary else p.surface, 12)
-                    setTextColor(if (AppConfig.getVisualStyle(ctx) == st) p.onPrimary else p.textPrimary)
-                    setOnClickListener {
-                        AppConfig.setVisualStyle(ctx, st)
-                        applyGlobalAppearance()
-                        dialog.dismiss()
-                        showSettingsDialog(2)
-                    }
-                }
-                styleRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
-            }
-            themeCard.addView(styleRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 })
-
+            val themeCard = addCard(rightPane, "Theme Mode")
             val modeRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             ThemeMode.entries.forEach { mode ->
+                val sel = AppConfig.getThemeMode(ctx) == mode
                 val b = Button(ctx).apply {
                     text = mode.label
                     isAllCaps = false
                     typeface = tfBold
-                    background = AppConfig.roundedBg(ctx, if (AppConfig.getThemeMode(ctx) == mode) p.primary else p.surface, 12)
-                    setTextColor(if (AppConfig.getThemeMode(ctx) == mode) p.onPrimary else p.textPrimary)
+                    background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12, if (sel) 0 else p.outline)
+                    setTextColor(if (sel) p.onPrimary else p.textPrimary)
                     setOnClickListener {
                         AppConfig.setThemeMode(ctx, mode)
                         applyGlobalAppearance()
@@ -857,33 +803,52 @@ class MainActivity : AppCompatActivity() {
             }
             themeCard.addView(modeRow)
 
-            // Live Liquid Glass Optical Blur Strength Slider (0% - 100%)
-            val curBlur = AppConfig.getGlassBlurLevel(ctx)
-            val blurTv = TextView(ctx).apply {
-                val hintSuffix = if (AppConfig.getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS) "" else " (enable Liquid Glass)"
-                text = "Liquid Glass Blur: $curBlur%$hintSuffix"
-                textSize = AppConfig.sp(ctx, 12.5f)
-                setTextColor(p.textPrimary)
-                typeface = tfBold
-                setPadding(0, AppConfig.dp(ctx, 10, false), 0, 2)
-            }
-            themeCard.addView(blurTv)
-            themeCard.addView(SeekBar(ctx).apply {
-                max = 100
-                progress = curBlur
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar?, prog: Int, fromUser: Boolean) {
-                        AppConfig.setGlassBlurLevel(ctx, prog)
-                        val suffix = if (AppConfig.getVisualStyle(ctx) == VisualStyle.LIQUID_GLASS) "" else " (enable Liquid Glass)"
-                        blurTv.text = "Liquid Glass Blur: $prog%$suffix"
-                        AppConfig.applyDialogGlassBlur(dialog.window, ctx)
-                        root.background = AppConfig.surfaceBg(ctx, AppConfig.getPalette(ctx), 24)
-                        applyGlobalAppearance()
+            // Minimalist Modern Color Palettes (6 curated automotive palettes)
+            val paletteCard = addCard(rightPane, "Color Palette")
+            val curPal = AppConfig.getColorPalette(ctx)
+            ColorPalette.entries.chunked(3).forEach { rowItems ->
+                val pRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                rowItems.forEach { pal ->
+                    val sel = pal == curPal
+                    val chip = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = AppConfig.roundedBg(
+                            ctx,
+                            if (sel) p.primary else p.surface,
+                            12,
+                            if (sel) 0 else p.outline
+                        )
+                        val cp = AppConfig.dp(ctx, 8, false)
+                        setPadding(cp, cp, cp, cp)
+                        setOnClickListener {
+                            AppConfig.setColorPalette(ctx, pal)
+                            applyGlobalAppearance()
+                            dialog.dismiss()
+                            showSettingsDialog(2)
+                        }
                     }
-                    override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) {}
-                })
-            })
+                    val dotSz = AppConfig.dp(ctx, 14, false)
+                    val dot = View(ctx).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(pal.swatchHex)
+                            setStroke(AppConfig.dp(ctx, 1, false), if (sel) p.onPrimary else p.outline)
+                        }
+                    }
+                    val lbl = TextView(ctx).apply {
+                        text = pal.label
+                        textSize = 11.5f
+                        typeface = tfBold
+                        maxLines = 1
+                        setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                    }
+                    chip.addView(dot, LinearLayout.LayoutParams(dotSz, dotSz).apply { marginEnd = AppConfig.dp(ctx, 7, false) })
+                    chip.addView(lbl, LinearLayout.LayoutParams(0, -2, 1f))
+                    pRow.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+                }
+                paletteCard.addView(pRow)
+            }
 
             val dockCard = addCard(rightPane, "Layout & Animations")
             addToggle(dockCard, "Auto-Hide Left Dock", AppConfig.isDockAutoHide(ctx)) { checked ->
@@ -1305,7 +1270,7 @@ class MainActivity : AppCompatActivity() {
             setGravity(Gravity.CENTER)
             setLayout((resources.displayMetrics.widthPixels * 0.72).toInt(), (resources.displayMetrics.heightPixels * 0.86).toInt())
         }
-        AppConfig.applyDialogGlassBlur(dialog.window, ctx)
+        AppConfig.styleDialogWindow(dialog.window)
         dialog.show()
     }
 
@@ -1480,7 +1445,7 @@ class MainActivity : AppCompatActivity() {
             setGravity(Gravity.CENTER)
             setLayout((resources.displayMetrics.widthPixels * 0.62).toInt(), (resources.displayMetrics.heightPixels * 0.84).toInt())
         }
-        AppConfig.applyDialogGlassBlur(dialog.window, ctx)
+        AppConfig.styleDialogWindow(dialog.window)
         dialog.show()
     }
 
@@ -1612,7 +1577,7 @@ class MainActivity : AppCompatActivity() {
             setGravity(Gravity.CENTER)
             setLayout((resources.displayMetrics.widthPixels * 0.56).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        AppConfig.applyDialogGlassBlur(d.window, ctx)
+        AppConfig.styleDialogWindow(d.window)
         d.show()
     }
 

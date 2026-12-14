@@ -2061,13 +2061,13 @@ class MediaHubFragment : Fragment() {
             btnCompactExpand.typeface = tfBold
         }
         if (::compactRestoreChip.isInitialized) {
-            compactRestoreChip.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+            compactRestoreChip.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
             compactRestoreText.setTextColor(p.textSecondary)
             compactRestoreText.textSize = AppConfig.sp(ctx, 11.5f)
             compactRestoreText.typeface = tfBold
         }
         if (::accountStatusRow.isInitialized) {
-            accountStatusRow.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+            accountStatusRow.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
             accountStatusText.setTextColor(p.textPrimary)
             accountStatusText.textSize = AppConfig.sp(ctx, 11.5f)
             accountStatusText.typeface = tf
@@ -2080,7 +2080,7 @@ class MediaHubFragment : Fragment() {
             activePlaylistHeaderRow.isVisible = false
         }
         if (::kinoBreadcrumbRow.isInitialized) {
-            kinoBreadcrumbRow.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+            kinoBreadcrumbRow.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
             btnKinoBack.background = AppConfig.roundedBg(ctx, p.primary, 12)
             btnKinoBack.setTextColor(p.onPrimary)
             btnKinoBack.textSize = AppConfig.sp(ctx, 12f)
@@ -2163,7 +2163,7 @@ class MediaHubFragment : Fragment() {
                 minimumHeight = 0
                 textSize = AppConfig.sp(ctx, 11.5f)
                 typeface = tfBold
-                background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 14, if (p.isGlass && !selected) p.outline else 0)
+                background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 14, if (!selected) p.outline else 0)
                 setTextColor(if (selected) p.onPrimary else p.textPrimary)
                 setPadding(AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false))
                 setOnClickListener { onClick() }
@@ -2639,7 +2639,7 @@ class MediaHubFragment : Fragment() {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18, if (p.isGlass) p.outline else 0)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18, p.outline)
                 val pad = AppConfig.dp(ctx, 18, false)
                 setPadding(pad, pad, pad, pad)
             }
@@ -2690,7 +2690,7 @@ class MediaHubFragment : Fragment() {
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, if (p.isGlass) p.outline else 0)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, p.outline)
                 val ph = AppConfig.dp(ctx, 10, false)
                 val pv = AppConfig.dp(ctx, 9, false)
                 setPadding(ph, pv, ph, pv)
@@ -2933,7 +2933,7 @@ class MediaHubFragment : Fragment() {
         history.take(10).forEachIndexed { idx, entry ->
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
                 setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false))
                 setOnClickListener {
                     currentPlayingList = history
@@ -3378,7 +3378,7 @@ class MediaHubFragment : Fragment() {
                 val row = LinearLayout(ctx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
                     val ph = AppConfig.dp(ctx, 10, false)
                     val pv = AppConfig.dp(ctx, 9, false)
                     setPadding(ph, pv, ph, pv)
@@ -3456,7 +3456,7 @@ class MediaHubFragment : Fragment() {
                 (resources.displayMetrics.widthPixels * 0.68).toInt(),
                 (resources.displayMetrics.heightPixels * 0.80).toInt()
             )
-            AppConfig.applyDialogGlassBlur(this, ctx)
+            AppConfig.styleDialogWindow(this)
         }
         dlg.show()
     }
@@ -3519,7 +3519,7 @@ class MediaHubFragment : Fragment() {
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
                 val ph = AppConfig.dp(ctx, 10, false)
                 val pv = AppConfig.dp(ctx, 9, false)
                 setPadding(ph, pv, ph, pv)
@@ -3577,7 +3577,7 @@ class MediaHubFragment : Fragment() {
                 (resources.displayMetrics.widthPixels * 0.68).toInt(),
                 (resources.displayMetrics.heightPixels * 0.80).toInt()
             )
-            AppConfig.applyDialogGlassBlur(this, ctx)
+            AppConfig.styleDialogWindow(this)
         }
         dlg.show()
     }
@@ -3611,7 +3611,7 @@ class MediaHubFragment : Fragment() {
             }
             .setNegativeButton("Cancel", null)
             .create()
-        AppConfig.applyDialogGlassBlur(dlg.window, ctx)
+        AppConfig.styleDialogWindow(dlg.window)
         dlg.show()
     }
 
@@ -3646,7 +3646,7 @@ class MediaHubFragment : Fragment() {
                 } else {
                     "Continue Watching (${resumed.size}) ▾"
                 }
-                kinoContinuePill.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, if (p.isGlass) p.outline else 0)
+                kinoContinuePill.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, p.outline)
                 kinoContinuePill.setTextColor(p.textPrimary)
                 kinoContinuePill.textSize = AppConfig.sp(ctx, 11.5f)
                 kinoContinuePill.typeface = tfBold
@@ -3667,7 +3667,7 @@ class MediaHubFragment : Fragment() {
         resumed.forEach { (entry, posMs, durMs) ->
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
                 setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false))
                 setOnClickListener {
                     val idx = flatMovies.indexOfFirst { it.groupKey == entry.groupKey || it.url == entry.url }.coerceAtLeast(0)
@@ -4557,7 +4557,7 @@ class MediaHubFragment : Fragment() {
             val p = AppConfig.getPalette(ctx)
 
             if (holder.isKinoGrid) {
-                holder.itemView.background = AppConfig.roundedBg(ctx, 0xFF0F172A.toInt(), 14, if (p.isGlass) p.outline else 0x33FFFFFF)
+                holder.itemView.background = AppConfig.roundedBg(ctx, 0xFF0F172A.toInt(), 14, p.outlinex33FFFFFF)
                 holder.thumb.setImageDrawable(StoryPosterDrawable(item.title, item.qualityBadge))
                 if (item.thumbUrl.isNotBlank()) {
                     loadThumbIntoView(scope, thumbCache, holder.thumb, item.thumbUrl)
@@ -4620,7 +4620,7 @@ class MediaHubFragment : Fragment() {
 
             val padH = AppConfig.dp(ctx, 10)
             val padV = AppConfig.dp(ctx, 8)
-            holder.itemView.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, if (p.isGlass) p.outline else 0)
+            holder.itemView.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, p.outline)
             holder.itemView.setPadding(padH, padV, padH, padV)
 
             val isMusic = item.sourceType == MediaSourceType.YT_MUSIC
