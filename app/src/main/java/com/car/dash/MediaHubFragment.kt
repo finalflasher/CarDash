@@ -4557,7 +4557,7 @@ class MediaHubFragment : Fragment() {
             val p = AppConfig.getPalette(ctx)
 
             if (holder.isKinoGrid) {
-                holder.itemView.background = AppConfig.roundedBg(ctx, 0xFF0F172A.toInt(), 14, p.outlinex33FFFFFF)
+                holder.itemView.background = AppConfig.roundedBg(ctx, 0xFF0F172A.toInt(), 14, p.outline)
                 holder.thumb.setImageDrawable(StoryPosterDrawable(item.title, item.qualityBadge))
                 if (item.thumbUrl.isNotBlank()) {
                     loadThumbIntoView(scope, thumbCache, holder.thumb, item.thumbUrl)
