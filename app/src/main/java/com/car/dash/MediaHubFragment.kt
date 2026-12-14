@@ -1939,7 +1939,7 @@ class MediaHubFragment : Fragment() {
         continueWatchingBox.isVisible = false
         driveFitBox.isVisible = false
         listAdapter.submit(matches)
-        statusText.text = if (matches.isEmpty()) "No Kino match for "$rawQuery"" else "Found ${matches.size} in Kino"
+        statusText.text = if (matches.isEmpty()) "No Kino match for '$rawQuery'" else "Found ${matches.size} in Kino"
     }
 
     private fun openAccountPlaylist(tab: MediaSourceType, pl: MediaPlaylist) {
