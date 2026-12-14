@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         if (grants.values.any { it }) {
-            mapFragment()?.openObdDevicePicker()
+            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.openObdDevicePicker()
         } else {
             Toast.makeText(this, "Bluetooth permission required for OBD-II", Toast.LENGTH_SHORT).show()
         }
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
                 )
             )
         } else {
-            mapFragment()?.openObdDevicePicker()
+            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.openObdDevicePicker()
         }
     }
 
