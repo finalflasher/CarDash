@@ -69,7 +69,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dockContent: LinearLayout
     private lateinit var dockClock: TextClock
     private lateinit var edgePill: ImageButton
-    private lateinit var btnSwapPanels: ImageButton
     private lateinit var btnDockUpdate: ImageButton
 
     private lateinit var miniPlayerPill: LinearLayout
@@ -144,7 +143,6 @@ class MainActivity : AppCompatActivity() {
         dockContent = findViewById(R.id.dockContent)
         dockClock = findViewById(R.id.dockClock)
         edgePill = findViewById(R.id.edgePill)
-        btnSwapPanels = findViewById(R.id.btnSwapPanels)
         btnDockUpdate = findViewById(R.id.btnDockUpdate)
 
         miniPlayerPill = findViewById(R.id.miniPlayerPill)
@@ -179,7 +177,14 @@ class MainActivity : AppCompatActivity() {
             resetDockTimer()
         }
 
-        findViewById<View>(R.id.btnSplit).setOnClickListener { openSplitView() }
+        findViewById<View>(R.id.btnSplit).apply {
+            setOnClickListener { openSplitView() }
+            setOnLongClickListener {
+                swapPanels()
+                resetDockTimer()
+                true
+            }
+        }
 
         findViewById<View>(R.id.btnMapOnly).setOnClickListener {
             activeDockModeId = R.id.btnMapOnly
@@ -204,11 +209,6 @@ class MainActivity : AppCompatActivity() {
             notifyMediaPanelSplitState()
             refreshDockButtonStyles()
             refreshMiniPlayerVisibility()
-            resetDockTimer()
-        }
-
-        btnSwapPanels.setOnClickListener {
-            swapPanels()
             resetDockTimer()
         }
 

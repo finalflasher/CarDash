@@ -1,12 +1,12 @@
 package com.car.dash
 
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.location.GnssStatus
 import android.location.Location
@@ -137,13 +137,18 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var viaStopText: TextView
     private lateinit var btnRemoveStop: Button
     private lateinit var searchBar: LinearLayout
-    private lateinit var quickRow: LinearLayout
+    private lateinit var mapRightRail: LinearLayout
+    private lateinit var btnRecenterRef: ImageButton
     private lateinit var gpsBadge: TextView
-    private lateinit var btnTrafficToggle: Button
+    private lateinit var gpsStatusDot: View
+    private lateinit var btnTrafficToggle: ImageButton
     private lateinit var btnViewMode: Button
-    private lateinit var btnPinCam: Button
+    private lateinit var btnPinCam: ImageButton
     private lateinit var speedCamBanner: TextView
     private lateinit var avgSpeedZonePill: TextView
+    private lateinit var telemetryBar: LinearLayout
+    private lateinit var telemetrySep1: TextView
+    private lateinit var telemetrySep2: TextView
     private lateinit var tripMeterPill: TextView
     private lateinit var cngRangePill: TextView
     private lateinit var obdPill: TextView
@@ -448,8 +453,21 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         speedText = TextView(ctx).apply { text = "0" }
         unitText = TextView(ctx).apply { text = "km/h" }
+        gpsStatusDot = View(ctx).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFFF59E0B.toInt())
+            }
+        }
+        val unitRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val dotSz = AppConfig.dp(ctx, 6, false)
+        unitRow.addView(gpsStatusDot, LinearLayout.LayoutParams(dotSz, dotSz).apply { marginEnd = AppConfig.dp(ctx, 4, false) })
+        unitRow.addView(unitText)
         speedCard.addView(speedText)
-        speedCard.addView(unitText)
+        speedCard.addView(unitRow)
 
         speedLimitSign = TextView(ctx).apply {
             text = "60"
@@ -652,37 +670,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewCard.addView(previewBtnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
 
         // Bottom Quick Row: Home, Work, CNG, Recenter, Traffic, 2D/3D Toggle, Cam+, GPS Badge
-        quickRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        mapRightRail = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
         }
-        val btnHome = makeIconBtn(ctx, R.drawable.ic_home, "Home (Long-press to edit)") {
-            searchAndPreview(AppConfig.getSavedPlace(ctx, "home", "Gaur City 2, Greater Noida"))
-        }.apply {
-            setOnLongClickListener { showSavePlaceDialog("home", "Home"); true }
-        }
-        val btnWork = makeIconBtn(ctx, R.drawable.ic_work, "Work (Long-press to edit)") {
-            searchAndPreview(AppConfig.getSavedPlace(ctx, "work", "Noida Sector 62"))
-        }.apply {
-            setOnLongClickListener { showSavePlaceDialog("work", "Work"); true }
-        }
-        val btnCng = makeIconBtn(ctx, R.drawable.ic_fuel, "Nearby CNG Pumps") { openNearbyCngFinder() }
-        val btnRecenter = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Zoom / Recenter") { handleCameraOrRecenterTap() }
-
-        btnTrafficToggle = Button(ctx).apply {
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setOnClickListener {
-                val next = !AppConfig.isTrafficLayerEnabled(ctx)
-                AppConfig.setTrafficLayerEnabled(ctx, next)
-                webMapView?.evaluateJavascript("window.setTrafficVisible && window.setTrafficVisible($next);", null)
-                updateTrafficChipLabel()
-                Toast.makeText(ctx, if (next) "Live Traffic: ON" else "Live Traffic: OFF", Toast.LENGTH_SHORT).show()
-            }
-        }
+        btnRecenterRef = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Zoom / Recenter") { handleCameraOrRecenterTap() }
 
         // 1-Tap 2D Performance Mode <-> 3D Map Mode Toggle
         btnViewMode = Button(ctx).apply {
@@ -692,6 +684,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
+            setPadding(0, 0, 0, 0)
             setOnClickListener {
                 val nextPerf = !AppConfig.isMapPerformanceMode(ctx)
                 AppConfig.setMapPerformanceMode(ctx, nextPerf)
@@ -704,14 +697,16 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
 
-        btnPinCam = Button(ctx).apply {
-            text = "Pin+"
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setOnClickListener { showPinSpeedCameraDialog() }
+        btnTrafficToggle = makeIconBtn(ctx, R.drawable.ic_traffic, "Toggle Live Traffic") {
+            val next = !AppConfig.isTrafficLayerEnabled(ctx)
+            AppConfig.setTrafficLayerEnabled(ctx, next)
+            webMapView?.evaluateJavascript("window.setTrafficVisible && window.setTrafficVisible($next);", null)
+            updateTrafficChipLabel()
+            Toast.makeText(ctx, if (next) "Live Traffic: ON" else "Live Traffic: OFF", Toast.LENGTH_SHORT).show()
+        }
+
+        btnPinCam = makeIconBtn(ctx, R.drawable.ic_pin_add, "Pin Road Alert") {
+            showPinSpeedCameraDialog()
         }
 
         speedCamBanner = TextView(ctx).apply {
@@ -780,16 +775,12 @@ class OsmMapFragment : Fragment(), LocationListener {
             elevation = AppConfig.dp(ctx, 6, false).toFloat()
         }
 
-        val chipSz = AppConfig.dp(ctx, 34)
-        listOf(btnHome, btnWork, btnCng, btnRecenter).forEachIndexed { idx, b ->
-            quickRow.addView(b, LinearLayout.LayoutParams(chipSz, chipSz).apply {
-                if (idx > 0) marginStart = AppConfig.dp(ctx, 5)
-            })
-        }
-        quickRow.addView(btnTrafficToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
-        quickRow.addView(btnViewMode, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
-        quickRow.addView(btnPinCam, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
-        quickRow.addView(gpsBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = AppConfig.dp(ctx, 5) })
+        val railSz = AppConfig.dp(ctx, 38)
+        val railGap = AppConfig.dp(ctx, 6, false)
+        mapRightRail.addView(btnRecenterRef, LinearLayout.LayoutParams(railSz, railSz))
+        mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
+        mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
+        mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
 
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         topOverlayRef = topOverlay
@@ -800,6 +791,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         topRow.addView(searchBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
         topRow.addView(speedCluster, LinearLayout.LayoutParams(-2, -2))
         topOverlay.addView(topRow)
+        gpsBadge.isVisible = false
+        topOverlay.addView(gpsBadge, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.START
+            topMargin = AppConfig.dp(ctx, 4)
+        })
         topOverlay.addView(speedCamBanner, LinearLayout.LayoutParams(-2, -2).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = AppConfig.dp(ctx, 5)
@@ -811,33 +807,36 @@ class OsmMapFragment : Fragment(), LocationListener {
         topOverlay.addView(searchSuggestionsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4) })
         topOverlay.addView(addStopPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6) })
 
+        telemetrySep1 = TextView(ctx).apply { text = "  •  " }
+        telemetrySep2 = TextView(ctx).apply { text = "  •  " }
+        telemetryBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            elevation = AppConfig.dp(ctx, 2, false).toFloat()
+        }
+        telemetryBar.addView(tripMeterPill, LinearLayout.LayoutParams(-2, -2))
+        telemetryBar.addView(telemetrySep1, LinearLayout.LayoutParams(-2, -2))
+        telemetryBar.addView(cngRangePill, LinearLayout.LayoutParams(-2, -2))
+        telemetryBar.addView(telemetrySep2, LinearLayout.LayoutParams(-2, -2))
+        telemetryBar.addView(obdPill, LinearLayout.LayoutParams(-2, -2))
+
+        val telemetryScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(telemetryBar, ViewGroup.LayoutParams(-2, -2))
+        }
+
         val bottomBarRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        bottomBarRow.addView(quickRow, LinearLayout.LayoutParams(0, -2, 1f))
-        val fabSz = AppConfig.dp(ctx, 40)
+        bottomBarRow.addView(telemetryScroll, LinearLayout.LayoutParams(0, -2, 1f))
+        val fabSz = AppConfig.dp(ctx, 38)
         bottomBarRow.addView(btnAddStopNav, LinearLayout.LayoutParams(fabSz, fabSz).apply {
             marginStart = AppConfig.dp(ctx, 8)
         })
 
-        val hudPillsRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        hudPillsRow.addView(tripMeterPill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6) })
-        hudPillsRow.addView(cngRangePill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6) })
-        hudPillsRow.addView(obdPill, LinearLayout.LayoutParams(-2, -2))
-        val hudPillsScroll = HorizontalScrollView(ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(hudPillsRow, ViewGroup.LayoutParams(-2, -2))
-        }
-
         val bottomStack = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         bottomStackRef = bottomStack
-        bottomStack.addView(hudPillsScroll, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = AppConfig.dp(ctx, 5)
-        })
         bottomStack.addView(previewCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6) })
         bottomStack.addView(bottomBarRow, LinearLayout.LayoutParams(-1, -2))
         applyNavBannerPosition()
@@ -847,6 +846,12 @@ class OsmMapFragment : Fragment(), LocationListener {
             FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
                 val m = AppConfig.dp(ctx, 10, false)
                 setMargins(m, m, m, m)
+            }
+        )
+        mapRoot.addView(
+            mapRightRail,
+            FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                marginEnd = AppConfig.dp(ctx, 10, false)
             }
         )
         mapRoot.addView(
@@ -1267,8 +1272,25 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun updateTrafficChipLabel() {
         if (!isAdded || !::btnTrafficToggle.isInitialized) return
-        val on = AppConfig.isTrafficLayerEnabled(requireContext())
-        btnTrafficToggle.text = if (on) "Traffic" else "No Traf"
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val on = AppConfig.isTrafficLayerEnabled(ctx)
+        btnTrafficToggle.background = if (on) {
+            AppConfig.roundedBg(ctx, p.primary, 12)
+        } else {
+            AppConfig.floatingSurfaceBg(ctx, p, 12)
+        }
+        btnTrafficToggle.setColorFilter(if (on) p.onPrimary else p.textSecondary)
+    }
+
+    private fun updateTelemetryBarVisibility() {
+        if (!isAdded || !::telemetryBar.isInitialized) return
+        val showTrip = ::tripMeterPill.isInitialized && tripMeterPill.isVisible
+        val showCng = ::cngRangePill.isInitialized && cngRangePill.isVisible
+        val showObd = ::obdPill.isInitialized && obdPill.isVisible
+        telemetrySep1.isVisible = showTrip && (showCng || showObd)
+        telemetrySep2.isVisible = showCng && showObd
+        telemetryBar.isVisible = showTrip || showCng || showObd
     }
 
     private fun applyNavBannerPosition() {
@@ -1298,28 +1320,37 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun showSavePlaceDialog(key: String, label: String) {
         val ctx = requireContext()
-        val input = EditText(ctx).apply {
-            setText(AppConfig.getSavedPlace(ctx, key, ""))
-            hint = "Enter $label address or tap Use Current GPS"
-            setPadding(24, 18, 24, 18)
-        }
-        AlertDialog.Builder(ctx)
-            .setTitle("Save $label Location")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
+        val p = AppConfig.getPalette(ctx)
+        AppConfig.showMinimalDialog(ctx, "Save $label", "Tap Save or lock current GPS", widthFrac = 0.50f) { dlg, body ->
+            val input = EditText(ctx).apply {
+                setText(AppConfig.getSavedPlace(ctx, key, ""))
+                hint = "Enter $label address"
+                setTextColor(p.textPrimary)
+                setHintTextColor(p.textSecondary)
+                textSize = AppConfig.sp(ctx, 13.5f)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+                setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 10, false))
+            }
+            body.addView(input, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 12, false) })
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val btnGps = AppConfig.makeMinimalDialogBtn(ctx, "Use GPS") {
+                val coord = String.format(Locale.US, "%.5f,%.5f", currentLat, currentLon)
+                AppConfig.setSavedPlace(ctx, key, coord)
+                Toast.makeText(ctx, "$label set to current GPS", Toast.LENGTH_SHORT).show()
+                dlg.dismiss()
+            }
+            val btnSave = AppConfig.makeMinimalDialogBtn(ctx, "Save", primary = true) {
                 val txt = input.text.toString().trim()
                 if (txt.isNotBlank()) {
                     AppConfig.setSavedPlace(ctx, key, txt)
-                    Toast.makeText(ctx, "$label saved!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "$label saved", Toast.LENGTH_SHORT).show()
+                    dlg.dismiss()
                 }
             }
-            .setNeutralButton("Use Current GPS") { _, _ ->
-                val coord = String.format(Locale.US, "%.5f,%.5f", currentLat, currentLon)
-                AppConfig.setSavedPlace(ctx, key, coord)
-                Toast.makeText(ctx, "$label set to current GPS!", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+            row.addView(btnGps, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+            row.addView(btnSave, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(row, LinearLayout.LayoutParams(-1, -2))
+        }
     }
 
     // ==================== PLACE SEARCH & SUGGESTIONS ====================
@@ -1327,19 +1358,18 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun showRecentPlacesDropdown() {
         val ctx = requireContext()
         val recent = AppConfig.getRecentPlaces(ctx)
-        if (recent.isEmpty()) {
-            searchSuggestionsBox.isVisible = false
-            return
-        }
-        renderPlaceSuggestions(recent.map { r ->
-            PlaceSuggestion(
-                name = r.name,
-                subtitle = if (r.subtitle.isNotBlank()) "Recent • ${r.subtitle}" else "Recent place",
-                lat = r.lat,
-                lon = r.lon,
-                distKm = haversineKm(currentLat, currentLon, r.lat, r.lon)
-            )
-        })
+        renderPlaceSuggestions(
+            recent.map { r ->
+                PlaceSuggestion(
+                    name = r.name,
+                    subtitle = if (r.subtitle.isNotBlank()) "Recent • ${r.subtitle}" else "Recent place",
+                    lat = r.lat,
+                    lon = r.lon,
+                    distKm = haversineKm(currentLat, currentLon, r.lat, r.lon)
+                )
+            },
+            includeQuickShortcuts = true
+        )
     }
 
     private fun schedulePlaceSuggestions(query: String) {
@@ -1394,12 +1424,82 @@ class OsmMapFragment : Fragment(), LocationListener {
         out.sortedBy { it.distKm }
     }
 
-    private fun renderPlaceSuggestions(items: List<PlaceSuggestion>) {
+    private fun renderPlaceSuggestions(items: List<PlaceSuggestion>, includeQuickShortcuts: Boolean = false) {
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
         searchSuggestionsBox.removeAllViews()
-        searchSuggestionsBox.background = AppConfig.floatingSurfaceBg(ctx, p, 16)
-        searchSuggestionsBox.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false))
+        searchSuggestionsBox.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+        searchSuggestionsBox.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false))
+
+        if (includeQuickShortcuts) {
+            val quickBar = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            fun makeQuickChip(iconRes: Int, label: String, onTap: () -> Unit, onLongTap: (() -> Unit)? = null): LinearLayout {
+                return LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+                    setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false))
+                    addView(ImageView(ctx).apply {
+                        setImageResource(iconRes)
+                        setColorFilter(p.textPrimary)
+                        scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    }, LinearLayout.LayoutParams(AppConfig.dp(ctx, 16, false), AppConfig.dp(ctx, 16, false)).apply {
+                        marginEnd = AppConfig.dp(ctx, 6, false)
+                    })
+                    addView(TextView(ctx).apply {
+                        text = label
+                        setTextColor(p.textPrimary)
+                        textSize = AppConfig.sp(ctx, 12f)
+                        typeface = tfBold
+                        maxLines = 1
+                    })
+                    setOnClickListener {
+                        searchSuggestionsBox.isVisible = false
+                        hideKeyboard(searchInput)
+                        onTap()
+                    }
+                    if (onLongTap != null) {
+                        setOnLongClickListener {
+                            searchSuggestionsBox.isVisible = false
+                            hideKeyboard(searchInput)
+                            onLongTap()
+                            true
+                        }
+                    }
+                }
+            }
+            val gap = AppConfig.dp(ctx, 6, false)
+            quickBar.addView(
+                makeQuickChip(
+                    R.drawable.ic_home, "Home",
+                    onTap = { searchAndPreview(AppConfig.getSavedPlace(ctx, "home", "Gaur City 2, Greater Noida")) },
+                    onLongTap = { showSavePlaceDialog("home", "Home") }
+                ),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = gap }
+            )
+            quickBar.addView(
+                makeQuickChip(
+                    R.drawable.ic_work, "Work",
+                    onTap = { searchAndPreview(AppConfig.getSavedPlace(ctx, "work", "Noida Sector 62")) },
+                    onLongTap = { showSavePlaceDialog("work", "Work") }
+                ),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = gap }
+            )
+            quickBar.addView(
+                makeQuickChip(
+                    R.drawable.ic_fuel, "CNG",
+                    onTap = { openNearbyCngFinder() }
+                ),
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+            searchSuggestionsBox.addView(quickBar, LinearLayout.LayoutParams(-1, -2).apply {
+                if (items.isNotEmpty()) bottomMargin = AppConfig.dp(ctx, 4, false)
+            })
+        }
 
         items.forEach { item ->
             val row = LinearLayout(ctx).apply {
@@ -2880,6 +2980,14 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     // ==================== STRICT HARDWARE + iPHONE NMEA GPS ENGINE ====================
 
+    private fun setGpsDotColor(col: Int) {
+        if (!::gpsStatusDot.isInitialized) return
+        gpsStatusDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(col)
+        }
+    }
+
     private fun updateGpsBadgeUi() {
         if (!isAdded || !::gpsBadge.isInitialized) return
         val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
@@ -2891,26 +2999,33 @@ class OsmMapFragment : Fragment(), LocationListener {
         when {
             hasFreshNmea -> {
                 gpsBadge.text = "iPhone NMEA"
-                gpsBadge.setTextColor(0xFF22C55E.toInt())
+                gpsBadge.isVisible = false
+                setGpsDotColor(0xFF22C55E.toInt())
             }
             !locEnabled -> {
                 gpsBadge.text = "Location OFF • Tap"
                 gpsBadge.setTextColor(0xFFEF4444.toInt())
+                gpsBadge.isVisible = true
+                setGpsDotColor(0xFFEF4444.toInt())
             }
             hasFreshHwGps -> {
                 val accStr = if (lastGpsAccuracyM < 200f) "${lastGpsAccuracyM.roundToInt()}m" else ""
                 val satStr = if (gnssSatUsed > 0) "${gnssSatUsed} sat" else accStr
                 gpsBadge.text = if (satStr.isNotBlank()) "GPS • $satStr" else "GPS Lock"
-                gpsBadge.setTextColor(0xFF22C55E.toInt())
+                gpsBadge.isVisible = false
+                setGpsDotColor(0xFF22C55E.toInt())
             }
             hasFreshNet -> {
                 val accStr = if (lastGpsAccuracyM < 1000f) "±${lastGpsAccuracyM.roundToInt()}m" else "Locked"
                 gpsBadge.text = "$currentLocSource • $accStr"
-                gpsBadge.setTextColor(0xFF22C55E.toInt())
+                gpsBadge.isVisible = false
+                setGpsDotColor(0xFF22C55E.toInt())
             }
             else -> {
                 gpsBadge.text = if (gnssSatTotal > 0) "GPS Locking ($gnssSatTotal)..." else currentLocSource
                 gpsBadge.setTextColor(0xFFF59E0B.toInt())
+                gpsBadge.isVisible = true
+                setGpsDotColor(0xFFF59E0B.toInt())
             }
         }
     }
@@ -3275,61 +3390,179 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun showPinSpeedCameraDialog() {
         if (!isAdded) return
         val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val tf = AppConfig.getTypeface(ctx)
         val activeTotal = SpeedCameraManager.getAllActiveHazards(ctx).size
-        val manualLabel = if (manualAvgZoneLimitKmh > 0) {
-            "Stop Manual Avg Speed Zone (${manualAvgZoneLimitKmh} km/h)"
-        } else {
-            "Start Manual Avg Speed Zone (100 km/h)"
-        }
-        val items = arrayOf(
-            "Pin Speed Breaker Here",
-            "Pin Red-Light Camera (RLVD) Here",
-            "Pin Traffic Checkpost Here",
-            "Pin Railway Crossing Here",
-            "Pin 50 km/h Speed Camera Here",
-            "Pin 60 km/h Speed Camera Here",
-            "Pin 80 km/h Speed Camera Here",
-            "Pin 100 km/h Speed Camera Here",
-            "Pin Toll Plaza Here",
-            manualLabel,
-            "Remove Nearest Custom Pin (600m)"
+
+        data class PinTile(
+            val label: String,
+            val sub: String = "",
+            val iconRes: Int,
+            val accentColor: Int,
+            val highlightBg: Boolean = false,
+            val onClick: () -> Unit
         )
-        AlertDialog.Builder(ctx)
-            .setTitle("Pin Road Alert ($activeTotal active)")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> {
-                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.SPEED_BREAKER, "Custom Speed Breaker")
-                        pushSpeedCamerasToMap()
-                        Toast.makeText(ctx, "Pinned Speed Breaker here!", Toast.LENGTH_SHORT).show()
+
+        AppConfig.showMinimalDialog(ctx, "Pin Road Alert", "$activeTotal active on map", widthFrac = 0.54f) { dlg, body ->
+            val gap = AppConfig.dp(ctx, 8, false)
+            val tileH = AppConfig.dp(ctx, 94, false)
+            val iconSz = AppConfig.dp(ctx, 28, false)
+
+            fun renderTileGrid(tiles: List<PinTile>, cols: Int, backTitle: String?, onBack: (() -> Unit)?) {
+                body.removeAllViews()
+                if (backTitle != null && onBack != null) {
+                    val backRow = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setOnClickListener { onBack() }
                     }
-                    1 -> {
-                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.RLVD, "Custom RLVD Camera")
-                        pushSpeedCamerasToMap()
-                        Toast.makeText(ctx, "Pinned Red-Light Camera (RLVD) here!", Toast.LENGTH_SHORT).show()
+                    backRow.addView(ImageView(ctx).apply {
+                        setImageResource(R.drawable.ic_chevron_left)
+                        setColorFilter(p.textPrimary)
+                    }, LinearLayout.LayoutParams(AppConfig.dp(ctx, 20, false), AppConfig.dp(ctx, 20, false)).apply {
+                        marginEnd = AppConfig.dp(ctx, 6, false)
+                    })
+                    backRow.addView(TextView(ctx).apply {
+                        text = backTitle
+                        textSize = AppConfig.sp(ctx, 13f)
+                        typeface = tfBold
+                        setTextColor(p.textPrimary)
+                    })
+                    body.addView(backRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
+                }
+
+                tiles.chunked(cols).forEachIndexed { rIdx, rowTiles ->
+                    val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (cIdx in 0 until cols) {
+                        val tile = rowTiles.getOrNull(cIdx)
+                        if (tile == null) {
+                            row.addView(View(ctx), LinearLayout.LayoutParams(0, tileH, 1f).apply {
+                                if (cIdx < cols - 1) marginEnd = gap
+                            })
+                            continue
+                        }
+                        val card = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.VERTICAL
+                            gravity = Gravity.CENTER
+                            background = if (tile.highlightBg) {
+                                AppConfig.roundedBg(ctx, p.primary, 14)
+                            } else {
+                                AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
+                            }
+                            setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false))
+                            setOnClickListener { tile.onClick() }
+                        }
+                        card.addView(ImageView(ctx).apply {
+                            setImageResource(tile.iconRes)
+                            scaleType = ImageView.ScaleType.CENTER_INSIDE
+                            setColorFilter(if (tile.highlightBg) p.onPrimary else tile.accentColor)
+                        }, LinearLayout.LayoutParams(iconSz, iconSz).apply {
+                            bottomMargin = AppConfig.dp(ctx, 7, false)
+                        })
+                        card.addView(TextView(ctx).apply {
+                            text = tile.label
+                            textSize = AppConfig.sp(ctx, 12f)
+                            typeface = tfBold
+                            setTextColor(if (tile.highlightBg) p.onPrimary else p.textPrimary)
+                            gravity = Gravity.CENTER
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                        if (tile.sub.isNotBlank()) {
+                            card.addView(TextView(ctx).apply {
+                                text = tile.sub
+                                textSize = AppConfig.sp(ctx, 10f)
+                                typeface = tf
+                                setTextColor(if (tile.highlightBg) p.onPrimary else p.textSecondary)
+                                gravity = Gravity.CENTER
+                                maxLines = 1
+                            })
+                        }
+                        row.addView(card, LinearLayout.LayoutParams(0, tileH, 1f).apply {
+                            if (cIdx < cols - 1) marginEnd = gap
+                        })
                     }
-                    2 -> {
-                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.CHECKPOST, "Custom Checkpost")
-                        pushSpeedCamerasToMap()
-                        Toast.makeText(ctx, "Pinned Traffic Checkpost here!", Toast.LENGTH_SHORT).show()
-                    }
-                    3 -> {
-                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.RAILWAY, "Railway Crossing")
-                        pushSpeedCamerasToMap()
-                        Toast.makeText(ctx, "Pinned Railway Crossing here!", Toast.LENGTH_SHORT).show()
-                    }
-                    4, 5, 6, 7 -> {
-                        val lim = intArrayOf(50, 60, 80, 100)[which - 4]
-                        SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, lim, "Custom $lim km/h Cam")
-                        pushSpeedCamerasToMap()
-                        Toast.makeText(ctx, "Pinned $lim km/h Speed Camera here!", Toast.LENGTH_SHORT).show()
-                    }
-                    8 -> {
-                        SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.TOLL, "Custom Toll Plaza")
-                        pushSpeedCamerasToMap()
-                        Toast.makeText(ctx, "Pinned Toll Plaza here!", Toast.LENGTH_SHORT).show()
-                    }
-                    9 -> {
+                    body.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                        if (rIdx > 0) topMargin = gap
+                    })
+                }
+            }
+
+            fun showRootGrid() {
+                val avgActive = manualAvgZoneLimitKmh > 0
+                val rootTiles = listOf(
+                    PinTile("Cameras", "Speed • RLVD • Post", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                        val camTiles = listOf(
+                            PinTile("50 km/h", "Speed Cam", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                                SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, 50, "Custom 50 km/h Cam")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned 50 km/h Speed Camera", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            },
+                            PinTile("60 km/h", "Speed Cam", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                                SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, 60, "Custom 60 km/h Cam")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned 60 km/h Speed Camera", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            },
+                            PinTile("80 km/h", "Speed Cam", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                                SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, 80, "Custom 80 km/h Cam")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned 80 km/h Speed Camera", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            },
+                            PinTile("100 km/h", "Speed Cam", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                                SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, 100, "Custom 100 km/h Cam")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned 100 km/h Speed Camera", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            },
+                            PinTile("Red-Light", "RLVD Cam", R.drawable.ic_traffic, 0xFFF97316.toInt()) {
+                                SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.RLVD, "Custom RLVD Camera")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned Red-Light Camera", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            },
+                            PinTile("Checkpost", "Traffic Post", R.drawable.ic_checkpost, 0xFF3B82F6.toInt()) {
+                                SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.CHECKPOST, "Custom Checkpost")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned Traffic Checkpost", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            }
+                        )
+                        renderTileGrid(camTiles, cols = 3, backTitle = "Cameras & Enforcement", onBack = { showRootGrid() })
+                    },
+                    PinTile("Hazards", "Breaker • Rail • Toll", R.drawable.ic_speed_breaker, 0xFFF59E0B.toInt()) {
+                        val hazTiles = listOf(
+                            PinTile("Breaker", "Speed Bump", R.drawable.ic_speed_breaker, 0xFFF59E0B.toInt()) {
+                                SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.SPEED_BREAKER, "Custom Speed Breaker")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned Speed Breaker", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            },
+                            PinTile("Railway", "Crossing", R.drawable.ic_railway, 0xFFEF4444.toInt()) {
+                                SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.RAILWAY, "Railway Crossing")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned Railway Crossing", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            },
+                            PinTile("Toll Plaza", "FASTag", R.drawable.ic_toll, 0xFF10B981.toInt()) {
+                                SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.TOLL, "Custom Toll Plaza")
+                                pushSpeedCamerasToMap()
+                                Toast.makeText(ctx, "Pinned Toll Plaza", Toast.LENGTH_SHORT).show()
+                                dlg.dismiss()
+                            }
+                        )
+                        renderTileGrid(hazTiles, cols = 3, backTitle = "Road Hazards & Tolls", onBack = { showRootGrid() })
+                    },
+                    PinTile(
+                        label = if (avgActive) "Stop Zone" else "Avg Zone",
+                        sub = if (avgActive) "${manualAvgZoneLimitKmh} km/h Active" else "Start 100 km/h",
+                        iconRes = R.drawable.ic_avg_zone,
+                        accentColor = p.primary,
+                        highlightBg = avgActive
+                    ) {
                         if (manualAvgZoneLimitKmh > 0) {
                             manualAvgZoneLimitKmh = 0
                             avgZoneDistMeters = 0.0
@@ -3343,8 +3576,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                             updateAvgSpeedZonePillUi()
                             Toast.makeText(ctx, "Manual Avg Speed Zone started (100 km/h)", Toast.LENGTH_SHORT).show()
                         }
-                    }
-                    else -> {
+                        dlg.dismiss()
+                    },
+                    PinTile("Remove Pin", "Nearest 600m", R.drawable.ic_trash_pin, p.textSecondary) {
                         val removed = SpeedCameraManager.removeNearestCustomPin(ctx, currentLat, currentLon, 600f)
                         if (removed != null) {
                             pushSpeedCamerasToMap()
@@ -3352,11 +3586,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                         } else {
                             Toast.makeText(ctx, "No custom pin within 600m", Toast.LENGTH_SHORT).show()
                         }
+                        dlg.dismiss()
                     }
-                }
+                )
+                renderTileGrid(rootTiles, cols = 2, backTitle = null, onBack = null)
             }
-            .setNegativeButton("Close", null)
-            .show()
+
+            showRootGrid()
+        }
     }
 
     // ==================== AVERAGE SPEED ZONE TRACKER (SECTION CONTROL) ====================
@@ -3438,30 +3675,26 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun showAvgSpeedZoneDialog() {
         if (!isAdded) return
         val ctx = requireContext()
-        val items = arrayOf(
+        val items = listOf(
             "Reset Current Zone Average",
             "Set Manual Zone: 80 km/h",
             "Set Manual Zone: 100 km/h",
             "Set Manual Zone: 120 km/h",
             "Stop Manual Zone"
         )
-        AlertDialog.Builder(ctx)
-            .setTitle("Average Speed Zone")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> {
-                        avgZoneDistMeters = 0.0
-                        avgZoneElapsedMs = 0L
-                        updateAvgSpeedZonePillUi()
-                    }
-                    1 -> { manualAvgZoneLimitKmh = 80; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
-                    2 -> { manualAvgZoneLimitKmh = 100; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
-                    3 -> { manualAvgZoneLimitKmh = 120; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
-                    else -> { manualAvgZoneLimitKmh = 0; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
+        AppConfig.showMinimalListDialog(ctx, "Average Speed Zone", items) { which ->
+            when (which) {
+                0 -> {
+                    avgZoneDistMeters = 0.0
+                    avgZoneElapsedMs = 0L
+                    updateAvgSpeedZonePillUi()
                 }
+                1 -> { manualAvgZoneLimitKmh = 80; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
+                2 -> { manualAvgZoneLimitKmh = 100; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
+                3 -> { manualAvgZoneLimitKmh = 120; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
+                else -> { manualAvgZoneLimitKmh = 0; avgZoneDistMeters = 0.0; avgZoneElapsedMs = 0L; updateAvgSpeedZonePillUi() }
             }
-            .setNegativeButton("Close", null)
-            .show()
+        }
     }
 
     // ==================== SMART CNG RANGE BAR & REFILL TRACKER ====================
@@ -3471,6 +3704,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val ctx = requireContext()
         val enabled = AppConfig.isCngRangeBarEnabled(ctx)
         cngRangePill.isVisible = enabled
+        updateTelemetryBarVisibility()
         if (!enabled) return
         val fullKm = AppConfig.getCngFullRangeKm(ctx).toDouble()
         val drivenKm = cngTankDrivenMeters / 1000.0
@@ -3478,20 +3712,19 @@ class OsmMapFragment : Fragment(), LocationListener {
         val lowThresh = AppConfig.getCngLowAlertKm(ctx).toDouble()
         val p = AppConfig.getPalette(ctx)
 
-        val (bg, textCol, borderCol) = when {
-            remKm <= 12.0 -> Triple(0xF0DC2626.toInt(), Color.WHITE, 0xFFFCA5A5.toInt())
-            remKm <= lowThresh -> Triple(0xEED97706.toInt(), Color.WHITE, 0xFFFDE68A.toInt())
-            else -> Triple(p.surface, p.textPrimary, 0xFF16A34A.toInt())
+        val textCol = when {
+            remKm <= 12.0 -> 0xFFEF4444.toInt()
+            remKm <= lowThresh -> 0xFFF59E0B.toInt()
+            else -> p.textPrimary
         }
-        cngRangePill.background = AppConfig.roundedBg(ctx, bg, 14, borderCol)
+        cngRangePill.background = ColorDrawable(Color.TRANSPARENT)
         cngRangePill.setTextColor(textCol)
-        val pct = ((remKm / fullKm) * 100.0).roundToInt().coerceIn(0, 100)
-        cngRangePill.text = String.format(Locale.US, "CNG ~%d km (%d%%)", remKm.roundToInt(), pct)
+        cngRangePill.text = String.format(Locale.US, "CNG ~%d km", remKm.roundToInt())
 
         if (remKm <= lowThresh && drivenKm > 5.0 && !AppConfig.isCngLowAlertFired(ctx)) {
             AppConfig.setCngLowAlertFired(ctx, true)
             speakSpeedCamWarning("Low CNG range. About ${remKm.roundToInt()} kilometers remaining.")
-            Toast.makeText(ctx, "Low CNG (~${remKm.roundToInt()} km left) — Tap CNG pill for nearby pumps", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, "Low CNG (~${remKm.roundToInt()} km left) — Tap CNG for nearby pumps", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -3508,97 +3741,85 @@ class OsmMapFragment : Fragment(), LocationListener {
         val avgMil = AppConfig.getCngAvgMileageKmPerKg(ctx)
         val refills = AppConfig.getCngRefillCount(ctx)
 
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = AppConfig.dp(ctx, 16, false)
-            setPadding(pad, pad, pad, pad)
-        }
-        val statsTv = TextView(ctx).apply {
-            text = buildString {
-                appendLine(String.format(Locale.US, "Estimated Remaining: ~%.0f km / %.0f km", remKm, fullKm))
-                appendLine(String.format(Locale.US, "Driven This Tank: %.1f km", drivenKm))
-                if (refills > 0 && avgMil > 0f) {
-                    append(String.format(Locale.US, "Mileage: Last %.1f km/kg • Avg %.1f km/kg (%d refills)", lastMil, avgMil, refills))
-                } else {
-                    append("Enter kg filled on your next refill to track km/kg mileage.")
+        AppConfig.showMinimalDialog(ctx, "CNG Range & Refill", String.format(Locale.US, "~%.0f km left of %.0f km", remKm, fullKm), widthFrac = 0.54f) { dlg, body ->
+            val statsTv = TextView(ctx).apply {
+                text = buildString {
+                    appendLine(String.format(Locale.US, "Driven This Tank: %.1f km", drivenKm))
+                    if (refills > 0 && avgMil > 0f) {
+                        append(String.format(Locale.US, "Mileage: Last %.1f km/kg • Avg %.1f km/kg (%d refills)", lastMil, avgMil, refills))
+                    } else {
+                        append("Enter kg filled on refill to track km/kg mileage.")
+                    }
+                }
+                textSize = AppConfig.sp(ctx, 12.5f)
+                setTextColor(p.textSecondary)
+            }
+            body.addView(statsTv, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
+
+            val kgInput = EditText(ctx).apply {
+                hint = "Optional: CNG filled (kg, e.g. 8.5)"
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                setTextColor(p.textPrimary)
+                setHintTextColor(p.textSecondary)
+                textSize = AppConfig.sp(ctx, 13f)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+                setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 9, false))
+            }
+            body.addView(kgInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+
+            val rangeInput = EditText(ctx).apply {
+                hint = "Full-tank range in km (default 180)"
+                setText(fullKm.roundToInt().toString())
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setTextColor(p.textPrimary)
+                setHintTextColor(p.textSecondary)
+                textSize = AppConfig.sp(ctx, 13f)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+                setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 9, false))
+            }
+            body.addView(rangeInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 12, false) })
+
+            val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val btnFull = Button(ctx).apply {
+                text = "CNG Full"
+                isAllCaps = false
+                typeface = tfBold
+                textSize = AppConfig.sp(ctx, 12.5f)
+                setTextColor(Color.WHITE)
+                background = AppConfig.roundedBg(ctx, 0xFF16A34A.toInt(), 12)
+                setOnClickListener {
+                    rangeInput.text.toString().toFloatOrNull()?.let { AppConfig.setCngFullRangeKm(ctx, it) }
+                    val kg = kgInput.text.toString().toFloatOrNull() ?: 0f
+                    val mil = AppConfig.recordCngRefill(ctx, kg)
+                    cngTankDrivenMeters = 0.0
+                    updateCngRangePillUi()
+                    val msg = if (mil > 0f) {
+                        String.format(Locale.US, "CNG Reset • %.1f km/kg", mil)
+                    } else {
+                        "CNG Tank Reset (${AppConfig.getCngFullRangeKm(ctx).roundToInt()} km)"
+                    }
+                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                    dlg.dismiss()
                 }
             }
-            textSize = AppConfig.sp(ctx, 13f)
-            setTextColor(p.textPrimary)
-        }
-        root.addView(statsTv)
-
-        val kgInput = EditText(ctx).apply {
-            hint = "Optional: CNG filled in kg (e.g. 8.5)"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setTextColor(p.textPrimary)
-            setHintTextColor(p.textSecondary)
-        }
-        root.addView(kgInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 10, false) })
-
-        val rangeInput = EditText(ctx).apply {
-            hint = "Full-tank range in km (default 180)"
-            setText(fullKm.roundToInt().toString())
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setTextColor(p.textPrimary)
-            setHintTextColor(p.textSecondary)
-        }
-        root.addView(rangeInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6, false) })
-
-        val btnRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        lateinit var dlg: AlertDialog
-        val btnFull = Button(ctx).apply {
-            text = "CNG Full (Reset)"
-            isAllCaps = false
-            typeface = tfBold
-            setTextColor(Color.WHITE)
-            background = AppConfig.roundedBg(ctx, 0xFF16A34A.toInt(), 12)
-            setOnClickListener {
-                rangeInput.text.toString().toFloatOrNull()?.let { AppConfig.setCngFullRangeKm(ctx, it) }
-                val kg = kgInput.text.toString().toFloatOrNull() ?: 0f
-                val mil = AppConfig.recordCngRefill(ctx, kg)
-                cngTankDrivenMeters = 0.0
-                updateCngRangePillUi()
-                val msg = if (mil > 0f) {
-                    String.format(Locale.US, "CNG Tank Reset! Logged %.1f km/kg", mil)
-                } else {
-                    "CNG Tank Reset to Full (${AppConfig.getCngFullRangeKm(ctx).roundToInt()} km)"
-                }
-                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                dlg.dismiss()
-            }
-        }
-        val btnPumps = Button(ctx).apply {
-            text = "Nearby CNG Pumps"
-            isAllCaps = false
-            typeface = tfBold
-            setTextColor(p.onPrimary)
-            background = AppConfig.roundedBg(ctx, p.primary, 12)
-            setOnClickListener {
-                dlg.dismiss()
-                openNearbyCngFinder()
-            }
-        }
-        btnRow.addView(btnFull, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
-        btnRow.addView(btnPumps, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 12, false) })
-
-        dlg = AlertDialog.Builder(ctx)
-            .setTitle("Smart CNG Range & Refill")
-            .setView(root)
-            .setPositiveButton("Save Range") { _, _ ->
+            val btnSave = AppConfig.makeMinimalDialogBtn(ctx, "Save Range") {
                 rangeInput.text.toString().toFloatOrNull()?.let {
                     AppConfig.setCngFullRangeKm(ctx, it)
                     updateCngRangePillUi()
-                    Toast.makeText(ctx, "Full-tank CNG range saved: ${it.roundToInt()} km", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "Full-tank range saved: ${it.roundToInt()} km", Toast.LENGTH_SHORT).show()
+                    dlg.dismiss()
                 }
             }
-            .setNegativeButton("Close", null)
-            .create()
-        dlg.show()
+            val btnPumps = AppConfig.makeMinimalDialogBtn(ctx, "CNG Pumps", primary = true) {
+                dlg.dismiss()
+                openNearbyCngFinder()
+            }
+            val gap = AppConfig.dp(ctx, 6, false)
+            btnRow.addView(btnFull, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = gap })
+            btnRow.addView(btnSave, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = gap })
+            btnRow.addView(btnPumps, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(btnRow, LinearLayout.LayoutParams(-1, -2))
+        }
     }
 
     // ==================== SPEED-SENSITIVE VOLUME (AUTO GALA) ====================
@@ -3689,6 +3910,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val ctx = requireContext()
         if (!AppConfig.isObdEnabled(ctx)) {
             obdPill.isVisible = false
+            updateTelemetryBarVisibility()
             return
         }
         val p = AppConfig.getPalette(ctx)
@@ -3701,23 +3923,24 @@ class OsmMapFragment : Fragment(), LocationListener {
         val isLowVolt = volts != null && volts < 11.8f && (rpm == null || rpm > 400)
         val isHighVolt = volts != null && volts > 15.1f
 
-        val (bg, textCol, borderCol) = when {
-            isOverheat || isLowVolt || isHighVolt -> Triple(0xF0DC2626.toInt(), Color.WHITE, 0xFFFCA5A5.toInt())
-            data.connected -> Triple(p.surface, p.textPrimary, p.primary)
-            else -> Triple(p.surface, p.textSecondary, p.outline)
+        val textCol = when {
+            isOverheat || isLowVolt || isHighVolt -> 0xFFEF4444.toInt()
+            data.connected -> p.textPrimary
+            else -> p.textSecondary
         }
-        obdPill.background = AppConfig.roundedBg(ctx, bg, 14, borderCol)
+        obdPill.background = ColorDrawable(Color.TRANSPARENT)
         obdPill.setTextColor(textCol)
         obdPill.text = if (data.connected) {
             val parts = mutableListOf<String>()
             temp?.let { parts.add("${it}°C") }
             volts?.let { parts.add(String.format(Locale.US, "%.1fV", it)) }
             rpm?.let { parts.add(if (it >= 1000) String.format(Locale.US, "%.1fk", it / 1000.0) else "$it") }
-            if (parts.isEmpty()) "OBD Live" else "OBD • " + parts.joinToString(" • ")
+            if (parts.isEmpty()) "OBD Live" else parts.joinToString(" ")
         } else {
-            "OBD • ${data.status.take(20)}"
+            "OBD ${data.status.take(14)}"
         }
         obdPill.isVisible = true
+        updateTelemetryBarVisibility()
     }
 
     private fun evaluateObdSafetyAlerts(data: ObdLiveData) {
@@ -3754,32 +3977,28 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         val paired = Obd2Manager.getPairedDevices(ctx)
         if (paired.isEmpty()) {
-            AlertDialog.Builder(ctx)
-                .setTitle("No Paired Bluetooth Devices")
-                .setMessage("First pair your ELM327 OBD-II dongle in Android Bluetooth Settings (PIN is usually 1234 or 0000), then pick it here.")
-                .setPositiveButton("Open Bluetooth Settings") { _, _ ->
-                    try { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) {}
-                }
-                .setNegativeButton("Close", null)
-                .show()
+            AppConfig.showMinimalConfirmDialog(
+                ctx,
+                "No Paired Bluetooth Devices",
+                "Pair your ELM327 OBD-II dongle in Android Bluetooth Settings (PIN 1234 or 0000), then select it here.",
+                "Bluetooth Settings"
+            ) {
+                try { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) {}
+            }
             return
         }
         val labels = paired.map { dev ->
             val tag = if (dev.likelyObd) " [OBD]" else ""
             "${dev.name}$tag (${dev.address})"
-        }.toTypedArray()
-        AlertDialog.Builder(ctx)
-            .setTitle("Select ELM327 OBD-II Adapter")
-            .setItems(labels) { _, which ->
-                val chosen = paired[which]
-                AppConfig.setObdDeviceAddress(ctx, chosen.address)
-                AppConfig.setObdDeviceName(ctx, chosen.name)
-                AppConfig.setObdEnabled(ctx, true)
-                refreshObdConnection()
-                Toast.makeText(ctx, "Connecting to ${chosen.name}...", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
+        AppConfig.showMinimalListDialog(ctx, "Select ELM327 Adapter", labels) { which ->
+            val chosen = paired[which]
+            AppConfig.setObdDeviceAddress(ctx, chosen.address)
+            AppConfig.setObdDeviceName(ctx, chosen.name)
+            AppConfig.setObdEnabled(ctx, true)
+            refreshObdConnection()
+            Toast.makeText(ctx, "Connecting to ${chosen.name}...", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun openObdDiagnostics() {
@@ -3850,37 +4069,44 @@ class OsmMapFragment : Fragment(), LocationListener {
             setTextColor(Color.WHITE)
             background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 12)
             setOnClickListener {
-                AlertDialog.Builder(ctx)
-                    .setTitle("Clear Check Engine Codes?")
-                    .setMessage("This sends OBD-II Mode 04 to clear stored DTCs and reset the Check Engine Light. Continue?")
-                    .setPositiveButton("Clear") { _, _ ->
-                        dtcTv.text = "Clearing ECU codes (Mode 04)..."
-                        lifecycleScope.launch {
-                            val res = Obd2Manager.clearDtcCodes()
-                            if (!isAdded) return@launch
-                            res.onSuccess { ok ->
-                                dtcTv.text = if (ok) "DTCs cleared successfully!" else "ECU acknowledged clear command."
-                                dtcTv.setTextColor(0xFF16A34A.toInt())
-                            }.onFailure { err ->
-                                dtcTv.text = "Clear failed: ${err.message}"
-                                dtcTv.setTextColor(0xFFF59E0B.toInt())
-                            }
+                AppConfig.showMinimalConfirmDialog(
+                    ctx,
+                    title = "Clear Check Engine Codes?",
+                    message = "This sends OBD-II Mode 04 to clear stored DTCs and reset the Check Engine Light.",
+                    confirmText = "Clear",
+                    destructive = true
+                ) {
+                    dtcTv.text = "Clearing ECU codes (Mode 04)..."
+                    lifecycleScope.launch {
+                        val res = Obd2Manager.clearDtcCodes()
+                        if (!isAdded) return@launch
+                        res.onSuccess { ok ->
+                            dtcTv.text = if (ok) "DTCs cleared successfully!" else "ECU acknowledged clear command."
+                            dtcTv.setTextColor(0xFF16A34A.toInt())
+                        }.onFailure { err ->
+                            dtcTv.text = "Clear failed: ${err.message}"
+                            dtcTv.setTextColor(0xFFF59E0B.toInt())
                         }
                     }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                }
             }
         }
         btnRow.addView(btnScan, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
         btnRow.addView(btnClear, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(btnRow)
 
-        AlertDialog.Builder(ctx)
-            .setTitle("OBD-II Engine Health")
-            .setView(root)
-            .setNeutralButton("Select Adapter") { _, _ -> openObdDevicePicker() }
-            .setNegativeButton("Close", null)
-            .show()
+        AppConfig.showMinimalDialog(ctx, "OBD-II Engine Health", null, widthFrac = 0.54f) { dlg, body ->
+            body.addView(root, LinearLayout.LayoutParams(-1, -2))
+            val foot = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val btnPick = AppConfig.makeMinimalDialogBtn(ctx, "Select Adapter") {
+                dlg.dismiss()
+                openObdDevicePicker()
+            }
+            val btnClose = AppConfig.makeMinimalDialogBtn(ctx, "Close") { dlg.dismiss() }
+            foot.addView(btnPick, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+            foot.addView(btnClose, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(foot, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 10, false) })
+        }
     }
 
     // ==================== 1-TAP NEARBY CNG PUMP FINDER ====================
@@ -3909,12 +4135,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             topMargin = AppConfig.dp(ctx, 8, false)
         })
 
-        val dlg = AlertDialog.Builder(ctx)
-            .setTitle("Nearby CNG Stations")
-            .setView(container)
-            .setNegativeButton("Close", null)
-            .create()
-        dlg.show()
+        val dlg = AppConfig.showMinimalDialog(ctx, "Nearby CNG Stations", null, widthFrac = 0.56f) { _, body ->
+            body.addView(container, LinearLayout.LayoutParams(-1, -2))
+        }
 
         cngSearchJob?.cancel()
         cngSearchJob = lifecycleScope.launch {
@@ -4081,11 +4304,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isAdded || !::tripMeterPill.isInitialized) return
         val enabled = AppConfig.isTripMeterEnabled(requireContext())
         tripMeterPill.isVisible = enabled
-        if (!enabled) return
-        val km = tripDistanceMeters / 1000.0
-        val hrs = tripActiveMs / 3_600_000.0
-        val avgKmh = if (hrs > 0.002 && km > 0.05) (km / hrs).roundToInt().coerceIn(0, 220) else 0
-        tripMeterPill.text = String.format(Locale.US, "Trip %.1f km • Avg %d • %s", km, avgKmh, formatTripDuration(tripActiveMs))
+        if (enabled) {
+            val km = tripDistanceMeters / 1000.0
+            tripMeterPill.text = String.format(Locale.US, "%.1f km • %s", km, formatTripDuration(tripActiveMs))
+        }
+        updateTelemetryBarVisibility()
     }
 
     private fun showTripMeterDialog() {
@@ -4100,19 +4323,20 @@ class OsmMapFragment : Fragment(), LocationListener {
             appendLine("Average Speed: $avgKmh km/h")
             append("Max Speed: $tripMaxSpeedKmh km/h")
         }
-        AlertDialog.Builder(ctx)
-            .setTitle("Trip Meter")
-            .setMessage(msg)
-            .setPositiveButton("Reset Trip") { _, _ ->
-                tripDistanceMeters = 0.0
-                tripActiveMs = 0L
-                tripMaxSpeedKmh = 0
-                AppConfig.resetTripStats(ctx)
-                updateTripMeterPillUi()
-                Toast.makeText(ctx, "Trip meter reset to 0.0 km", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+        AppConfig.showMinimalConfirmDialog(
+            ctx,
+            title = "Trip Meter",
+            message = msg,
+            confirmText = "Reset Trip",
+            destructive = true
+        ) {
+            tripDistanceMeters = 0.0
+            tripActiveMs = 0L
+            tripMaxSpeedKmh = 0
+            AppConfig.resetTripStats(ctx)
+            updateTripMeterPillUi()
+            Toast.makeText(ctx, "Trip meter reset to 0.0 km", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ==================== MINIMALIST MATERIAL YOU APPEARANCE ====================
@@ -4213,37 +4437,29 @@ class OsmMapFragment : Fragment(), LocationListener {
         unitText.textSize = AppConfig.sp(ctx, 10.5f)
         unitText.typeface = tf
 
-        val chipSz = AppConfig.dp(ctx, 34)
-        for (i in 0 until quickRow.childCount) {
-            (quickRow.getChildAt(i) as? ImageButton)?.apply {
-                background = AppConfig.floatingSurfaceBg(ctx, p, 17)
-                setColorFilter(p.textPrimary)
-                layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                    width = chipSz
-                    height = chipSz
-                }
+        val railSz = AppConfig.dp(ctx, 38)
+        listOf(btnRecenterRef, btnPinCam).forEach { b ->
+            b.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
+            b.setColorFilter(p.textPrimary)
+            b.layoutParams = (b.layoutParams as LinearLayout.LayoutParams).apply {
+                width = railSz
+                height = railSz
             }
         }
-        val pillPadH = AppConfig.dp(ctx, 10)
-        btnTrafficToggle.background = AppConfig.floatingSurfaceBg(ctx, p, 17)
-        btnTrafficToggle.setTextColor(p.textPrimary)
-        btnTrafficToggle.textSize = AppConfig.sp(ctx, 11f)
-        btnTrafficToggle.typeface = tfBold
-        btnTrafficToggle.setPadding(pillPadH, 0, pillPadH, 0)
-        (btnTrafficToggle.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
+        (btnTrafficToggle.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            width = railSz
+            height = railSz
+        }
+        updateTrafficChipLabel()
 
         btnViewMode.textSize = AppConfig.sp(ctx, 11f)
         btnViewMode.typeface = tfBold
-        btnViewMode.setPadding(pillPadH, 0, pillPadH, 0)
-        (btnViewMode.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
+        btnViewMode.setPadding(0, 0, 0, 0)
+        (btnViewMode.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            width = railSz
+            height = railSz
+        }
         updateViewModeChipStyle()
-
-        btnPinCam.background = AppConfig.floatingSurfaceBg(ctx, p, 17)
-        btnPinCam.setTextColor(p.textPrimary)
-        btnPinCam.textSize = AppConfig.sp(ctx, 11f)
-        btnPinCam.typeface = tfBold
-        btnPinCam.setPadding(pillPadH, 0, pillPadH, 0)
-        (btnPinCam.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
 
         speedCamBanner.textSize = AppConfig.sp(ctx, 12f)
         speedCamBanner.typeface = tfBold
@@ -4254,22 +4470,30 @@ class OsmMapFragment : Fragment(), LocationListener {
         avgSpeedZonePill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5))
         updateAvgSpeedZonePillUi()
 
-        tripMeterPill.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+        telemetryBar.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+        telemetryBar.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
+        telemetrySep1.setTextColor(p.textSecondary)
+        telemetrySep2.setTextColor(p.textSecondary)
+
+        tripMeterPill.background = null
         tripMeterPill.setTextColor(p.textPrimary)
         tripMeterPill.textSize = AppConfig.sp(ctx, 10.5f)
         tripMeterPill.typeface = tfBold
-        tripMeterPill.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
+        tripMeterPill.setPadding(AppConfig.dp(ctx, 2), 0, AppConfig.dp(ctx, 2), 0)
         updateTripMeterPillUi()
 
+        cngRangePill.background = null
         cngRangePill.textSize = AppConfig.sp(ctx, 10.5f)
         cngRangePill.typeface = tfBold
-        cngRangePill.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
+        cngRangePill.setPadding(AppConfig.dp(ctx, 2), 0, AppConfig.dp(ctx, 2), 0)
         updateCngRangePillUi()
 
+        obdPill.background = null
         obdPill.textSize = AppConfig.sp(ctx, 10.5f)
         obdPill.typeface = tfBold
-        obdPill.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
+        obdPill.setPadding(AppConfig.dp(ctx, 2), 0, AppConfig.dp(ctx, 2), 0)
         updateObdPillUi()
+        updateTelemetryBarVisibility()
 
         pushSpeedCamerasToMap()
 

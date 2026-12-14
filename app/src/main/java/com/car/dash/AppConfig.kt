@@ -1,11 +1,21 @@
 package com.car.dash
 
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.Window
+import android.widget.Button
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -87,12 +97,13 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.8.0"
+    const val APP_VERSION = "3.9.0"
     const val CURRENT_CHANGELOG =
-        "• Music Tab Active Video Playback Fix: Active YouTube or Kino videos stay playing live in the video window when switching to Music, and switch cleanly back to the Music card when you pick or search a song\n" +
-        "• Media Panel Dim-to-Black Theatre Mode (>50% Split Swipe): Dragging the split divider past half screen fades all media UI & controls to pure black and centers the video while Maps runs normally beside it\n" +
-        "• 2x Closer Car Zoom on Map: Camera defaults +1.0 zoom closer on your car across 2D & 3D driving presets\n" +
-        "• Plain Minimal Professional Theme: Flat neutral graphite/porcelain surfaces, hairline borders, segmented tabs & distraction-free dock"
+        "• Pin+ Square Icon Grid & Nested Groups: Tap Pin+ on Map for a clean square icon grid with nested Cameras & Road Hazards sub-menus\n" +
+        "• Kino Auto-Best Quality (IMAX Preferred): Multi-upload movies and episodes start playing the best version automatically (IMAX > 4K > 1080p)\n" +
+        "• Simplified Media Panels: Unified single-pill Search + Mic bar and one collapsed shelf pill row (Continue Watching, Fits Your Drive & Recent minimised by default)\n" +
+        "• Decluttered OEM Map Layout: Home/Work/CNG moved into Search tap dropdown, sleek vertical right-edge Map rail, tiny GPS status dot inside speedometer, and single unified bottom Telemetry bar (Trip • CNG • OBD)\n" +
+        "• Custom Minimal Flat Dialogs & Symmetric Left Dock: Replaced all stock Android popups with Vektor flat dialogs and balanced the dock (Clock top, Modes center, Settings bottom)"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -442,6 +453,173 @@ object AppConfig {
 
     fun styleDialogWindow(window: Window?) {
         window?.setDimAmount(0.55f)
+    }
+
+    fun makeMinimalDialogBtn(
+        ctx: Context,
+        label: String,
+        primary: Boolean = false,
+        destructive: Boolean = false,
+        onClick: () -> Unit
+    ): Button {
+        val p = getPalette(ctx)
+        val bgColor = when {
+            destructive -> 0xFFDC2626.toInt()
+            primary -> p.primary
+            else -> p.surfaceContainer
+        }
+        val fgColor = when {
+            destructive -> Color.WHITE
+            primary -> p.onPrimary
+            else -> p.textPrimary
+        }
+        return Button(ctx).apply {
+            text = label
+            isAllCaps = false
+            typeface = getTypeface(ctx, extraBold = true)
+            textSize = sp(ctx, 13f)
+            setTextColor(fgColor)
+            background = roundedBg(ctx, bgColor, 12, if (!primary && !destructive) p.outline else 0)
+            minHeight = dp(ctx, 40, false)
+            minimumHeight = dp(ctx, 40, false)
+            setPadding(dp(ctx, 14, false), dp(ctx, 8, false), dp(ctx, 14, false), dp(ctx, 8, false))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    fun showMinimalDialog(
+        ctx: Context,
+        title: String,
+        subtitle: String? = null,
+        widthFrac: Float = 0.56f,
+        buildBody: (Dialog, LinearLayout) -> Unit
+    ): Dialog {
+        val p = getPalette(ctx)
+        val tfBold = getTypeface(ctx, extraBold = true)
+        val tf = getTypeface(ctx)
+        val dlg = Dialog(ctx)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = surfaceBg(ctx, p, 18)
+            val pad = dp(ctx, 16, false)
+            setPadding(pad, pad, pad, pad)
+        }
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(TextView(ctx).apply {
+            text = title
+            textSize = sp(ctx, 16.5f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        if (!subtitle.isNullOrBlank()) {
+            titleCol.addView(TextView(ctx).apply {
+                text = subtitle
+                textSize = sp(ctx, 11.5f)
+                typeface = tf
+                setTextColor(p.textSecondary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+        val btnClose = ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_close)
+            background = roundedBg(ctx, p.surfaceContainer, 12)
+            setColorFilter(p.textSecondary)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setOnClickListener { dlg.dismiss() }
+        }
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(ctx, 10, false) })
+        header.addView(btnClose, LinearLayout.LayoutParams(dp(ctx, 34, false), dp(ctx, 34, false)))
+        root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(ctx, 12, false) })
+
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        buildBody(dlg, body)
+        root.addView(body, LinearLayout.LayoutParams(-1, -2))
+
+        dlg.setContentView(root)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.CENTER)
+            val maxW = (ctx.resources.displayMetrics.widthPixels * widthFrac).toInt().coerceIn(dp(ctx, 320, false), dp(ctx, 620, false))
+            setLayout(maxW, LinearLayout.LayoutParams.WRAP_CONTENT)
+            styleDialogWindow(this)
+        }
+        dlg.show()
+        return dlg
+    }
+
+    fun showMinimalListDialog(
+        ctx: Context,
+        title: String,
+        items: List<String>,
+        subtitle: String? = null,
+        onSelect: (Int) -> Unit
+    ): Dialog {
+        val p = getPalette(ctx)
+        val tfBold = getTypeface(ctx, extraBold = true)
+        return showMinimalDialog(ctx, title, subtitle, widthFrac = 0.52f) { dlg, body ->
+            val listCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            items.forEachIndexed { idx, label ->
+                val row = TextView(ctx).apply {
+                    text = label
+                    textSize = sp(ctx, 13.5f)
+                    typeface = tfBold
+                    setTextColor(p.textPrimary)
+                    background = roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+                    setPadding(dp(ctx, 14, false), dp(ctx, 11, false), dp(ctx, 14, false), dp(ctx, 11, false))
+                    setOnClickListener {
+                        dlg.dismiss()
+                        onSelect(idx)
+                    }
+                }
+                listCol.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                    if (idx > 0) topMargin = dp(ctx, 7, false)
+                })
+            }
+            if (items.size > 6) {
+                val sc = ScrollView(ctx).apply { addView(listCol) }
+                body.addView(sc, LinearLayout.LayoutParams(-1, dp(ctx, 290, false)))
+            } else {
+                body.addView(listCol, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+    }
+
+    fun showMinimalConfirmDialog(
+        ctx: Context,
+        title: String,
+        message: String,
+        confirmText: String,
+        destructive: Boolean = false,
+        onConfirm: () -> Unit
+    ): Dialog {
+        val p = getPalette(ctx)
+        val tf = getTypeface(ctx)
+        return showMinimalDialog(ctx, title, null, widthFrac = 0.48f) { dlg, body ->
+            body.addView(TextView(ctx).apply {
+                text = message
+                textSize = sp(ctx, 13f)
+                typeface = tf
+                setTextColor(p.textSecondary)
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(ctx, 14, false) })
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val btnCancel = makeMinimalDialogBtn(ctx, "Cancel") { dlg.dismiss() }
+            val btnOk = makeMinimalDialogBtn(ctx, confirmText, primary = !destructive, destructive = destructive) {
+                dlg.dismiss()
+                onConfirm()
+            }
+            row.addView(btnCancel, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(ctx, 8, false) })
+            row.addView(btnOk, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(row, LinearLayout.LayoutParams(-1, -2))
+        }
     }
 
     fun isPanelsSwapped(ctx: Context): Boolean = prefs(ctx).getBoolean("panels_swapped", false)

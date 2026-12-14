@@ -27,7 +27,7 @@
             <LinearLayout
                 android:id="@+id/dockContent"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="match_parent"
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
                 android:paddingVertical="14dp"
@@ -39,31 +39,26 @@
                     android:layout_height="wrap_content"
                     android:format12Hour="hh:mm"
                     android:textColor="@color/text_primary"
-                    android:textSize="17sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
 
                 <ImageButton
                     android:id="@+id/btnSplit"
-                    android:layout_width="52dp"
-                    android:layout_height="46dp"
-                    android:layout_marginTop="12dp"
-                    android:contentDescription="Split View"
+                    android:layout_width="48dp"
+                    android:layout_height="42dp"
+                    android:contentDescription="Split View (Long-press to Swap)"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_split" />
 
                 <ImageButton
-                    android:id="@+id/btnSwapPanels"
-                    android:layout_width="52dp"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
-                    android:contentDescription="Swap Panels"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_swap" />
-
-                <ImageButton
                     android:id="@+id/btnMapOnly"
-                    android:layout_width="52dp"
-                    android:layout_height="46dp"
+                    android:layout_width="48dp"
+                    android:layout_height="42dp"
                     android:layout_marginTop="8dp"
                     android:contentDescription="Map Only"
                     android:scaleType="centerInside"
@@ -71,37 +66,41 @@
 
                 <ImageButton
                     android:id="@+id/btnMediaOnly"
-                    android:layout_width="52dp"
-                    android:layout_height="46dp"
+                    android:layout_width="48dp"
+                    android:layout_height="42dp"
                     android:layout_marginTop="8dp"
                     android:contentDescription="Media Only"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_media" />
 
-                <ImageButton
-                    android:id="@+id/btnSettings"
-                    android:layout_width="52dp"
-                    android:layout_height="46dp"
-                    android:layout_marginTop="8dp"
-                    android:contentDescription="Settings"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_settings" />
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="0dp"
+                    android:layout_weight="1" />
 
                 <ImageButton
                     android:id="@+id/btnDockUpdate"
-                    android:layout_width="52dp"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
+                    android:layout_width="48dp"
+                    android:layout_height="42dp"
+                    android:layout_marginBottom="8dp"
                     android:contentDescription="Update Available"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_download"
                     android:visibility="gone" />
 
                 <ImageButton
+                    android:id="@+id/btnSettings"
+                    android:layout_width="48dp"
+                    android:layout_height="42dp"
+                    android:contentDescription="Settings"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_settings" />
+
+                <ImageButton
                     android:id="@+id/btnHideDock"
-                    android:layout_width="52dp"
-                    android:layout_height="40dp"
-                    android:layout_marginTop="10dp"
+                    android:layout_width="48dp"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="6dp"
                     android:contentDescription="Collapse Dock"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_chevron_left" />

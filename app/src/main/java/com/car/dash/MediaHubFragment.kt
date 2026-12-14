@@ -1,7 +1,6 @@
 package com.car.dash
 
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
@@ -138,8 +137,14 @@ class MediaHubFragment : Fragment() {
     private lateinit var compactRestoreText: TextView
     private lateinit var collapsibleHeaderWrap: LinearLayout
     private lateinit var collapsibleShelfWrap: LinearLayout
+    private lateinit var shelfPillsRow: LinearLayout
     private lateinit var kinoContinuePill: Button
-    private var kinoContinueExpandedDuringNav = false
+    private lateinit var driveFitPill: Button
+    private var expandedShelfKey: String? = null
+    private var continueShelfReady = false
+    private var driveFitShelfReady = false
+    private var continuePillBaseLabel = "Continue"
+    private var driveFitPillBaseLabel = "Fits Drive"
     private var compactSlideAnim: ValueAnimator? = null
     private var isFeedCompactMode = false
     private var lastCompactToggleMs = 0L
@@ -185,7 +190,7 @@ class MediaHubFragment : Fragment() {
     private lateinit var suggestBox: LinearLayout
     private lateinit var playlistChipsScroll: HorizontalScrollView
     private lateinit var playlistChipsRow: LinearLayout
-    private lateinit var actionBtn: Button
+    private lateinit var searchIconBtn: ImageButton
     private lateinit var micBtn: ImageButton
     private lateinit var statusText: TextView
     private lateinit var continueWatchingBox: LinearLayout
@@ -518,11 +523,22 @@ class MediaHubFragment : Fragment() {
         searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, AppConfig.dp(ctx, 8, false), 0, AppConfig.dp(ctx, 4, false))
+            setPadding(AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 2, false))
+        }
+        searchIconBtn = ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_search)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = ColorDrawable(Color.TRANSPARENT)
+            setOnClickListener {
+                hideKeyboard(inputBox)
+                suggestBox.isVisible = false
+                handleSearchOrLoad()
+            }
         }
         inputBox = EditText(ctx).apply {
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
+            background = ColorDrawable(Color.TRANSPARENT)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnEditorActionListener { v, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
@@ -556,6 +572,7 @@ class MediaHubFragment : Fragment() {
         micBtn = ImageButton(ctx).apply {
             setImageResource(R.drawable.ic_mic)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = ColorDrawable(Color.TRANSPARENT)
             setOnClickListener {
                 (activity as? MainActivity)?.startVoiceInput { spoken ->
                     suppressSuggest = true
@@ -566,15 +583,11 @@ class MediaHubFragment : Fragment() {
                 }
             }
         }
-        actionBtn = makeCompactBtn(ctx, "Search") {
-            hideKeyboard(inputBox)
-            suggestBox.isVisible = false
-            handleSearchOrLoad()
-        }
 
-        searchBar.addView(inputBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap })
-        searchBar.addView(micBtn, LinearLayout.LayoutParams(AppConfig.dp(ctx, 40), AppConfig.dp(ctx, 38)).apply { marginEnd = gap })
-        searchBar.addView(actionBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val sbIconSz = AppConfig.dp(ctx, 34, false)
+        searchBar.addView(searchIconBtn, LinearLayout.LayoutParams(sbIconSz, sbIconSz))
+        searchBar.addView(inputBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        searchBar.addView(micBtn, LinearLayout.LayoutParams(sbIconSz, sbIconSz))
 
         suggestBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -1242,9 +1255,9 @@ class MediaHubFragment : Fragment() {
             }
         })
 
-        // Compact capsule shown on Kino when Navigation / Fits Drive is active so Continue Watching doesn't eat space
+        // Single sleek horizontal pill row: Continue/Recent + Fits Your Drive (all minimised by default)
         kinoContinuePill = Button(ctx).apply {
-            text = "Continue Watching ▾"
+            text = "Continue ▾"
             isAllCaps = false
             visibility = View.GONE
             minHeight = 0
@@ -1252,11 +1265,33 @@ class MediaHubFragment : Fragment() {
             minWidth = 0
             minimumWidth = 0
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false))
+            setPadding(AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false))
             setOnClickListener {
-                kinoContinueExpandedDuringNav = !kinoContinueExpandedDuringNav
-                refreshKinoContinueWatching(tabCache[MediaSourceType.KINO].orEmpty())
+                expandedShelfKey = if (expandedShelfKey == "continue") null else "continue"
+                syncShelfPillsVisibility()
             }
+        }
+        driveFitPill = Button(ctx).apply {
+            text = "Fits Drive ▾"
+            isAllCaps = false
+            visibility = View.GONE
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPadding(AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false))
+            setOnClickListener {
+                expandedShelfKey = if (expandedShelfKey == "drivefit") null else "drivefit"
+                syncShelfPillsVisibility()
+            }
+        }
+        shelfPillsRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            addView(kinoContinuePill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+            addView(driveFitPill, LinearLayout.LayoutParams(-2, -2))
         }
 
         // Clipping slide wrappers for true physical swipe-up / swipe-down motion (zero fade/disappear!)
@@ -1264,7 +1299,10 @@ class MediaHubFragment : Fragment() {
             orientation = LinearLayout.VERTICAL
             clipChildren = true
             clipToPadding = true
-            addView(searchBar, LinearLayout.LayoutParams(-1, -2))
+            addView(searchBar, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = AppConfig.dp(ctx, 4, false)
+                bottomMargin = AppConfig.dp(ctx, 6, false)
+            })
             addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
             addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
         }
@@ -1273,8 +1311,8 @@ class MediaHubFragment : Fragment() {
             clipChildren = true
             clipToPadding = true
             addView(statusText, LinearLayout.LayoutParams(-1, -2))
+            addView(shelfPillsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
             addView(driveFitBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
-            addView(kinoContinuePill, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
             addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         }
 
@@ -1773,14 +1811,62 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    private fun refreshDriveFitShelf() {
-        if (!isAdded || !::driveFitBox.isInitialized) return
-        if (isKinoDrilledIn()) {
+    private fun syncShelfPillsVisibility() {
+        if (!isAdded || !::shelfPillsRow.isInitialized) return
+        val blocked = isFeedCompactMode ||
+            (currentTab == MediaSourceType.KINO && (isKinoDrilledIn() || kinoSearchQuery.isNotBlank()))
+        if (blocked) {
+            shelfPillsRow.isVisible = false
+            kinoContinuePill.isVisible = false
+            driveFitPill.isVisible = false
+            continueWatchingBox.isVisible = false
             driveFitBox.isVisible = false
             return
         }
+        val showCont = continueShelfReady
+        val showFit = driveFitShelfReady
+        if (expandedShelfKey == "continue" && !showCont) expandedShelfKey = null
+        if (expandedShelfKey == "drivefit" && !showFit) expandedShelfKey = null
+
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+
+        kinoContinuePill.isVisible = showCont
+        if (showCont) {
+            val exp = expandedShelfKey == "continue"
+            kinoContinuePill.text = "$continuePillBaseLabel ${if (exp) "▴" else "▾"}"
+            kinoContinuePill.background = if (exp) AppConfig.roundedBg(ctx, p.primary, 10) else AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+            kinoContinuePill.setTextColor(if (exp) p.onPrimary else p.textPrimary)
+            kinoContinuePill.textSize = AppConfig.sp(ctx, 11.5f)
+            kinoContinuePill.typeface = tfBold
+        }
+
+        driveFitPill.isVisible = showFit
+        if (showFit) {
+            val exp = expandedShelfKey == "drivefit"
+            driveFitPill.text = "$driveFitPillBaseLabel ${if (exp) "▴" else "▾"}"
+            driveFitPill.background = if (exp) AppConfig.roundedBg(ctx, p.primary, 10) else AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+            driveFitPill.setTextColor(if (exp) p.onPrimary else p.textPrimary)
+            driveFitPill.textSize = AppConfig.sp(ctx, 11.5f)
+            driveFitPill.typeface = tfBold
+        }
+
+        shelfPillsRow.isVisible = showCont || showFit
+        continueWatchingBox.isVisible = showCont && expandedShelfKey == "continue"
+        driveFitBox.isVisible = showFit && expandedShelfKey == "drivefit"
+    }
+
+    private fun refreshDriveFitShelf() {
+        if (!isAdded || !::driveFitBox.isInitialized) return
+        if (isKinoDrilledIn()) {
+            driveFitShelfReady = false
+            syncShelfPillsVisibility()
+            return
+        }
         if (activeNavEtaMin <= 0 || currentTab == MediaSourceType.YT_MUSIC || isFeedCompactMode || (currentTab == MediaSourceType.KINO && kinoSearchQuery.isNotBlank())) {
-            driveFitBox.isVisible = false
+            driveFitShelfReady = false
+            syncShelfPillsVisibility()
             return
         }
         val ctx = requireContext()
@@ -1832,7 +1918,8 @@ class MediaHubFragment : Fragment() {
         }
 
         if (sorted.isEmpty()) {
-            driveFitBox.isVisible = false
+            driveFitShelfReady = false
+            syncShelfPillsVisibility()
             return
         }
 
@@ -1907,7 +1994,13 @@ class MediaHubFragment : Fragment() {
             })
             loadThumbIntoView(lifecycleScope, thumbCache, iv, entry.thumbUrl)
         }
-        driveFitBox.isVisible = true
+        driveFitPillBaseLabel = if (isExactMode) {
+            "Fits Drive (${sorted.size})"
+        } else {
+            "Drive Picks (${sorted.size})"
+        }
+        driveFitShelfReady = true
+        syncShelfPillsVisibility()
     }
 
     private fun cycleAspectMode() {
@@ -2225,24 +2318,26 @@ class MediaHubFragment : Fragment() {
             tabBarRef.setPadding(tabPad, tabPad, tabPad, tabPad)
         }
 
-        listOf(btnMusic, btnYt, btnKino, actionBtn).forEach { b ->
+        listOf(btnMusic, btnYt, btnKino).forEach { b ->
             b.textSize = AppConfig.sp(ctx, 13f)
             b.typeface = tfBold
             b.minHeight = btnH
             b.minimumHeight = btnH
             b.setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
         }
-        micBtn.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
+        searchBar.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+        searchIconBtn.background = ColorDrawable(Color.TRANSPARENT)
+        searchIconBtn.setColorFilter(p.textSecondary)
+        micBtn.background = ColorDrawable(Color.TRANSPARENT)
         micBtn.setColorFilter(p.textSecondary)
-        actionBtn.background = AppConfig.roundedBg(ctx, p.primary, 12)
-        actionBtn.setTextColor(p.onPrimary)
 
-        inputBox.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
-        inputBox.setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 8))
+        inputBox.background = ColorDrawable(Color.TRANSPARENT)
+        inputBox.setPadding(AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 8))
         inputBox.setTextColor(p.textPrimary)
         inputBox.setHintTextColor(p.textSecondary)
         inputBox.textSize = AppConfig.sp(ctx, 13.5f)
         inputBox.typeface = tf
+        syncShelfPillsVisibility()
 
         videoContainer.background = if (isPanelTheatreMode) ColorDrawable(Color.BLACK) else AppConfig.roundedBg(ctx, Color.BLACK, 12)
 
@@ -2580,6 +2675,7 @@ class MediaHubFragment : Fragment() {
         if (isFeedCompactMode == compact) return
         lastCompactToggleMs = now
         isFeedCompactMode = compact
+        if (!compact) syncShelfPillsVisibility()
 
         compactSlideAnim?.cancel()
         compactSlideAnim = null
@@ -3010,8 +3106,7 @@ class MediaHubFragment : Fragment() {
                 }
             }
         }
-        continueWatchingBox.isVisible = false
-        driveFitBox.isVisible = false
+        syncShelfPillsVisibility()
         listAdapter.submit(matches)
         showTransientStatus(if (matches.isEmpty()) "No Kino match for '$rawQuery'" else null)
     }
@@ -3090,7 +3185,10 @@ class MediaHubFragment : Fragment() {
             listAdapter.submit(cached)
         }
 
-        if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
+        expandedShelfKey = null
+        continueShelfReady = false
+        driveFitShelfReady = false
+        syncShelfPillsVisibility()
         searchBar.isVisible = true
         showTransientStatus(null)
         val isPlayingKino = currentPlayingEntry?.sourceType == MediaSourceType.KINO
@@ -3162,13 +3260,15 @@ class MediaHubFragment : Fragment() {
         val expectedTab = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE
         if (currentTab != expectedTab) return
         if (isFeedCompactMode) {
-            continueWatchingBox.isVisible = false
+            continueShelfReady = false
+            syncShelfPillsVisibility()
             return
         }
         val ctx = requireContext()
         val history = AppConfig.getMediaHistory(ctx, isMusic)
         if (history.isEmpty()) {
-            continueWatchingBox.isVisible = false
+            continueShelfReady = false
+            syncShelfPillsVisibility()
             return
         }
 
@@ -3212,7 +3312,10 @@ class MediaHubFragment : Fragment() {
             })
             loadThumbIntoView(lifecycleScope, thumbCache, iv, entry.thumbUrl)
         }
-        continueWatchingBox.isVisible = true
+        val cnt = minOf(history.size, 10)
+        continuePillBaseLabel = if (isMusic) "Recent Songs ($cnt)" else "Recent Videos ($cnt)"
+        continueShelfReady = true
+        syncShelfPillsVisibility()
     }
 
     private fun loadDefaultFeedForTab(isMusic: Boolean) {
@@ -3418,9 +3521,7 @@ class MediaHubFragment : Fragment() {
 
         if (series != null) {
             ensureSeriesMetaLoaded(series)
-            continueWatchingBox.isVisible = false
-            driveFitBox.isVisible = false
-            if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
+            syncShelfPillsVisibility()
             if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = true
 
             val episodes = series.collectionItems
@@ -3497,9 +3598,7 @@ class MediaHubFragment : Fragment() {
         }
 
         if (movieCol != null) {
-            continueWatchingBox.isVisible = false
-            driveFitBox.isVisible = false
-            if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
+            syncShelfPillsVisibility()
             if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = true
             val movies = movieCol.collectionItems.map { mv ->
                 mv.copy(
@@ -3547,9 +3646,45 @@ class MediaHubFragment : Fragment() {
                 kinoActiveSeasonNum = null
                 renderKinoGridState(scrollToTop = true)
             }
-            entry.versions.size >= 2 -> showKinoVersionPicker(entry, switchAtPosMs = null)
+            entry.versions.size >= 2 -> playKinoBestQuality(entry)
             else -> playEntry(entry)
         }
+    }
+
+    private fun pickBestKinoVersionIndex(versions: List<KinoVersion>): Int {
+        if (versions.size <= 1) return 0
+        var bestIdx = 0
+        var bestScore = Int.MIN_VALUE
+        versions.forEachIndexed { idx, v ->
+            val hay = "${v.qualityLabel} ${v.rawTitle}".lowercase(Locale.US)
+            var score = v.qualityRank
+            if (hay.contains("imax")) score += 10000
+            when {
+                hay.contains("2160") || hay.contains("4k") || hay.contains("uhd") -> score += 4000
+                hay.contains("1440") || hay.contains("2k") -> score += 3000
+                hay.contains("1080") -> score += 2000
+                hay.contains("720") -> score += 1000
+                hay.contains("480") -> score += 400
+            }
+            if (hay.contains("dolby") || hay.contains("dovi") || Regex("\\bdv\\b").containsMatchIn(hay)) score += 350
+            if (hay.contains("hdr")) score += 250
+            if (hay.contains("remux") || hay.contains("bluray") || hay.contains("blu-ray")) score += 220
+            else if (hay.contains("web-dl") || hay.contains("webdl")) score += 140
+            if (hay.contains("60fps") || hay.contains("60 fps")) score += 120
+            if (hay.contains("hevc") || hay.contains("x265") || hay.contains("h265")) score += 60
+            if (score > bestScore) {
+                bestScore = score
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    private fun playKinoBestQuality(entry: MediaEntry) {
+        if (entry.versions.size >= 2) {
+            entry.activeVersionIdx = pickBestKinoVersionIndex(entry.versions)
+        }
+        playEntry(entry)
     }
 
     private fun showKinoSeriesPicker(series: MediaEntry) {
@@ -3636,7 +3771,7 @@ class MediaHubFragment : Fragment() {
                         dlg.dismiss()
                         currentPlayingList = seasonEps
                         currentPlayingIndex = idx
-                        if (ep.versions.size >= 2) showKinoVersionPicker(ep, switchAtPosMs = null) else playEntry(ep)
+                        playKinoBestQuality(ep)
                     }
                 }
                 val epBadge = TextView(ctx).apply {
@@ -3777,7 +3912,7 @@ class MediaHubFragment : Fragment() {
                     dlg.dismiss()
                     currentPlayingList = parts
                     currentPlayingIndex = idx
-                    if (part.versions.size >= 2) showKinoVersionPicker(part, switchAtPosMs = null) else playEntry(part)
+                    playKinoBestQuality(part)
                 }
             }
             val thumb = ImageView(ctx).apply {
@@ -3841,35 +3976,24 @@ class MediaHubFragment : Fragment() {
             return
         }
         val resumeMs = switchAtPosMs ?: getEntryResumePosition(ctx, entry)
-        val header = if (resumeMs > 5000L) {
-            "${entry.title}  •  ▶ ${formatTimeMs(resumeMs)}"
-        } else {
-            "${entry.title}  •  Select Format"
-        }
         val labels = versions.mapIndexed { idx, v ->
             val activeMark = if (switchAtPosMs != null && idx == entry.activeVersionIdx) "✓ " else ""
             val durStr = v.durationLabel.ifBlank { entry.durationLabel }
             val durSuffix = if (durStr.isNotBlank()) " • $durStr" else ""
             "$activeMark${v.qualityLabel}$durSuffix"
-        }.toTypedArray()
+        }
 
-        val dlg = AlertDialog.Builder(ctx)
-            .setTitle(header)
-            .setItems(labels) { _, which ->
-                entry.activeVersionIdx = which.coerceIn(0, versions.lastIndex)
-                playEntry(entry, forcedSeekMs = switchAtPosMs)
-            }
-            .setNegativeButton("Cancel", null)
-            .create()
-        AppConfig.styleDialogWindow(dlg.window)
-        dlg.show()
+        AppConfig.showMinimalListDialog(ctx, entry.title, labels, subtitle = if (resumeMs > 5000L) "Resume ${formatTimeMs(resumeMs)}" else "Select Quality") { which ->
+            entry.activeVersionIdx = which.coerceIn(0, versions.lastIndex)
+            playEntry(entry, forcedSeekMs = switchAtPosMs)
+        }
     }
 
     private fun refreshKinoContinueWatching(movies: List<MediaEntry>) {
         if (!isAdded || !::continueWatchingBox.isInitialized) return
         if (isKinoDrilledIn()) {
-            continueWatchingBox.isVisible = false
-            if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
+            continueShelfReady = false
+            syncShelfPillsVisibility()
             return
         }
         val ctx = requireContext()
@@ -3880,35 +4004,13 @@ class MediaHubFragment : Fragment() {
         }.sortedByDescending { it.second }.take(8)
 
         if (currentTab != MediaSourceType.KINO || resumed.isEmpty() || kinoSearchQuery.isNotBlank()) {
-            continueWatchingBox.isVisible = false
-            if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
+            continueShelfReady = false
+            syncShelfPillsVisibility()
             return
         }
 
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
-        val navFitsActive = activeNavEtaMin > 0
-        if (::kinoContinuePill.isInitialized) {
-            if (navFitsActive) {
-                kinoContinuePill.isVisible = true
-                kinoContinuePill.text = if (kinoContinueExpandedDuringNav) {
-                    "Continue Watching (${resumed.size}) ▴"
-                } else {
-                    "Continue Watching (${resumed.size}) ▾"
-                }
-                kinoContinuePill.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, p.outline)
-                kinoContinuePill.setTextColor(p.textPrimary)
-                kinoContinuePill.textSize = AppConfig.sp(ctx, 11.5f)
-                kinoContinuePill.typeface = tfBold
-                if (!kinoContinueExpandedDuringNav) {
-                    continueWatchingBox.isVisible = false
-                    return
-                }
-            } else {
-                kinoContinuePill.isVisible = false
-                kinoContinueExpandedDuringNav = false
-            }
-        }
         continueWatchingLabel.text = "Continue Watching"
         continueWatchingRow.removeAllViews()
         val cardW = AppConfig.dp(ctx, 154, false)
@@ -3926,17 +4028,18 @@ class MediaHubFragment : Fragment() {
                     openKinoEntry(entry)
                 }
                 setOnLongClickListener {
-                    AlertDialog.Builder(ctx)
-                        .setTitle("Remove from Continue Watching?")
-                        .setMessage(entry.title)
-                        .setPositiveButton("Remove") { _, _ ->
-                            AppConfig.clearSharedResumePosition(ctx, entry.groupKey, getAllVersionUrls(entry))
-                            tabCache[MediaSourceType.KINO]?.let { refreshKinoContinueWatching(it) }
-                            listAdapter.notifyDataSetChanged()
-                            Toast.makeText(ctx, "Removed from Continue Watching", Toast.LENGTH_SHORT).show()
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                    AppConfig.showMinimalConfirmDialog(
+                        ctx,
+                        title = "Remove from Continue Watching?",
+                        message = entry.title,
+                        confirmText = "Remove",
+                        destructive = true
+                    ) {
+                        AppConfig.clearSharedResumePosition(ctx, entry.groupKey, getAllVersionUrls(entry))
+                        tabCache[MediaSourceType.KINO]?.let { refreshKinoContinueWatching(it) }
+                        listAdapter.notifyDataSetChanged()
+                        Toast.makeText(ctx, "Removed from Continue Watching", Toast.LENGTH_SHORT).show()
+                    }
                     true
                 }
             }
@@ -4002,7 +4105,9 @@ class MediaHubFragment : Fragment() {
             })
             loadThumbIntoView(lifecycleScope, thumbCache, iv, entry.thumbUrl)
         }
-        continueWatchingBox.isVisible = true
+        continuePillBaseLabel = "Continue (${resumed.size})"
+        continueShelfReady = true
+        syncShelfPillsVisibility()
     }
 
     private fun launchKinoPostersAndTitles(ctx: Context, items: List<MediaEntry>) {
