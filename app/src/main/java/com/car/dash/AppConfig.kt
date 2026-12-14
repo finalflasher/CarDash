@@ -181,16 +181,15 @@ class FrostedGlassDrawable(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.3.0"
+    const val APP_VERSION = "3.4.0"
     const val CURRENT_CHANGELOG =
-        "• 3-Way Map Switcher: 1-tap toggle between Road, Satellite & 3D Map\n" +
-        "• 3D Car Always On Top: Never clips under blue/traffic route line\n" +
-        "• Clean Map Load: Removed white bottom attribution popup on 3D map\n" +
-        "• Simplified Map UI & Compact Green Nav Banner (UI Scale + Top/Bottom toggle)\n" +
-        "• Persistent Music Mini-Player when switching from Music to YouTube tab\n" +
-        "• Auto-Hide Video Controls: Fit, Audio, Fullscreen & Close hide with seek bar\n" +
-        "• Kino Adaptive Video Resolution on panel resize & fullscreen\n" +
-        "• OTA Changelog shown before and during app updates"
+        "• Tap 3D Car on Map to open Quick 3D Car Model & Paint Picker\n" +
+        "• Kino Inline Thumbnail Drill-Down: Series → Seasons → Episodes right in the grid\n" +
+        "• Double-Tap Middle Divider + Left Dock Swap Button to swap Maps & Media\n" +
+        "• Left Dock Auto-Update Button lights up when a new Vektor release is ready\n" +
+        "• Slimmer, subtle green traffic lines in Overview & zoomed-out map views\n" +
+        "• Tap anywhere outside search box to auto-hide soft keyboard\n" +
+        "• Cleaner YouTube & Music UI: unified chips, no username clutter or duplicate bars"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -680,6 +679,9 @@ object AppConfig {
         out.setPixels(pix, 0, w, 0, 0, w, h)
         return out
     }
+
+    fun isPanelsSwapped(ctx: Context): Boolean = prefs(ctx).getBoolean("panels_swapped", false)
+    fun setPanelsSwapped(ctx: Context, swapped: Boolean) = prefs(ctx).edit().putBoolean("panels_swapped", swapped).apply()
 
     fun getSplitWeight(ctx: Context): Float = prefs(ctx).getFloat("split_weight", 55f).coerceIn(25f, 75f)
     fun setSplitWeight(ctx: Context, w: Float) = prefs(ctx).edit().putFloat("split_weight", w.coerceIn(25f, 75f)).apply()

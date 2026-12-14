@@ -156,8 +156,15 @@ class MediaHubFragment : Fragment() {
     private lateinit var musicPlaylistsPanel: ScrollView
     private lateinit var musicPlaylistsListBox: LinearLayout
     private var musicShowPlaylistsPanel = false
+    private var musicShowHistoryChip = false
     private val tabPersonalizedState = mutableMapOf<MediaSourceType, Boolean>()
     private var kinoSearchQuery: String = ""
+    private var kinoActiveSeries: MediaEntry? = null
+    private var kinoActiveSeasonNum: Int? = null
+    private var kinoActiveMovieCollection: MediaEntry? = null
+    private lateinit var kinoBreadcrumbRow: LinearLayout
+    private lateinit var btnKinoBack: Button
+    private lateinit var kinoBreadcrumbTitle: TextView
 
     private lateinit var mediaRoot: LinearLayout
     private lateinit var tabBarRef: LinearLayout
@@ -374,7 +381,7 @@ class MediaHubFragment : Fragment() {
                             player.setMediaSource(ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(fallbackUrl)))
                             player.prepare()
                             player.play()
-                            statusText.text = "Playing (Direct Fallback): ${entry.title}"
+                            showTransientStatus(null)
                         } else if ((entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) && ytAutoRetryCount < 3) {
                             ytAutoRetryCount++
                             Log.w("VektorYT", "ExoPlayer error=${error.errorCodeName} src=${lastLoadedStream?.sourceLabel} retry=${ytAutoRetryCount}/3")
@@ -382,7 +389,7 @@ class MediaHubFragment : Fragment() {
                                 failedStreamUrls.add(s.videoUrl)
                                 s.audioUrl?.let { failedStreamUrls.add(it) }
                             }
-                            statusText.text = "Switching backup stream (${ytAutoRetryCount}/3)..."
+                            showTransientStatus("Switching backup stream (${ytAutoRetryCount}/3)...")
                             activePlayJob?.cancel()
                             activePlayJob = lifecycleScope.launch {
                                 try {
@@ -390,12 +397,12 @@ class MediaHubFragment : Fragment() {
                                 } catch (ce: CancellationException) {
                                     throw ce
                                 } catch (e: Exception) {
-                                    if (isAdded) statusText.text = "Playback error: ${e.localizedMessage}"
+                                    if (isAdded) showTransientStatus("Playback error: ${e.localizedMessage}")
                                 }
                             }
                         } else {
                             Log.e("VektorYT", "Final ExoPlayer failure: ${error.errorCodeName} msg=${error.message}")
-                            statusText.text = "Stream unavailable (${error.errorCodeName}) — tap retry or next"
+                            showTransientStatus("Stream unavailable (${error.errorCodeName}) — tap retry or next")
                         }
                     }
                 })
@@ -860,9 +867,15 @@ class MediaHubFragment : Fragment() {
         continueWatchingBox.addView(cwScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4, false) })
 
         listAdapter = SimpleMediaAdapter(ctx, lifecycleScope, thumbCache) { list, index ->
-            currentPlayingList = list
-            currentPlayingIndex = index
             val chosen = list[index]
+            val isKinoContainer = chosen.sourceType == MediaSourceType.KINO &&
+                (chosen.url.startsWith("__kino_season__:") ||
+                    (chosen.isSeriesCollection && chosen.collectionItems.isNotEmpty()) ||
+                    (chosen.isMovieCollection && chosen.collectionItems.isNotEmpty()))
+            if (!isKinoContainer) {
+                currentPlayingList = list
+                currentPlayingIndex = index
+            }
             if (chosen.sourceType == MediaSourceType.KINO) {
                 openKinoEntry(chosen)
             } else {
@@ -977,6 +990,23 @@ class MediaHubFragment : Fragment() {
         }
         activePlaylistHeaderRow.addView(btnPlaylistBack, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
         activePlaylistHeaderRow.addView(activePlaylistHeaderTitle, LinearLayout.LayoutParams(0, -2, 1f))
+
+        // Kino Inline Drill-Down Breadcrumb Bar (TV-Style Series -> Seasons -> Episodes inside same grid!)
+        kinoBreadcrumbRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false))
+        }
+        btnKinoBack = makeCompactBtn(ctx, "← Back") {
+            navigateKinoBack()
+        }
+        kinoBreadcrumbTitle = TextView(ctx).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        kinoBreadcrumbRow.addView(btnKinoBack, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        kinoBreadcrumbRow.addView(kinoBreadcrumbTitle, LinearLayout.LayoutParams(0, -2, 1f))
 
         // Dedicated Full Playlists Panel for Music Tab
         musicPlaylistsListBox = LinearLayout(ctx).apply {
@@ -1175,7 +1205,9 @@ class MediaHubFragment : Fragment() {
         mediaRoot.addView(compactPlayerCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(videoContainer, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 210, false)))
         mediaRoot.addView(musicControlCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+        statusText.isVisible = false
         mediaRoot.addView(collapsibleShelfWrap, LinearLayout.LayoutParams(-1, -2))
+        mediaRoot.addView(kinoBreadcrumbRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(musicPlaylistsPanel, LinearLayout.LayoutParams(-1, 0, 1.0f))
         mediaRoot.addView(recycler, LinearLayout.LayoutParams(-1, 0, 1.0f))
 
@@ -1329,7 +1361,7 @@ class MediaHubFragment : Fragment() {
             if (lastKinoIsDash) {
                 if (capChanged && ::statusText.isInitialized) {
                     val resTag = if (capH >= 2160) "Max" else "${capH}p"
-                    statusText.text = "Playing ($lastKinoQualityTag • DASH • Auto $resTag): ${active.title}"
+                    showTransientStatus(null)
                 }
                 return
             }
@@ -1367,7 +1399,7 @@ class MediaHubFragment : Fragment() {
                 player.prepare()
                 if (posMs > 1000L) player.seekTo(posMs)
                 player.playWhenReady = wasPlaying
-                statusText.text = "Playing ($lastKinoQualityTag • ${latestProgH}p): ${active.title}"
+                showTransientStatus(null)
             }
             return
         }
@@ -1410,7 +1442,7 @@ class MediaHubFragment : Fragment() {
             player.prepare()
             if (posMs > 1000L) player.seekTo(posMs)
             player.playWhenReady = wasPlaying
-            statusText.text = "Playing (${updated.sourceLabel}): ${active.title}"
+            showTransientStatus(null)
         }
     }
 
@@ -1429,6 +1461,10 @@ class MediaHubFragment : Fragment() {
 
     private fun refreshDriveFitShelf() {
         if (!isAdded || !::driveFitBox.isInitialized) return
+        if (isKinoDrilledIn()) {
+            driveFitBox.isVisible = false
+            return
+        }
         if (activeNavEtaMin <= 0 || currentTab == MediaSourceType.YT_MUSIC || isFeedCompactMode || (currentTab == MediaSourceType.KINO && kinoSearchQuery.isNotBlank())) {
             driveFitBox.isVisible = false
             return
@@ -1666,7 +1702,7 @@ class MediaHubFragment : Fragment() {
                 swcNext()
             } else if (!radioFetching) {
                 radioFetching = true
-                statusText.text = "Loading Radio Up Next..."
+                showTransientStatus("Loading Radio Up Next...")
                 lifecycleScope.launch {
                     try {
                         val related = YtExtractor.fetchRelatedSongs(
@@ -1785,7 +1821,7 @@ class MediaHubFragment : Fragment() {
                         tabCache[MediaSourceType.YT_MUSIC] = queue
                         if (currentTab == MediaSourceType.YT_MUSIC && !musicShowPlaylistsPanel) {
                             listAdapter.submit(queue)
-                            statusText.text = "Up Next • ${queue.size - 1} songs queued"
+                            showTransientStatus(null)
                         }
                     }
                 }
@@ -1960,15 +1996,18 @@ class MediaHubFragment : Fragment() {
             accountActionBtn.setTextColor(p.onPrimary)
         }
         if (::activePlaylistHeaderRow.isInitialized) {
-            activePlaylistHeaderRow.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
-            btnPlaylistBack.background = AppConfig.roundedBg(ctx, p.primary, 12)
-            btnPlaylistBack.setTextColor(p.onPrimary)
-            btnPlaylistBack.textSize = AppConfig.sp(ctx, 12f)
-            btnPlaylistBack.typeface = tfBold
-            btnPlaylistBack.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false))
-            activePlaylistHeaderTitle.setTextColor(p.textPrimary)
-            activePlaylistHeaderTitle.textSize = AppConfig.sp(ctx, 13.5f)
-            activePlaylistHeaderTitle.typeface = tfBold
+            activePlaylistHeaderRow.isVisible = false
+        }
+        if (::kinoBreadcrumbRow.isInitialized) {
+            kinoBreadcrumbRow.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+            btnKinoBack.background = AppConfig.roundedBg(ctx, p.primary, 12)
+            btnKinoBack.setTextColor(p.onPrimary)
+            btnKinoBack.textSize = AppConfig.sp(ctx, 12f)
+            btnKinoBack.typeface = tfBold
+            btnKinoBack.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false))
+            kinoBreadcrumbTitle.setTextColor(p.textPrimary)
+            kinoBreadcrumbTitle.textSize = AppConfig.sp(ctx, 13.5f)
+            kinoBreadcrumbTitle.typeface = tfBold
         }
         if (::btnMusicForYou.isInitialized) {
             listOf(btnMusicForYou, btnMusicPlaylistsTab).forEach { b ->
@@ -2004,19 +2043,29 @@ class MediaHubFragment : Fragment() {
         if (currentTab == MediaSourceType.KINO) switchTab(MediaSourceType.KINO)
     }
 
+    private fun showTransientStatus(msg: String?) {
+        if (!::statusText.isInitialized) return
+        val clean = msg?.trim().orEmpty()
+        statusText.text = clean
+        statusText.isVisible = clean.isNotEmpty()
+    }
+
     private fun renderPlaylistChips(tab: MediaSourceType) {
         if (!isAdded || !::playlistChipsScroll.isInitialized) return
         val ctx = requireContext()
-        val playlists = playlistCache[tab].orEmpty()
-        if (tab == MediaSourceType.KINO ||
-            !AppConfig.hasYouTubeCookieAuth(ctx) ||
-            playlists.isEmpty() ||
-            (tab == MediaSourceType.YT_MUSIC && musicShowPlaylistsPanel) ||
-            (tab == MediaSourceType.YOUTUBE && isFeedCompactMode)
-        ) {
+        if (tab == MediaSourceType.KINO || (tab == MediaSourceType.YOUTUBE && isFeedCompactMode)) {
             playlistChipsScroll.isVisible = false
             return
         }
+        val isMusic = (tab == MediaSourceType.YT_MUSIC)
+        val playlists = if (AppConfig.hasYouTubeCookieAuth(ctx)) playlistCache[tab].orEmpty() else emptyList()
+        val history = AppConfig.getMediaHistory(ctx, isMusic)
+
+        if (!isMusic && playlists.isEmpty() && history.isEmpty()) {
+            playlistChipsScroll.isVisible = false
+            return
+        }
+
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
         playlistChipsRow.removeAllViews()
@@ -2040,20 +2089,58 @@ class MediaHubFragment : Fragment() {
             }
         }
 
-        val forYouBtn = makeChip("For You", activePlaylistBrowseId == null) {
+        val forYouSelected = activePlaylistBrowseId == null && !musicShowHistoryChip && (!isMusic || !musicShowPlaylistsPanel)
+        val forYouBtn = makeChip("For You", forYouSelected) {
             activePlaylistBrowseId = null
+            musicShowHistoryChip = false
+            if (isMusic) musicShowPlaylistsPanel = false
             activePlaylistHeaderRow.isVisible = false
-            renderPlaylistChips(tab)
+            showTransientStatus(null)
+            if (isMusic) {
+                updateMusicModeView()
+            } else {
+                renderPlaylistChips(tab)
+            }
             val cached = tabCache[tab].orEmpty()
             if (cached.isNotEmpty()) {
                 listAdapter.submit(cached)
-                val acc = AppConfig.getGoogleAccountName(ctx).ifBlank { "Account" }
-                statusText.text = "For You • $acc (${cached.size})"
             } else {
-                loadDefaultFeedForTab(isMusic = tab == MediaSourceType.YT_MUSIC)
+                loadDefaultFeedForTab(isMusic = isMusic)
             }
         }
         playlistChipsRow.addView(forYouBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+
+        if (history.isNotEmpty()) {
+            val histSelected = musicShowHistoryChip && activePlaylistBrowseId == null && (!isMusic || !musicShowPlaylistsPanel)
+            val histBtn = makeChip("History", histSelected) {
+                activePlaylistBrowseId = null
+                musicShowHistoryChip = true
+                if (isMusic) musicShowPlaylistsPanel = false
+                activePlaylistHeaderRow.isVisible = false
+                showTransientStatus(null)
+                if (isMusic) {
+                    musicPlaylistsPanel.isVisible = false
+                    recycler.isVisible = true
+                }
+                renderPlaylistChips(tab)
+                listAdapter.submit(AppConfig.getMediaHistory(ctx, isMusic))
+            }
+            playlistChipsRow.addView(histBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        }
+
+        if (isMusic) {
+            val plTabLabel = if (playlists.isNotEmpty()) "Your Playlists (${playlists.size})" else "Your Playlists"
+            val plTabSelected = musicShowPlaylistsPanel && activePlaylistBrowseId == null
+            val plTabBtn = makeChip(plTabLabel, plTabSelected) {
+                activePlaylistBrowseId = null
+                musicShowHistoryChip = false
+                musicShowPlaylistsPanel = true
+                activePlaylistHeaderRow.isVisible = false
+                showTransientStatus(null)
+                updateMusicModeView()
+            }
+            playlistChipsRow.addView(plTabBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        }
 
         playlists.take(14).forEach { pl ->
             val btn = makeChip(pl.title.take(24), activePlaylistBrowseId == pl.browseId) {
@@ -2202,7 +2289,7 @@ class MediaHubFragment : Fragment() {
             } else {
                 resetCollapsibleWrappersImmediate()
                 searchBar.isVisible = true
-                statusText.isVisible = true
+                statusText.isVisible = statusText.text.isNotBlank()
                 updateAccountStatusBanner()
                 renderPlaylistChips(currentTab)
                 if (isMusicTab || isYtTab) {
@@ -2315,7 +2402,7 @@ class MediaHubFragment : Fragment() {
             val startRestoreH = if (compactRestoreChip.isVisible) compactRestoreChip.height.coerceAtLeast(0) else 0
 
             searchBar.isVisible = true
-            statusText.isVisible = true
+            statusText.isVisible = statusText.text.isNotBlank()
             updateAccountStatusBanner()
             renderPlaylistChips(currentTab)
             if (isMusicTab || isYtTab) {
@@ -2429,44 +2516,30 @@ class MediaHubFragment : Fragment() {
 
     private fun updateMusicModeView() {
         if (!isAdded || !::musicModeRow.isInitialized) return
-        val ctx = requireContext()
-        val p = AppConfig.getPalette(ctx)
+        musicModeRow.isVisible = false
+        activePlaylistHeaderRow.isVisible = false
         val isMusic = (currentTab == MediaSourceType.YT_MUSIC)
-        musicModeRow.isVisible = isMusic
 
         if (!isMusic) {
             musicPlaylistsPanel.isVisible = false
             recycler.isVisible = true
-            activePlaylistHeaderRow.isVisible = (activePlaylistBrowseId != null && currentTab == MediaSourceType.YOUTUBE)
             return
         }
 
-        val plCount = playlistCache[MediaSourceType.YT_MUSIC].orEmpty().size
-        btnMusicPlaylistsTab.text = if (plCount > 0) "Your Playlists ($plCount)" else "Your Playlists"
-
-        fun styleSeg(b: Button, active: Boolean) {
-            b.background = AppConfig.roundedBg(ctx, if (active) p.primary else p.surfaceContainer, 16)
-            b.setTextColor(if (active) p.onPrimary else p.textPrimary)
-        }
-        styleSeg(btnMusicForYou, !musicShowPlaylistsPanel)
-        styleSeg(btnMusicPlaylistsTab, musicShowPlaylistsPanel)
-
         val viewingSpecificPlaylist = activePlaylistBrowseId != null
-        activePlaylistHeaderRow.isVisible = viewingSpecificPlaylist
         if (musicShowPlaylistsPanel && !viewingSpecificPlaylist) {
             renderMusicPlaylistsPanel()
             musicPlaylistsPanel.isVisible = true
             recycler.isVisible = false
-            playlistChipsScroll.isVisible = false
         } else {
             musicPlaylistsPanel.isVisible = false
             recycler.isVisible = true
-            if (!viewingSpecificPlaylist) {
+            if (!viewingSpecificPlaylist && !musicShowHistoryChip) {
                 val cached = tabCache[MediaSourceType.YT_MUSIC].orEmpty()
                 listAdapter.submit(cached)
             }
-            renderPlaylistChips(MediaSourceType.YT_MUSIC)
         }
+        renderPlaylistChips(MediaSourceType.YT_MUSIC)
     }
 
     private fun renderMusicPlaylistsPanel() {
@@ -2589,12 +2662,14 @@ class MediaHubFragment : Fragment() {
         val full = tabCache[MediaSourceType.KINO].orEmpty()
         val q = rawQuery.trim().lowercase(Locale.US)
         if (q.isBlank()) {
-            listAdapter.submit(full)
-            refreshKinoContinueWatching(full)
-            refreshDriveFitShelf()
-            statusText.text = if (full.isNotEmpty()) "${full.size} titles ready" else "Loading Kino Library..."
+            renderKinoGridState()
+            showTransientStatus(if (full.isEmpty()) "Loading Kino Library..." else null)
             return
         }
+        kinoActiveSeries = null
+        kinoActiveSeasonNum = null
+        kinoActiveMovieCollection = null
+        if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = false
         val matches = mutableListOf<MediaEntry>()
         val seen = HashSet<String>()
         for (entry in full) {
@@ -2611,19 +2686,20 @@ class MediaHubFragment : Fragment() {
         continueWatchingBox.isVisible = false
         driveFitBox.isVisible = false
         listAdapter.submit(matches)
-        statusText.text = if (matches.isEmpty()) "No Kino match for '$rawQuery'" else "Found ${matches.size} in Kino"
+        showTransientStatus(if (matches.isEmpty()) "No Kino match for '$rawQuery'" else null)
     }
 
     private fun openAccountPlaylist(tab: MediaSourceType, pl: MediaPlaylist) {
         activePlaylistBrowseId = pl.browseId
-        activePlaylistHeaderTitle.text = pl.title
-        activePlaylistHeaderRow.isVisible = true
+        musicShowHistoryChip = false
+        activePlaylistHeaderRow.isVisible = false
         if (tab == MediaSourceType.YT_MUSIC) {
+            musicShowPlaylistsPanel = false
             musicPlaylistsPanel.isVisible = false
             recycler.isVisible = true
         }
         renderPlaylistChips(tab)
-        statusText.text = "Loading ${pl.title}..."
+        showTransientStatus("Loading ${pl.title}...")
         feedLoadJob?.cancel()
         feedLoadJob = lifecycleScope.launch {
             try {
@@ -2631,24 +2707,30 @@ class MediaHubFragment : Fragment() {
                 if (!isAdded || currentTab != tab) return@launch
                 if (items.isNotEmpty()) {
                     listAdapter.submit(items)
-                    statusText.text = "${pl.title} (${items.size})"
+                    showTransientStatus(null)
                 } else if (!AppConfig.isGoogleAuthVerified(requireContext())) {
-                    statusText.text = "Not signed in — Sign in via Settings to view ${pl.title}"
+                    showTransientStatus("Not signed in — Sign in via Settings to view ${pl.title}")
                 } else {
-                    statusText.text = "${pl.title} is empty or private"
+                    showTransientStatus("${pl.title} is empty or private")
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                if (isAdded && currentTab == tab) statusText.text = "Could not load ${pl.title}"
+                if (isAdded && currentTab == tab) showTransientStatus("Could not load ${pl.title}")
             }
         }
     }
 
     private fun switchTab(tab: MediaSourceType) {
+        if (::inputBox.isInitialized) hideKeyboard(inputBox)
         currentTab = tab
         activePlaylistBrowseId = null
+        musicShowHistoryChip = false
         kinoSearchQuery = ""
+        kinoActiveSeries = null
+        kinoActiveSeasonNum = null
+        kinoActiveMovieCollection = null
+        if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = false
         if (isFeedCompactMode || compactSlideAnim != null) {
             isFeedCompactMode = false
             resetCollapsibleWrappersImmediate()
@@ -2663,7 +2745,7 @@ class MediaHubFragment : Fragment() {
 
         if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
         searchBar.isVisible = true
-        statusText.isVisible = true
+        showTransientStatus(null)
         btnAudioTrack.isVisible = isKino
         if (!isKino) btnVersionSwitch.isVisible = false
         if (tab == MediaSourceType.YT_MUSIC) {
@@ -2684,12 +2766,7 @@ class MediaHubFragment : Fragment() {
                 if (cached.isEmpty()) {
                     loadDefaultFeedForTab(isMusic = true)
                 } else {
-                    val acc = AppConfig.getGoogleAccountName(requireContext())
-                    statusText.text = if (tabPersonalizedState[tab] == true && acc.isNotBlank()) {
-                        "For You • $acc (${cached.size})"
-                    } else {
-                        "Suggested Music (${cached.size})"
-                    }
+                    showTransientStatus(null)
                 }
             }
             MediaSourceType.YOUTUBE -> {
@@ -2699,21 +2776,17 @@ class MediaHubFragment : Fragment() {
                 if (cached.isEmpty()) {
                     loadDefaultFeedForTab(isMusic = false)
                 } else {
-                    val acc = AppConfig.getGoogleAccountName(requireContext())
-                    statusText.text = if (tabPersonalizedState[tab] == true && acc.isNotBlank()) {
-                        "For You • $acc (${cached.size})"
-                    } else {
-                        "Suggested Videos (${cached.size})"
-                    }
+                    showTransientStatus(null)
                 }
             }
             MediaSourceType.KINO -> {
                 inputBox.setText("")
                 inputBox.hint = "Search Kino movies, series, episodes..."
-                statusText.text = if (cached.isNotEmpty()) "${cached.size} titles ready" else "Loading Kino Library..."
                 if (cached.isEmpty()) {
+                    showTransientStatus("Loading Kino Library...")
                     loadKinoLibrary()
                 } else {
+                    showTransientStatus(null)
                     refreshKinoContinueWatching(cached)
                 }
             }
@@ -2786,12 +2859,14 @@ class MediaHubFragment : Fragment() {
         val history = AppConfig.getMediaHistory(ctx, isMusic)
         val hasAuth = AppConfig.hasYouTubeCookieAuth(ctx)
         refreshHistoryShelf(isMusic)
-        statusText.text = when {
-            hasAuth && isMusic -> "Syncing Your Music & Playlists..."
-            hasAuth -> "Syncing Your YouTube Feed & Playlists..."
-            isMusic -> "Loading Suggested Music..."
-            else -> "Loading Suggested Videos..."
-        }
+        showTransientStatus(
+            when {
+                hasAuth && isMusic -> "Syncing Your Music & Playlists..."
+                hasAuth -> "Syncing Your YouTube Feed & Playlists..."
+                isMusic -> "Loading Music..."
+                else -> "Loading Videos..."
+            }
+        )
 
         feedLoadJob?.cancel()
         feedLoadJob = lifecycleScope.launch {
@@ -2847,18 +2922,10 @@ class MediaHubFragment : Fragment() {
                         }
                     }
                     if (currentTab == tab && activePlaylistBrowseId == null) {
-                        if (!isMusic || !musicShowPlaylistsPanel) {
+                        if (!musicShowHistoryChip && (!isMusic || !musicShowPlaylistsPanel)) {
                             listAdapter.submit(finalItems)
                         }
-                        val accName = AppConfig.getGoogleAccountName(ctx)
-                        val hadOldCookies = AppConfig.hasYouTubeCookieAuth(ctx)
-                        statusText.text = when {
-                            feedAuthed && accName.isNotBlank() -> "For You • $accName (${finalItems.size})"
-                            feedAuthed -> "For You (${finalItems.size})"
-                            hadOldCookies -> "Account not linked (re-sign in via Settings) • Guest feed"
-                            isMusic -> "Not signed in (Guest Music) • Sign in via Settings for your account"
-                            else -> "Not signed in (Guest Videos) • Sign in via Settings for your account"
-                        }
+                        showTransientStatus(null)
                         updateAccountStatusBanner()
                         refreshDriveFitShelf()
                     }
@@ -2869,7 +2936,7 @@ class MediaHubFragment : Fragment() {
                 throw ce
             } catch (_: Exception) {
                 if (isAdded && currentTab == tab) {
-                    statusText.text = if (isMusic) "Search Music above..." else "Search YouTube above..."
+                    showTransientStatus(null)
                 }
             }
         }
@@ -2901,10 +2968,136 @@ class MediaHubFragment : Fragment() {
         }
     }
 
+    fun handleBackPress(): Boolean {
+        if (!isAdded) return false
+        if (currentTab == MediaSourceType.KINO && (kinoActiveSeries != null || kinoActiveMovieCollection != null)) {
+            navigateKinoBack()
+            return true
+        }
+        return false
+    }
+
+    private fun navigateKinoBack() {
+        val series = kinoActiveSeries
+        if (series != null && kinoActiveSeasonNum != null) {
+            val distinctSeasons = series.collectionItems.map { it.seasonNum.coerceAtLeast(1) }.distinct()
+            if (distinctSeasons.size >= 2) {
+                kinoActiveSeasonNum = null
+                renderKinoGridState()
+                return
+            }
+        }
+        kinoActiveSeries = null
+        kinoActiveSeasonNum = null
+        kinoActiveMovieCollection = null
+        renderKinoGridState()
+    }
+
+    private fun isKinoDrilledIn(): Boolean =
+        currentTab == MediaSourceType.KINO && (kinoActiveSeries != null || kinoActiveMovieCollection != null)
+
+    private fun renderKinoGridState() {
+        if (!isAdded || currentTab != MediaSourceType.KINO) return
+        val series = kinoActiveSeries
+        val movieCol = kinoActiveMovieCollection
+
+        if (series != null) {
+            continueWatchingBox.isVisible = false
+            driveFitBox.isVisible = false
+            if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
+            if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = true
+
+            val episodes = series.collectionItems
+            val seasons = episodes.map { it.seasonNum.coerceAtLeast(1) }.distinct().sorted()
+            val activeS = kinoActiveSeasonNum
+
+            if (activeS == null && seasons.size >= 2) {
+                kinoBreadcrumbTitle.text = "${series.title}  •  ${seasons.size} Seasons"
+                val seasonCards = seasons.map { sNum ->
+                    val sEps = episodes.filter { it.seasonNum.coerceAtLeast(1) == sNum }.sortedBy { it.episodeNum }
+                    val bestThumb = sEps.firstOrNull { it.thumbUrl.isNotBlank() }?.thumbUrl ?: series.thumbUrl
+                    MediaEntry(
+                        title = "Season $sNum",
+                        subtitle = "${sEps.size} Episode${if (sEps.size == 1) "" else "s"}",
+                        url = "__kino_season__:$sNum",
+                        sourceType = MediaSourceType.KINO,
+                        thumbUrl = bestThumb,
+                        groupKey = "${series.groupKey}__s$sNum",
+                        qualityBadge = "S$sNum • ${sEps.size} EP",
+                        isSeriesCollection = true,
+                        seasonNum = sNum
+                    )
+                }
+                listAdapter.submit(seasonCards)
+                recycler.scrollToPosition(0)
+            } else {
+                val targetS = activeS ?: seasons.firstOrNull() ?: 1
+                kinoActiveSeasonNum = targetS
+                val sEps = episodes.filter { it.seasonNum.coerceAtLeast(1) == targetS }.sortedBy { it.episodeNum }
+                kinoBreadcrumbTitle.text = "${series.title}  •  Season $targetS (${sEps.size} EP)"
+                val displayEps = sEps.mapIndexed { idx, ep ->
+                    val epNum = if (ep.episodeNum > 0) ep.episodeNum else (idx + 1)
+                    val epBadge = String.format(Locale.US, "E%02d", epNum)
+                    ep.copy(
+                        thumbUrl = ep.thumbUrl.ifBlank { series.thumbUrl },
+                        qualityBadge = ep.qualityBadge.ifBlank { epBadge },
+                        isSeriesCollection = false,
+                        isMovieCollection = false
+                    )
+                }
+                listAdapter.submit(displayEps)
+                recycler.scrollToPosition(0)
+            }
+            return
+        }
+
+        if (movieCol != null) {
+            continueWatchingBox.isVisible = false
+            driveFitBox.isVisible = false
+            if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
+            if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = true
+            val movies = movieCol.collectionItems.map { mv ->
+                mv.copy(
+                    thumbUrl = mv.thumbUrl.ifBlank { movieCol.thumbUrl },
+                    isSeriesCollection = false,
+                    isMovieCollection = false
+                )
+            }
+            kinoBreadcrumbTitle.text = "${movieCol.title}  •  ${movies.size} Movies"
+            listAdapter.submit(movies)
+            recycler.scrollToPosition(0)
+            return
+        }
+
+        if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = false
+        val full = tabCache[MediaSourceType.KINO].orEmpty()
+        listAdapter.submit(full)
+        refreshKinoContinueWatching(full)
+        refreshDriveFitShelf()
+    }
+
     private fun openKinoEntry(entry: MediaEntry) {
         when {
-            entry.isSeriesCollection && entry.collectionItems.isNotEmpty() -> showKinoSeriesPicker(entry)
-            entry.isMovieCollection && entry.collectionItems.isNotEmpty() -> showKinoMovieCollectionPicker(entry)
+            entry.url.startsWith("__kino_season__:") -> {
+                val sNum = entry.url.substringAfter(":").toIntOrNull()
+                if (sNum != null && kinoActiveSeries != null) {
+                    kinoActiveSeasonNum = sNum
+                    renderKinoGridState()
+                }
+            }
+            entry.isSeriesCollection && entry.collectionItems.isNotEmpty() -> {
+                kinoActiveSeries = entry
+                kinoActiveMovieCollection = null
+                val seasons = entry.collectionItems.map { it.seasonNum.coerceAtLeast(1) }.distinct().sorted()
+                kinoActiveSeasonNum = if (seasons.size <= 1) seasons.firstOrNull() else null
+                renderKinoGridState()
+            }
+            entry.isMovieCollection && entry.collectionItems.isNotEmpty() -> {
+                kinoActiveMovieCollection = entry
+                kinoActiveSeries = null
+                kinoActiveSeasonNum = null
+                renderKinoGridState()
+            }
             entry.versions.size >= 2 -> showKinoVersionPicker(entry, switchAtPosMs = null)
             else -> playEntry(entry)
         }
@@ -3225,6 +3418,11 @@ class MediaHubFragment : Fragment() {
 
     private fun refreshKinoContinueWatching(movies: List<MediaEntry>) {
         if (!isAdded || !::continueWatchingBox.isInitialized) return
+        if (isKinoDrilledIn()) {
+            continueWatchingBox.isVisible = false
+            if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
+            return
+        }
         val ctx = requireContext()
         val flatMovies = KinoParser.flattenAllKinoItems(movies)
         val resumed = flatMovies.mapNotNull { m ->
@@ -3454,13 +3652,31 @@ class MediaHubFragment : Fragment() {
                 val regrouped = KinoParser.groupMultiVersions(ctx, items)
                 tabCache[MediaSourceType.KINO] = regrouped
                 if (currentTab == MediaSourceType.KINO) {
-                    listAdapter.submit(regrouped)
-                    refreshKinoContinueWatching(regrouped)
-                    refreshDriveFitShelf()
-                    statusText.text = "${regrouped.size} titles ready"
+                    syncActiveKinoDrillDown(regrouped)
+                    if (kinoSearchQuery.isNotBlank()) {
+                        filterKinoLibrary(kinoSearchQuery)
+                    } else {
+                        renderKinoGridState()
+                    }
+                    showTransientStatus(null)
                 }
                 fetchPostersForList(regrouped)
             }
+        }
+    }
+
+    private fun syncActiveKinoDrillDown(freshItems: List<MediaEntry>) {
+        kinoActiveSeries?.let { cur ->
+            val updated = freshItems.firstOrNull {
+                it.isSeriesCollection && ((cur.groupKey.isNotBlank() && it.groupKey == cur.groupKey) || it.title.equals(cur.title, ignoreCase = true))
+            }
+            if (updated != null) kinoActiveSeries = updated
+        }
+        kinoActiveMovieCollection?.let { cur ->
+            val updated = freshItems.firstOrNull {
+                it.isMovieCollection && ((cur.groupKey.isNotBlank() && it.groupKey == cur.groupKey) || it.title.equals(cur.title, ignoreCase = true))
+            }
+            if (updated != null) kinoActiveMovieCollection = updated
         }
     }
 
@@ -3474,18 +3690,17 @@ class MediaHubFragment : Fragment() {
         if (diskCached.isNotEmpty()) {
             tabCache[MediaSourceType.KINO] = diskCached
             if (currentTab == MediaSourceType.KINO) {
+                syncActiveKinoDrillDown(diskCached)
                 if (kinoSearchQuery.isNotBlank()) {
                     filterKinoLibrary(kinoSearchQuery)
                 } else {
-                    listAdapter.submit(diskCached)
-                    refreshKinoContinueWatching(diskCached)
-                    refreshDriveFitShelf()
-                    statusText.text = "${diskCached.size} titles ready"
+                    renderKinoGridState()
                 }
+                showTransientStatus(null)
             }
             launchKinoPostersAndTitles(ctx, diskCached)
         } else {
-            statusText.text = "Loading Kino Library..."
+            showTransientStatus("Loading Kino Library...")
         }
 
         // Step 2: Silent live refresh + HD posters + title resolution + pre-warming
@@ -3496,24 +3711,23 @@ class MediaHubFragment : Fragment() {
                 if (items.isNotEmpty()) {
                     tabCache[MediaSourceType.KINO] = items
                     if (currentTab == MediaSourceType.KINO) {
+                        syncActiveKinoDrillDown(items)
                         if (kinoSearchQuery.isNotBlank()) {
                             filterKinoLibrary(kinoSearchQuery)
                         } else {
-                            listAdapter.submit(items)
-                            refreshKinoContinueWatching(items)
-                            refreshDriveFitShelf()
-                            statusText.text = "${items.size} titles ready"
+                            renderKinoGridState()
                         }
+                        showTransientStatus(null)
                     }
                     launchKinoPostersAndTitles(ctx, items)
                 } else if (diskCached.isEmpty()) {
-                    statusText.text = "No movies found (check album URL in Settings)"
+                    showTransientStatus("No movies found (check album URL in Settings)")
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 if (diskCached.isEmpty() && isAdded) {
-                    statusText.text = "Kino error: ${e.localizedMessage ?: "Check internet"}"
+                    showTransientStatus("Kino error: ${e.localizedMessage ?: "Check internet"}")
                 }
             }
         }
@@ -3530,13 +3744,14 @@ class MediaHubFragment : Fragment() {
 
         val activeTab = currentTab
         activePlaylistBrowseId = null
+        musicShowHistoryChip = false
         if (activeTab == MediaSourceType.YT_MUSIC) {
             musicShowPlaylistsPanel = false
             updateMusicModeView()
         }
         activePlaylistHeaderRow.isVisible = false
         renderPlaylistChips(activeTab)
-        statusText.text = "Searching..."
+        showTransientStatus("Searching...")
         feedLoadJob?.cancel()
         feedLoadJob = lifecycleScope.launch {
             try {
@@ -3549,12 +3764,12 @@ class MediaHubFragment : Fragment() {
                 tabCache[activeTab] = items
                 if (currentTab == activeTab) {
                     listAdapter.submit(items)
-                    statusText.text = if (items.isEmpty()) "No results found" else "Results (${items.size})"
+                    showTransientStatus(if (items.isEmpty()) "No results found" else null)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                if (isAdded) statusText.text = "Error: ${e.localizedMessage ?: "Check internet"}"
+                if (isAdded) showTransientStatus("Error: ${e.localizedMessage ?: "Check internet"}")
             }
         }
     }
@@ -3728,7 +3943,7 @@ class MediaHubFragment : Fragment() {
         ytAutoRetryCount = 0
 
         val verTag = entry.versions.getOrNull(entry.activeVersionIdx)?.qualityLabel?.let { " [$it]" }.orEmpty()
-        statusText.text = "Starting: ${entry.title}$verTag..."
+        showTransientStatus("Starting: ${entry.title}$verTag...")
         musicTitle.text = entry.title
         musicArtist.text = entry.subtitle
         if (::compactTitle.isInitialized) compactTitle.text = entry.title
@@ -3756,7 +3971,7 @@ class MediaHubFragment : Fragment() {
                 // Normal cancellation when user switches track/movie rapidly — never show as error!
                 throw ce
             } catch (e: Exception) {
-                if (isAdded) statusText.text = "Playback error: ${e.localizedMessage}"
+                if (isAdded) showTransientStatus("Playback error: ${e.localizedMessage}")
             }
         }
     }
@@ -3834,7 +4049,7 @@ class MediaHubFragment : Fragment() {
         val capNow = computeDesiredVideoMaxHeight()
         val resHint = if (capNow >= 2160) "Max" else "${capNow}p"
         val tag = if (resolved.isDash) "DASH • Auto $resHint" else "Direct"
-        statusText.text = "Playing ($qTag • $tag): ${entry.title}"
+        showTransientStatus(null)
         notifyMiniPlayerState()
     }
 
@@ -3872,10 +4087,10 @@ class MediaHubFragment : Fragment() {
             player.prepare()
             player.play()
             val srcTag = if (stream.sourceLabel.isNotBlank()) " (${stream.sourceLabel})" else ""
-            statusText.text = "Playing$srcTag: ${entry.title}"
+            showTransientStatus(null)
             notifyMiniPlayerState()
         } else {
-            statusText.text = "Stream restricted — sign in via Google Account in Settings or try another result"
+            showTransientStatus("Stream restricted — sign in via Google Account in Settings or try another result")
         }
     }
 
@@ -3932,7 +4147,7 @@ class MediaHubFragment : Fragment() {
             isFeedCompactMode = false
             resetCollapsibleWrappersImmediate()
             searchBar.isVisible = true
-            statusText.isVisible = true
+            statusText.isVisible = statusText.text.isNotBlank()
         }
         ensurePlayerViewHost(compact = false)
         val fsContainer = requireActivity().findViewById<FrameLayout>(R.id.fullscreenContainer)

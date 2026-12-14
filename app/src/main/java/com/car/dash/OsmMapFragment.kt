@@ -41,6 +41,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.EditText
@@ -581,6 +582,19 @@ class OsmMapFragment : Fragment(), LocationListener {
                 if (needsAnim) {
                     mapView.postInvalidateOnAnimation()
                 }
+            }
+
+            override fun onSingleTapConfirmed(e: MotionEvent, mapView: MapView): Boolean {
+                if (!isAdded || !mapView.isVisible) return false
+                carGeoScratch.setCoords(currentLat, currentLon)
+                mapView.projection.toPixels(carGeoScratch, carProjPt)
+                val hitRadius = AppConfig.dp(requireContext(), 48, false).toDouble()
+                val dist = kotlin.math.hypot((e.x - carProjPt.x).toDouble(), (e.y - carProjPt.y).toDouble())
+                if (dist <= hitRadius) {
+                    (activity as? MainActivity)?.showQuickCarPicker()
+                    return true
+                }
+                return false
             }
         }
         car3DMapOverlay = carOverlay
@@ -1964,6 +1978,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.databaseEnabled = true
+                    addJavascriptInterface(object {
+                        @JavascriptInterface
+                        fun onCarTapped() {
+                            activity?.runOnUiThread {
+                                if (isAdded) (activity as? MainActivity)?.showQuickCarPicker()
+                            }
+                        }
+                    }, "VektorMapBridge")
                     setOnTouchListener { _, ev ->
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
@@ -2433,7 +2455,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                       type: 'raster',
                       source: 'google-traffic',
                       layout: { visibility: trafficVisible ? 'visible' : 'none' },
-                      paint: { 'raster-opacity': 0.92 }
+                      paint: {
+                        'raster-opacity': isOverviewLock
+                          ? 0.18
+                          : ['interpolate', ['linear'], ['zoom'], 8, 0.22, 11, 0.34, 13.5, 0.56, 16, 0.78]
+                      }
                     }, labelInsertBeforeId);
                   }
 
@@ -2447,7 +2473,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       layout: { 'line-join': 'round', 'line-cap': 'round' },
                       paint: {
                         'line-color': currentDarkStyle ? '#0f172a' : '#ffffff',
-                        'line-width': ['interpolate', ['linear'], ['zoom'], 8, 7.5, 13, 10.5, 17, 13.5],
+                        'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5.2, 13, 8.8, 17, 12.2],
                         'line-opacity': 0.92
                       }
                     }, labelInsertBeforeId);
@@ -2458,7 +2484,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       layout: { 'line-join': 'round', 'line-cap': 'round' },
                       paint: {
                         'line-color': ['coalesce', ['get', 'color'], '#1A73E8'],
-                        'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4.8, 13, 7.2, 17, 9.2]
+                        'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3.2, 13, 6.0, 17, 8.4]
                       }
                     }, labelInsertBeforeId);
                   }
@@ -2517,6 +2543,25 @@ class OsmMapFragment : Fragment(), LocationListener {
                 ['dragend', 'rotateend', 'pitchend', 'zoomend'].forEach(ev => {
                   map.on(ev, (e) => { if (e && e.originalEvent && !isOverviewLock) scheduleRelock(); });
                 });
+                map.on('click', (e) => {
+                  try {
+                    const pt = map.project([lastLon, lastLat]);
+                    const dx = e.point.x - pt.x;
+                    const dy = e.point.y - (pt.y - 10);
+                    if (Math.hypot(dx, dy) <= 50 && window.VektorMapBridge && window.VektorMapBridge.onCarTapped) {
+                      window.VektorMapBridge.onCarTapped();
+                    }
+                  } catch (err) {}
+                });
+
+                const NORMAL_TRAFFIC_OPACITY = ['interpolate', ['linear'], ['zoom'], 8, 0.22, 11, 0.34, 13.5, 0.56, 16, 0.78];
+                function applyTrafficOpacity(overview) {
+                  try {
+                    if (map.getLayer('google-traffic-layer')) {
+                      map.setPaintProperty('google-traffic-layer', 'raster-opacity', overview ? 0.18 : NORMAL_TRAFFIC_OPACITY);
+                    }
+                  } catch (e) {}
+                }
 
                 window.setTrafficVisible = function(on) {
                   trafficVisible = !!on;
@@ -2540,12 +2585,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                   destCoord = null;
                   isOverviewLock = false;
                   userExploring = false;
+                  applyTrafficOpacity(false);
                   if (destMarker) { destMarker.remove(); destMarker = null; }
                   map.triggerRepaint();
                 };
                 window.showRouteOverview = function(minLon, minLat, maxLon, maxLat) {
                   isOverviewLock = true;
                   userExploring = true;
+                  applyTrafficOpacity(true);
                   if (relockTimer) clearTimeout(relockTimer);
                   try {
                     const spanLon = Math.max(Math.abs(maxLon - minLon), 0.004);
@@ -2564,6 +2611,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 window.resumeChaseCamera = function(z, p, lat, lon, bearing) {
                   isOverviewLock = false;
                   userExploring = false;
+                  applyTrafficOpacity(false);
                   if (relockTimer) clearTimeout(relockTimer);
                   if (typeof z === 'number' && isFinite(z)) presetZoom = z;
                   if (typeof p === 'number' && isFinite(p)) presetPitch = p;
@@ -2583,6 +2631,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 window.applyCamPreset = function(z, p, lat, lon, bearing) {
                   isOverviewLock = false;
                   userExploring = false;
+                  applyTrafficOpacity(false);
                   if (relockTimer) clearTimeout(relockTimer);
                   if (typeof z === 'number' && isFinite(z)) presetZoom = z;
                   if (typeof p === 'number' && isFinite(p)) presetPitch = p;
@@ -2755,7 +2804,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             routeCasingLine = Polyline(mapView).apply {
                 setPoints(fullPoints)
                 outlinePaint.color = 0xCC0F172A.toInt()
-                outlinePaint.strokeWidth = 18f
+                outlinePaint.strokeWidth = 15f
             }
             mapView.overlays.add(routeCasingLine)
         }
@@ -2765,7 +2814,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val segLine = Polyline(mapView).apply {
                 setPoints(pts)
                 outlinePaint.color = col
-                outlinePaint.strokeWidth = 13f
+                outlinePaint.strokeWidth = 10.5f
             }
             trafficRouteLines.add(segLine)
             mapView.overlays.add(segLine)

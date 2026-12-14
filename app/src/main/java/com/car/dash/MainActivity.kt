@@ -5,9 +5,11 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -15,12 +17,15 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognizerIntent
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
@@ -47,10 +52,12 @@ class MainActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var leftWeight = 55f
+    private var panelsSwapped = false
     private var dockOpen = true
     private var dockAnimator: ValueAnimator? = null
     private var voiceCallback: ((String) -> Unit)? = null
     private var lastSettingsCategory = 0
+    private var latestAvailableRelease: ReleaseInfo? = null
 
     private lateinit var rootFrame: View
     private lateinit var splitRoot: LinearLayout
@@ -61,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dockContent: LinearLayout
     private lateinit var dockClock: TextClock
     private lateinit var edgePill: ImageButton
+    private lateinit var btnSwapPanels: ImageButton
+    private lateinit var btnDockUpdate: ImageButton
 
     private lateinit var miniPlayerPill: LinearLayout
     private lateinit var miniPlayerTitle: TextView
@@ -110,6 +119,8 @@ class MainActivity : AppCompatActivity() {
         dockContent = findViewById(R.id.dockContent)
         dockClock = findViewById(R.id.dockClock)
         edgePill = findViewById(R.id.edgePill)
+        btnSwapPanels = findViewById(R.id.btnSwapPanels)
+        btnDockUpdate = findViewById(R.id.btnDockUpdate)
 
         miniPlayerPill = findViewById(R.id.miniPlayerPill)
         miniPlayerTitle = findViewById(R.id.miniPlayerTitle)
@@ -118,6 +129,7 @@ class MainActivity : AppCompatActivity() {
         btnMiniNext = findViewById(R.id.btnMiniNext)
 
         leftWeight = AppConfig.getSplitWeight(this)
+        panelsSwapped = AppConfig.isPanelsSwapped(this)
 
         if (savedInstanceState == null) {
             supportFragmentManager.beginTransaction()
@@ -162,6 +174,16 @@ class MainActivity : AppCompatActivity() {
             resetDockTimer()
         }
 
+        btnSwapPanels.setOnClickListener {
+            swapPanels()
+            resetDockTimer()
+        }
+
+        btnDockUpdate.setOnClickListener {
+            latestAvailableRelease?.let { showUpdateAvailableDialog(it) }
+            resetDockTimer()
+        }
+
         findViewById<View>(R.id.btnSettings).setOnClickListener {
             showSettingsDialog(lastSettingsCategory)
             resetDockTimer()
@@ -177,15 +199,47 @@ class MainActivity : AppCompatActivity() {
         btnMiniPlayPause.setOnClickListener { (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.swcPlayPause() }
         btnMiniNext.setOnClickListener { (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.swcNext() }
 
+        val dividerTouchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        var dividerDownX = 0f
+        var dividerMoved = false
+        var dividerDoubleTapped = false
+        val dividerGesture = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                dividerDoubleTapped = true
+                swapPanels()
+                return true
+            }
+        })
         divider.setOnTouchListener { _, ev ->
-            if (ev.action == MotionEvent.ACTION_MOVE && splitRoot.width > 0) {
-                val loc = IntArray(2)
-                splitRoot.getLocationOnScreen(loc)
-                val relX = (ev.rawX - loc[0]).coerceIn(0f, splitRoot.width.toFloat())
-                leftWeight = ((relX / splitRoot.width.toFloat()) * 100f).coerceIn(25f, 75f)
-                applySplitState()
-            } else if (ev.action == MotionEvent.ACTION_UP) {
-                AppConfig.setSplitWeight(this, leftWeight)
+            dividerGesture.onTouchEvent(ev)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dividerDownX = ev.rawX
+                    dividerMoved = false
+                    dividerDoubleTapped = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dividerDoubleTapped && splitRoot.width > 0) {
+                        if (!dividerMoved && kotlin.math.abs(ev.rawX - dividerDownX) > dividerTouchSlop) {
+                            dividerMoved = true
+                        }
+                        if (dividerMoved) {
+                            val loc = IntArray(2)
+                            splitRoot.getLocationOnScreen(loc)
+                            val relX = (ev.rawX - loc[0]).coerceIn(0f, splitRoot.width.toFloat())
+                            val rawPct = (relX / splitRoot.width.toFloat()) * 100f
+                            leftWeight = (if (panelsSwapped) 100f - rawPct else rawPct).coerceIn(25f, 75f)
+                            applySplitState()
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dividerMoved) {
+                        AppConfig.setSplitWeight(this, leftWeight)
+                    }
+                    dividerMoved = false
+                }
             }
             true
         }
@@ -265,12 +319,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun swapPanels() {
+        panelsSwapped = !panelsSwapped
+        AppConfig.setPanelsSwapped(this, panelsSwapped)
+        if (!panelA.isVisible || !panelB.isVisible) {
+            panelA.isVisible = true
+            panelB.isVisible = true
+            divider.isVisible = true
+        }
+        applySplitState()
+        refreshMiniPlayerVisibility()
+        Toast.makeText(
+            this,
+            if (panelsSwapped) "Swapped: Media Left • Maps Right" else "Swapped: Maps Left • Media Right",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
     private fun applySplitState() {
-        splitRoot.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        splitRoot.layoutDirection = if (panelsSwapped) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         (panelA.layoutParams as LinearLayout.LayoutParams).weight = leftWeight
         (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f - leftWeight
         splitRoot.requestLayout()
         (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.refreshMap()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN) {
+            val focused = currentFocus
+            if (focused is EditText) {
+                val outRect = Rect()
+                focused.getGlobalVisibleRect(outRect)
+                if (!outRect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                    focused.clearFocus()
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(focused.windowToken, 0)
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        val media = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
+        if (media?.handleBackPress() == true) return
+        super.onBackPressed()
     }
 
     fun startVoiceInput(onResult: (String) -> Unit) {
@@ -335,8 +429,19 @@ class MainActivity : AppCompatActivity() {
         for (i in 1 until dockContent.childCount) {
             val btn = dockContent.getChildAt(i) as? ImageButton ?: continue
             val isPrimary = btn.id == R.id.btnSplit
-            btn.background = AppConfig.roundedBg(this, if (isPrimary) p.primary else p.surfaceContainer, 16)
-            btn.setColorFilter(if (isPrimary) p.onPrimary else p.textPrimary)
+            val isUpdate = btn.id == R.id.btnDockUpdate
+            val bgColor = when {
+                isUpdate -> 0xFF10B981.toInt()
+                isPrimary -> p.primary
+                else -> p.surfaceContainer
+            }
+            val fgColor = when {
+                isUpdate -> Color.WHITE
+                isPrimary -> p.onPrimary
+                else -> p.textPrimary
+            }
+            btn.background = AppConfig.roundedBg(this, bgColor, 16)
+            btn.setColorFilter(fgColor)
             val blp = btn.layoutParams as LinearLayout.LayoutParams
             blp.width = btnSize
             blp.height = btnH
@@ -1023,14 +1128,25 @@ class MainActivity : AppCompatActivity() {
                 max = 100
                 visibility = View.GONE
             }
-            var pendingRelease: ReleaseInfo? = null
+            var pendingRelease: ReleaseInfo? = latestAvailableRelease
             var downloadingUpdate = false
+            val initRel = pendingRelease
+            if (initRel != null) {
+                updateStatus.text = "Update ready: v${initRel.version} — review changelog below before installing."
+                changelogHeader.text = "What's New in v${initRel.version} (New Update)"
+                changelogTv.text = OtaUpdater.formatReleaseNotes(initRel.notes, initRel.version)
+            }
             val btnCheckUpdate = Button(ctx).apply {
-                text = "Check for Updates"
+                text = if (initRel != null) "Download & Install v${initRel.version}" else "Check for Updates"
                 isAllCaps = false
                 typeface = tfBold
-                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
-                setTextColor(p.textPrimary)
+                background = AppConfig.roundedBg(
+                    ctx,
+                    if (initRel != null) p.primary else p.surface,
+                    12,
+                    if (initRel != null) 0 else p.outline
+                )
+                setTextColor(if (initRel != null) p.onPrimary else p.textPrimary)
             }
             btnCheckUpdate.setOnClickListener {
                 if (downloadingUpdate) return@setOnClickListener
@@ -1086,6 +1202,8 @@ class MainActivity : AppCompatActivity() {
                             return@launch
                         }
                         pendingRelease = rel
+                        latestAvailableRelease = rel
+                        btnDockUpdate.isVisible = true
                         updateStatus.text = "Update ready: v${rel.version} — review changelog below before installing."
                         changelogHeader.text = "What's New in v${rel.version} (New Update)"
                         changelogTv.text = OtaUpdater.formatReleaseNotes(rel.notes, rel.version)
@@ -1177,11 +1295,170 @@ class MainActivity : AppCompatActivity() {
             try {
                 val rel = OtaUpdater.checkLatest() ?: return@launch
                 if (OtaUpdater.isNewer(rel.version) && !isFinishing && !isDestroyed) {
-                    showUpdateAvailableDialog(rel)
+                    latestAvailableRelease = rel
+                    btnDockUpdate.isVisible = true
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Vektor v${rel.version} ready — tap Update in left dock",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             } catch (_: Exception) {
             }
         }
+    }
+
+    fun showQuickCarPicker() {
+        if (isFinishing || isDestroyed) return
+        val ctx = this
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val dialog = Dialog(ctx)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.surfaceBg(ctx, p, 24)
+            val pad = AppConfig.dp(ctx, 14, false)
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(4, 0, 4, AppConfig.dp(ctx, 8, false))
+        }
+        val titleTv = TextView(ctx).apply {
+            text = "Choose 3D Car Model"
+            textSize = AppConfig.sp(ctx, 17f)
+            setTextColor(p.textPrimary)
+            typeface = tfBold
+        }
+        val btnClose = ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_close)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18)
+            setColorFilter(p.textPrimary)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setOnClickListener { dialog.dismiss() }
+        }
+        header.addView(titleTv, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(btnClose, LinearLayout.LayoutParams(AppConfig.dp(ctx, 34, false), AppConfig.dp(ctx, 34, false)))
+        root.addView(header)
+
+        val preview3D = Car3DPreviewView(ctx).apply {
+            background = AppConfig.roundedBg(ctx, 0xFF0B1220.toInt(), 16)
+        }
+        root.addView(preview3D, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 120, false)).apply {
+            bottomMargin = AppConfig.dp(ctx, 10, false)
+        })
+
+        // Paint color swatches row
+        val swatchViews = mutableListOf<Pair<CarPaintColor, TextView>>()
+        val swatchScroll = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
+        val swatchRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(2, 2, 2, 4)
+        }
+        fun refreshSwatches() {
+            val cur = AppConfig.getCarPaintColor(ctx)
+            swatchViews.forEach { (c, v) ->
+                val sel = c == cur
+                v.background = GradientDrawable().apply {
+                    shape = if (c.isStock) GradientDrawable.RECTANGLE else GradientDrawable.OVAL
+                    if (c.isStock) cornerRadius = AppConfig.dp(ctx, 16, false).toFloat()
+                    setColor(if (c.isStock) (if (sel) p.primary else p.surfaceContainer) else c.hex)
+                    setStroke(AppConfig.dp(ctx, if (sel) 3 else 1, false), if (sel) Color.WHITE else p.outline)
+                }
+                if (c.isStock) v.setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                v.scaleX = if (sel) 1.10f else 1.0f
+                v.scaleY = if (sel) 1.10f else 1.0f
+            }
+        }
+        val swSz = AppConfig.dp(ctx, 32, false)
+        CarPaintColor.entries.forEach { paint ->
+            val sw = TextView(ctx).apply {
+                contentDescription = paint.label
+                gravity = Gravity.CENTER
+                if (paint.isStock) {
+                    text = "Stock"
+                    textSize = 11f
+                    typeface = tfBold
+                    setPadding(AppConfig.dp(ctx, 10, false), 0, AppConfig.dp(ctx, 10, false), 0)
+                }
+                setOnClickListener {
+                    AppConfig.setCarPaintColor(ctx, paint)
+                    refreshSwatches()
+                    preview3D.updateVehicle(AppConfig.getCarAvatarStyle(ctx), paint)
+                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.reloadCarAvatar()
+                }
+            }
+            swatchViews.add(paint to sw)
+            swatchRow.addView(sw, LinearLayout.LayoutParams(if (paint.isStock) -2 else swSz, swSz).apply {
+                marginEnd = AppConfig.dp(ctx, 8, false)
+            })
+        }
+        refreshSwatches()
+        swatchScroll.addView(swatchRow)
+        root.addView(swatchScroll, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = AppConfig.dp(ctx, 8, false)
+        })
+
+        // Scrollable 3-column 3D car grid
+        val gridScroll = ScrollView(ctx)
+        val gridBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val modelButtons = mutableListOf<Pair<CarAvatarStyle, Button>>()
+        fun refreshModelBtns() {
+            val cur = AppConfig.getCarAvatarStyle(ctx)
+            modelButtons.forEach { (st, btn) ->
+                val sel = st == cur
+                btn.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surfaceContainer, 12)
+                btn.setTextColor(if (sel) p.onPrimary else p.textPrimary)
+            }
+        }
+        val btnH = AppConfig.dp(ctx, 38, false)
+        CarAvatarStyle.entries.chunked(3).forEach { rowItems ->
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            rowItems.forEach { st ->
+                val btn = Button(ctx).apply {
+                    text = st.label
+                    isAllCaps = false
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = 0
+                    minimumHeight = 0
+                    textSize = 12f
+                    maxLines = 1
+                    typeface = tfBold
+                    setPadding(6, 4, 6, 4)
+                    setOnClickListener {
+                        AppConfig.setCarAvatarStyle(ctx, st)
+                        refreshModelBtns()
+                        preview3D.updateVehicle(st, AppConfig.getCarPaintColor(ctx))
+                        (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.reloadCarAvatar()
+                    }
+                }
+                modelButtons.add(st to btn)
+                row.addView(btn, LinearLayout.LayoutParams(0, btnH, 1f).apply { setMargins(3, 3, 3, 3) })
+            }
+            repeat(3 - rowItems.size) {
+                row.addView(View(ctx), LinearLayout.LayoutParams(0, btnH, 1f).apply { setMargins(3, 3, 3, 3) })
+            }
+            gridBox.addView(row)
+        }
+        refreshModelBtns()
+        gridScroll.addView(gridBox)
+        root.addView(gridScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.36f)
+            setGravity(Gravity.CENTER)
+            setLayout((resources.displayMetrics.widthPixels * 0.62).toInt(), (resources.displayMetrics.heightPixels * 0.84).toInt())
+        }
+        AppConfig.applyDialogGlassBlur(dialog.window, ctx)
+        dialog.show()
     }
 
     private fun showUpdateAvailableDialog(rel: ReleaseInfo) {
