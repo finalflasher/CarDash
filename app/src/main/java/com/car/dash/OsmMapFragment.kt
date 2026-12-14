@@ -527,7 +527,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val savedLoc = AppConfig.getLastLocation(ctx)
         currentLat = savedLoc.first
         currentLon = savedLoc.second
-        tripDistanceMeters = AppConfig.getTripDistanceMeters(ctx)
+        tripDistanceMeters = AppConfig.getTripDistanceMeters(ctx).toDouble()
         tripActiveMs = AppConfig.getTripActiveMs(ctx)
         tripMaxSpeedKmh = AppConfig.getTripMaxSpeedKmh(ctx)
         currentLocSource = "GPS Locking..."
@@ -4282,7 +4282,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     tripActiveMs += dtMs
                     if (nowMs - lastTripPersistMs >= 15_000L) {
                         lastTripPersistMs = nowMs
-                        AppConfig.saveTripStats(requireContext(), tripDistanceMeters, tripActiveMs, tripMaxSpeedKmh)
+                        AppConfig.saveTripStats(requireContext(), tripDistanceMeters.toFloat(), tripActiveMs, tripMaxSpeedKmh)
                     }
                     updateTripMeterPillUi()
                 }
@@ -4722,7 +4722,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         roadLimitJob?.cancel()
         speedCamOsmJob?.cancel()
         cngSearchJob?.cancel()
-        context?.let { AppConfig.saveTripStats(it, tripDistanceMeters, tripActiveMs, tripMaxSpeedKmh) }
+        context?.let { AppConfig.saveTripStats(it, tripDistanceMeters.toFloat(), tripActiveMs, tripMaxSpeedKmh) }
         gnssCallback?.let { cb ->
             try { locationManager?.unregisterGnssStatusCallback(cb) } catch (_: Exception) {}
         }

@@ -720,8 +720,8 @@ object KinoParser {
 
         val candidates = linkedSetOf(
             cleanTitle,
-            cleanTitle.replace("&", "and").replace("+", " ").replace(Regex("\s+"), " ").trim(),
-            cleanTitle.replace(Regex("[^A-Za-z0-9\s]"), " ").replace(Regex("\s+"), " ").trim()
+            cleanTitle.replace("&", "and").replace("+", " ").replace(Regex("\\s+"), " ").trim(),
+            cleanTitle.replace(Regex("[^A-Za-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
         ).filter { it.length >= 2 }
 
         for (q in candidates) {
@@ -859,14 +859,14 @@ object KinoParser {
     /** Extracts a clean episode title from raw filename if present (strips S01E01, 1080p, WEB-DL, codecs, etc.) */
     fun extractCleanEpisodeNameFromRaw(rawTitle: String, showTitle: String): String {
         val cleaned = cleanRawFilename(rawTitle)
-        val m = Regex("(?i)\b(?:S\d{1,2}\s*[._-]?\s*E\d{1,3}|\d{1,2}x\d{1,3}|Episode\s*\d{1,3}|Ep\.?\s*\d{1,3})\b").find(cleaned)
+        val m = Regex("(?i)\\b(?:S\\d{1,2}\\s*[._-]?\\s*E\\d{1,3}|\\d{1,2}x\\d{1,3}|Episode\\s*\\d{1,3}|Ep\\.?\\s*\\d{1,3})\\b").find(cleaned)
             ?: return ""
         var tail = cleaned.substring(m.range.last + 1).trim(' ', '-', '_', '.', '•', ':')
         val stopIdx = Regex(
-            "(?i)\b(2160p|1080p|720p|480p|4k|uhd|hdr|hdr10|dv|dolby|web[- ]?dl|webrip|bluray|blu[- ]?ray|remux|brrip|hdtv|x264|x265|h264|h265|hevc|av1|aac|ddp|atmos|10bit|dual|hindi|english|eng|esub|msub|nf|amzn|dsnp|hmax|atvp)\b"
+            "(?i)\\b(2160p|1080p|720p|480p|4k|uhd|hdr|hdr10|dv|dolby|web[- ]?dl|webrip|bluray|blu[- ]?ray|remux|brrip|hdtv|x264|x265|h264|h265|hevc|av1|aac|ddp|atmos|10bit|dual|hindi|english|eng|esub|msub|nf|amzn|dsnp|hmax|atvp)\\b"
         ).find(tail)?.range?.first
         if (stopIdx != null) tail = tail.substring(0, stopIdx)
-        tail = tail.replace(Regex("[._]+"), " ").replace(Regex("\s+"), " ").trim(' ', '-', ':', '•')
+        tail = tail.replace(Regex("[._]+"), " ").replace(Regex("\\s+"), " ").trim(' ', '-', ':', '•')
         if (tail.equals(showTitle, ignoreCase = true)) return ""
         return if (tail.length in 2..65) tail else ""
     }
@@ -996,7 +996,7 @@ object KinoParser {
                     if (item.optString("id") == ttId) {
                         val img = item.optJSONObject("i")?.optString("imageUrl", "").orEmpty().trim()
                         if (img.isNotBlank()) {
-                            return@use img.replace(Regex("_V1_.*\.jpg$", RegexOption.IGNORE_CASE), "_V1_SX540.jpg")
+                            return@use img.replace(Regex("_V1_.*\\.jpg$", RegexOption.IGNORE_CASE), "_V1_SX540.jpg")
                         }
                     }
                 }
