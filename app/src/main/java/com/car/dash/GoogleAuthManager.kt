@@ -110,11 +110,12 @@ object GoogleAuthManager {
 
     private fun extractMergedYouTubeCookies(): String {
         val cm = CookieManager.getInstance()
+        // STRICTLY YouTube domains only! Never merge accounts.google.com (.google.com) cookies,
+        // which lack .youtube.com LOGIN_INFO/SAPISID and cause YouTube APIs to treat requests as logged out!
         val domains = listOf(
-            "https://music.youtube.com",
-            "https://www.youtube.com",
             "https://youtube.com",
-            "https://accounts.google.com"
+            "https://www.youtube.com",
+            "https://music.youtube.com"
         )
         val merged = LinkedHashMap<String, String>()
         for (domain in domains) {
@@ -132,9 +133,12 @@ object GoogleAuthManager {
     }
 
     private fun hasValidSapisid(cookieHeader: String): Boolean {
-        return cookieHeader.contains("SAPISID=") ||
+        val hasApiSid = cookieHeader.contains("SAPISID=") ||
             cookieHeader.contains("__Secure-3PAPISID=") ||
             cookieHeader.contains("__Secure-1PAPISID=")
+        val hasYtSession = cookieHeader.contains("LOGIN_INFO=") ||
+            (cookieHeader.contains("SID=") && cookieHeader.contains("SSID="))
+        return hasApiSid && hasYtSession
     }
 
     /**
@@ -172,32 +176,42 @@ object GoogleAuthManager {
             webViewRef = null
         }
 
+        var verifyingNow = false
+
         fun tryCaptureSession(forceToastIfMissing: Boolean = false): Boolean {
             if (completed) return true
+            if (verifyingNow) return false
             if (!forceToastIfMissing && !userVisitedAuthFlow) return false
             try { CookieManager.getInstance().flush() } catch (_: Exception) {}
             val cookies = extractMergedYouTubeCookies()
             if (hasValidSapisid(cookies)) {
-                completed = true
+                verifyingNow = true
                 AppConfig.setGoogleCookies(activity, cookies)
-                AppConfig.setGoogleAccountName(activity, "Google Account (Syncing...)")
                 YtExtractor.refreshAuth(activity)
-                cleanupWebView()
-                d.dismiss()
-                Toast.makeText(activity, "Signed in! Syncing YouTube & Music...", Toast.LENGTH_SHORT).show()
                 activity.lifecycleScope.launch {
                     val realName = YtExtractor.fetchAccountName(activity)
+                    verifyingNow = false
                     if (!realName.isNullOrBlank()) {
+                        completed = true
                         AppConfig.setGoogleAccountName(activity, realName)
-                    } else {
-                        AppConfig.setGoogleAccountName(activity, "Google Account (Synced)")
+                        AppConfig.setGoogleAuthVerified(activity, true)
+                        cleanupWebView()
+                        if (d.isShowing) d.dismiss()
+                        Toast.makeText(activity, "Signed in as $realName! Syncing YouTube & Music...", Toast.LENGTH_SHORT).show()
+                        onCompleted(true)
+                    } else if (forceToastIfMissing) {
+                        AppConfig.setGoogleAuthVerified(activity, false)
+                        Toast.makeText(
+                            activity,
+                            "YouTube session not active yet — wait for YouTube Music home to load, then tap Done",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
-                    onCompleted(true)
                 }
                 return true
             }
             if (forceToastIfMissing) {
-                Toast.makeText(activity, "Finish signing into Google first, then tap Done", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "Finish signing into Google until YouTube Music loads, then tap Done", Toast.LENGTH_SHORT).show()
             }
             return false
         }
@@ -286,17 +300,10 @@ object GoogleAuthManager {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString().orEmpty()
-                    if (u.contains("accounts.google.com")) {
+                    if (u.contains("accounts.google.com") || u.contains("accounts.youtube.com")) {
                         userVisitedAuthFlow = true
                     }
-                    if (userVisitedAuthFlow && (
-                            u.startsWith("https://music.youtube.com") ||
-                            u.startsWith("https://www.youtube.com") ||
-                            u.startsWith("https://m.youtube.com")
-                        )
-                    ) {
-                        if (tryCaptureSession()) return true
-                    }
+                    // NEVER abort loading music.youtube.com / www.youtube.com — let SetSID & YouTube finish writing .youtube.com cookies!
                     return false
                 }
 
@@ -304,7 +311,7 @@ object GoogleAuthManager {
                     super.onPageFinished(view, url)
                     loadingBar.visibility = View.GONE
                     val u = url.orEmpty()
-                    if (u.contains("accounts.google.com")) {
+                    if (u.contains("accounts.google.com") || u.contains("accounts.youtube.com")) {
                         userVisitedAuthFlow = true
                     }
                     if (userVisitedAuthFlow && (
@@ -313,7 +320,7 @@ object GoogleAuthManager {
                             u.startsWith("https://m.youtube.com")
                         )
                     ) {
-                        mainHandler.postDelayed({ tryCaptureSession() }, 500L)
+                        mainHandler.postDelayed({ tryCaptureSession() }, 950L)
                     }
                 }
             }

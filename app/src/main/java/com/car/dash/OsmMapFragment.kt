@@ -2236,15 +2236,22 @@ class OsmMapFragment : Fragment(), LocationListener {
                           gl_FragColor = vec4(0.02, 0.04, 0.08, a);
                           return;
                         }
+                        // Always-Daylight Studio Automotive Shading (bright & crisp in BOTH Day and Night modes!)
                         vec3 n = normalize(v_norm);
-                        if (!gl_FrontFacing) n = -n;
-                        vec3 sunDir = normalize(vec3(0.38, 0.85, -0.36));
-                        vec3 rimDir = normalize(vec3(-0.45, 0.42, 0.72));
-                        float diff = max(dot(n, sunDir), 0.0);
-                        float rim = max(dot(n, rimDir), 0.0) * 0.22;
-                        float hemi = 0.50 + 0.14 * max(n.y, 0.0);
-                        float shade = mix(hemi + 0.50 * diff + rim, 1.0, v_em);
-                        gl_FragColor = vec4(min(v_col * shade, vec3(1.0)), u_alpha);
+                        vec3 keyDir = normalize(vec3(0.35, 0.90, 0.45));
+                        vec3 fillDir = normalize(vec3(-0.55, 0.65, -0.45));
+                        vec3 viewDir = normalize(vec3(0.0, 0.72, -0.70));
+                        // Half-Lambert wrapped lighting so zero panels fall into black shadow
+                        float keyDiff = dot(n, keyDir) * 0.5 + 0.5;
+                        float fillDiff = dot(n, fillDir) * 0.5 + 0.5;
+                        float topSky = max(n.y, 0.0) * 0.5 + 0.5;
+                        vec3 halfV = normalize(keyDir + viewDir);
+                        float spec = pow(max(dot(n, halfV), 0.0), 22.0) * 0.28;
+                        // Lift dark linear PBR glTF vertex albedos into vibrant daylight sRGB colors
+                        vec3 baseCol = pow(clamp(v_col, 0.0, 1.0), vec3(0.68));
+                        float shade = 0.72 + 0.34 * keyDiff + 0.16 * fillDiff + 0.10 * topSky;
+                        vec3 lit = mix(baseCol * shade + vec3(spec), min(baseCol * 1.18, vec3(1.0)), v_em);
+                        gl_FragColor = vec4(min(lit, vec3(1.0)), u_alpha);
                       }
                     `;
                     function comp(type, src) {

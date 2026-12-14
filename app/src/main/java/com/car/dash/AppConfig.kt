@@ -181,7 +181,7 @@ class FrostedGlassDrawable(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.2.1"
+    const val APP_VERSION = "3.2.2"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -206,6 +206,11 @@ object AppConfig {
 
     fun isSmoothAnimations(ctx: Context): Boolean = prefs(ctx).getBoolean("smooth_anim", true)
     fun setSmoothAnimations(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("smooth_anim", enabled).apply()
+
+    fun getSwipeAnimDurationMs(ctx: Context): Long =
+        prefs(ctx).getInt("swipe_anim_ms", 440).coerceIn(180, 850).toLong()
+    fun setSwipeAnimDurationMs(ctx: Context, ms: Int) =
+        prefs(ctx).edit().putInt("swipe_anim_ms", ms.coerceIn(180, 850)).apply()
 
     fun isMapZoomButtonsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_zoom_btns", false)
     fun setMapZoomButtonsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_zoom_btns", enabled).apply()
@@ -294,6 +299,13 @@ object AppConfig {
 
     fun hasYouTubeCookieAuth(ctx: Context): Boolean = getGoogleSapisid(ctx).isNotBlank()
 
+    fun isGoogleAuthVerified(ctx: Context): Boolean =
+        hasYouTubeCookieAuth(ctx) && prefs(ctx).getBoolean("google_auth_verified", false)
+
+    fun setGoogleAuthVerified(ctx: Context, verified: Boolean) {
+        prefs(ctx).edit().putBoolean("google_auth_verified", verified).apply()
+    }
+
     fun isGoogleLoggedIn(ctx: Context): Boolean {
         return hasYouTubeCookieAuth(ctx) || getMicroGOAuthToken(ctx).isNotBlank() || getGoogleAccountName(ctx).isNotBlank()
     }
@@ -305,6 +317,7 @@ object AppConfig {
             .remove("google_account_type")
             .remove("google_cookies")
             .remove("google_maps_cookies")
+            .remove("google_auth_verified")
             .apply()
     }
 

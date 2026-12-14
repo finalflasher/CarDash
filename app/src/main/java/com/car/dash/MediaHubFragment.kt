@@ -24,6 +24,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.util.Log
 import android.util.LruCache
 import android.view.GestureDetector
@@ -128,6 +129,8 @@ class MediaHubFragment : Fragment() {
     private lateinit var compactRestoreText: TextView
     private lateinit var collapsibleHeaderWrap: LinearLayout
     private lateinit var collapsibleShelfWrap: LinearLayout
+    private lateinit var kinoContinuePill: Button
+    private var kinoContinueExpandedDuringNav = false
     private var compactSlideAnim: ValueAnimator? = null
     private var isFeedCompactMode = false
     private var lastCompactToggleMs = 0L
@@ -414,7 +417,7 @@ class MediaHubFragment : Fragment() {
             private var startedInCompactBar = false
 
             override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-                if (isFullscreen || currentTab == MediaSourceType.KINO) {
+                if (isFullscreen) {
                     return super.onInterceptTouchEvent(ev)
                 }
                 when (ev.actionMasked) {
@@ -592,7 +595,7 @@ class MediaHubFragment : Fragment() {
         var swipeMaxVolume = 15
 
         playerView.setOnTouchListener { _, ev ->
-            if (isFeedCompactMode && !isFullscreen) {
+            if (isFeedCompactMode && !isFullscreen && playerView.parent === compactVideoSlot) {
                 if (ev.actionMasked == MotionEvent.ACTION_UP) {
                     setFeedCompactMode(false, fromScroll = false)
                 }
@@ -1091,7 +1094,7 @@ class MediaHubFragment : Fragment() {
             }
 
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                if (isFullscreen || currentTab == MediaSourceType.KINO) return
+                if (isFullscreen) return
                 if (dy > 0) {
                     dragAccumDy += dy
                     if (!isFeedCompactMode && dragAccumDy >= collapseScrollThresh) {
@@ -1105,6 +1108,23 @@ class MediaHubFragment : Fragment() {
                 }
             }
         })
+
+        // Compact capsule shown on Kino when Navigation / Fits Drive is active so Continue Watching doesn't eat space
+        kinoContinuePill = Button(ctx).apply {
+            text = "Continue Watching ▾"
+            isAllCaps = false
+            visibility = View.GONE
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false))
+            setOnClickListener {
+                kinoContinueExpandedDuringNav = !kinoContinueExpandedDuringNav
+                refreshKinoContinueWatching(tabCache[MediaSourceType.KINO].orEmpty())
+            }
+        }
 
         // Clipping slide wrappers for true physical swipe-up / swipe-down motion (zero fade/disappear!)
         collapsibleHeaderWrap = LinearLayout(ctx).apply {
@@ -1120,12 +1140,16 @@ class MediaHubFragment : Fragment() {
             clipChildren = true
             clipToPadding = true
             addView(statusText, LinearLayout.LayoutParams(-1, -2))
-            addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
             addView(driveFitBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+            addView(kinoContinuePill, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+            addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         }
 
-        mediaRoot.addView(tabBar)
-        mediaRoot.addView(musicModeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
+        mediaRoot.addView(tabBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+        mediaRoot.addView(musicModeRow, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = AppConfig.dp(ctx, 2, false)
+            bottomMargin = AppConfig.dp(ctx, 8, false)
+        })
         mediaRoot.addView(activePlaylistHeaderRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(collapsibleHeaderWrap, LinearLayout.LayoutParams(-1, -2))
         mediaRoot.addView(compactRestoreChip, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
@@ -1207,7 +1231,7 @@ class MediaHubFragment : Fragment() {
      */
     private fun computeDesiredVideoMaxHeight(): Int {
         if (isFullscreen) return 1080
-        if (isFeedCompactMode) return 360
+        if (isFeedCompactMode && currentTab != MediaSourceType.KINO) return 360
         if (!isAdded || !::mediaRoot.isInitialized) return 480
         val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
         val panelW = (mediaRoot.width - mediaRoot.paddingLeft - mediaRoot.paddingRight)
@@ -1290,13 +1314,18 @@ class MediaHubFragment : Fragment() {
         activeNavEtaMin = remainingMinutes.coerceAtLeast(0)
         activeNavDestName = destName
         if (isAdded) {
-            uiHandler.post { refreshDriveFitShelf() }
+            uiHandler.post {
+                refreshDriveFitShelf()
+                if (currentTab == MediaSourceType.KINO) {
+                    refreshKinoContinueWatching(tabCache[MediaSourceType.KINO].orEmpty())
+                }
+            }
         }
     }
 
     private fun refreshDriveFitShelf() {
         if (!isAdded || !::driveFitBox.isInitialized) return
-        if (activeNavEtaMin <= 0 || currentTab == MediaSourceType.YT_MUSIC || (currentTab == MediaSourceType.YOUTUBE && isFeedCompactMode) || (currentTab == MediaSourceType.KINO && kinoSearchQuery.isNotBlank())) {
+        if (activeNavEtaMin <= 0 || currentTab == MediaSourceType.YT_MUSIC || isFeedCompactMode || (currentTab == MediaSourceType.KINO && kinoSearchQuery.isNotBlank())) {
             driveFitBox.isVisible = false
             return
         }
@@ -2023,9 +2052,8 @@ class MediaHubFragment : Fragment() {
 
     private fun setFeedCompactMode(compact: Boolean, fromScroll: Boolean = false) {
         if (!isAdded || !::mediaRoot.isInitialized) return
-        if (currentTab == MediaSourceType.KINO && compact) return
         val now = System.currentTimeMillis()
-        if (fromScroll && now - lastCompactToggleMs < 320L) return
+        if (fromScroll && now - lastCompactToggleMs < 380L) return
         if (isFeedCompactMode == compact) return
         lastCompactToggleMs = now
         isFeedCompactMode = compact
@@ -2037,12 +2065,17 @@ class MediaHubFragment : Fragment() {
         val activeEntry = currentPlayingEntry
         val isMusicTab = (currentTab == MediaSourceType.YT_MUSIC)
         val isYtTab = (currentTab == MediaSourceType.YOUTUBE)
+        val isKinoTab = (currentTab == MediaSourceType.KINO)
         val displayMusicEntry = if (activeEntry?.sourceType == MediaSourceType.YT_MUSIC) activeEntry else previewMusicEntry
         val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
         val wantMusic = isMusicTab && (playerPanelExpanded || activeEntry?.sourceType == MediaSourceType.YT_MUSIC)
-        val showCompactCard = (wantMusic || (wantVideo && isYtTab))
+        // On Kino, keep the video window playing smoothly at the top while Search & shelves slide away!
+        val keepKinoVideoVisible = isKinoTab && wantVideo
+        val showCompactCard = !isKinoTab && (wantMusic || (wantVideo && isYtTab))
         val showRestoreChip = !showCompactCard
 
+        val animDurMs = AppConfig.getSwipeAnimDurationMs(ctx)
+        val easeCurve = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
         val animateSlide = AppConfig.isSmoothAnimations(ctx) && mediaRoot.width > 0 && !isFullscreen
 
         if (!animateSlide) {
@@ -2064,6 +2097,8 @@ class MediaHubFragment : Fragment() {
                 renderPlaylistChips(currentTab)
                 if (isMusicTab || isYtTab) {
                     refreshHistoryShelf(isMusic = isMusicTab)
+                } else if (isKinoTab) {
+                    refreshKinoContinueWatching(tabCache[MediaSourceType.KINO].orEmpty())
                 }
                 refreshDriveFitShelf()
                 updatePlayerPanelVisibility(animate = false)
@@ -2082,7 +2117,7 @@ class MediaHubFragment : Fragment() {
             val startHeaderH = if (collapsibleHeaderWrap.isVisible) collapsibleHeaderWrap.height.coerceAtLeast(0) else 0
             val startShelfH = if (collapsibleShelfWrap.isVisible) collapsibleShelfWrap.height.coerceAtLeast(0) else 0
             val startMusicH = if (musicControlCard.isVisible) musicControlCard.height.coerceAtLeast(0) else 0
-            val startVidH = if (videoContainer.isVisible) videoContainer.height.coerceAtLeast(0) else 0
+            val startVidH = if (!keepKinoVideoVisible && videoContainer.isVisible) videoContainer.height.coerceAtLeast(0) else 0
 
             val shownEntry = if (isMusicTab) displayMusicEntry else activeEntry
             if (showCompactCard) {
@@ -2093,6 +2128,7 @@ class MediaHubFragment : Fragment() {
             } else {
                 ensurePlayerViewHost(compact = false)
                 compactPlayerCard.isVisible = false
+                compactRestoreText.text = if (isKinoTab) "▼ Show Search & Continue Watching" else "▼ Show Search & Recently Played"
                 compactRestoreChip.isVisible = true
                 setAnimatedHeight(compactRestoreChip, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
@@ -2104,8 +2140,8 @@ class MediaHubFragment : Fragment() {
 
             var cancelled = false
             compactSlideAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 240L
-                interpolator = DecelerateInterpolator(2.0f)
+                duration = animDurMs
+                interpolator = easeCurve
                 addUpdateListener { anim ->
                     if (!isAdded) return@addUpdateListener
                     val t = anim.animatedValue as Float
@@ -2150,7 +2186,9 @@ class MediaHubFragment : Fragment() {
                         musicControlCard.isVisible = false
                         musicControlCard.translationY = 0f
                         setAnimatedHeight(musicControlCard, ViewGroup.LayoutParams.WRAP_CONTENT)
-                        videoContainer.isVisible = false
+                        if (!keepKinoVideoVisible) {
+                            videoContainer.isVisible = false
+                        }
                         compactPlayerCard.translationY = 0f
                         setAnimatedHeight(compactPlayerCard, ViewGroup.LayoutParams.WRAP_CONTENT)
                         compactRestoreChip.translationY = 0f
@@ -2171,6 +2209,8 @@ class MediaHubFragment : Fragment() {
             renderPlaylistChips(currentTab)
             if (isMusicTab || isYtTab) {
                 refreshHistoryShelf(isMusic = isMusicTab)
+            } else if (isKinoTab) {
+                refreshKinoContinueWatching(tabCache[MediaSourceType.KINO].orEmpty())
             }
             refreshDriveFitShelf()
 
@@ -2196,20 +2236,21 @@ class MediaHubFragment : Fragment() {
             }
 
             ensurePlayerViewHost(compact = false)
-            val targetVidH = if (wantVideo) {
+            val animateVidExpand = wantVideo && !videoContainer.isVisible
+            val targetVidH = if (animateVidExpand) {
                 videoContainer.isVisible = true
                 val h = computeTargetVideoHeightPx()
                 setAnimatedHeight(videoContainer, 0)
                 h
             } else {
-                videoContainer.isVisible = false
+                if (!wantVideo) videoContainer.isVisible = false
                 0
             }
 
             var cancelled = false
             compactSlideAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 250L
-                interpolator = DecelerateInterpolator(2.0f)
+                duration = animDurMs
+                interpolator = easeCurve
                 addUpdateListener { anim ->
                     if (!isAdded) return@addUpdateListener
                     val t = anim.animatedValue as Float
@@ -2226,7 +2267,7 @@ class MediaHubFragment : Fragment() {
                         setAnimatedHeight(musicControlCard, (targetMusicH * t).roundToInt())
                         musicControlCard.translationY = -targetMusicH * 0.25f * inv
                     }
-                    if (wantVideo && targetVidH > 0) {
+                    if (animateVidExpand && targetVidH > 0) {
                         setAnimatedHeight(videoContainer, (targetVidH * t).roundToInt())
                     }
                     if (startCompactH > 0) {
@@ -2326,9 +2367,10 @@ class MediaHubFragment : Fragment() {
         musicPlaylistsListBox.removeAllViews()
 
         val hasCookies = AppConfig.hasYouTubeCookieAuth(ctx)
+        val isVerified = AppConfig.isGoogleAuthVerified(ctx) && tabPersonalizedState[MediaSourceType.YT_MUSIC] != false
         val playlists = playlistCache[MediaSourceType.YT_MUSIC].orEmpty()
 
-        if (!hasCookies) {
+        if (!isVerified) {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -2337,21 +2379,25 @@ class MediaHubFragment : Fragment() {
                 setPadding(pad, pad, pad, pad)
             }
             card.addView(TextView(ctx).apply {
-                text = "Sign in to load your YouTube Music Playlists"
+                text = if (hasCookies) "Google session not linked / expired" else "Not signed in to YouTube Music"
                 setTextColor(p.textPrimary)
                 textSize = AppConfig.sp(ctx, 14.5f)
                 typeface = tfBold
                 gravity = Gravity.CENTER
             })
             card.addView(TextView(ctx).apply {
-                text = "Liked Songs, custom playlists, and personalized mixes sync automatically."
+                text = if (hasCookies) {
+                    "Your account cookies weren't linked to YouTube Music. Sign in again to load your real Liked Songs & Playlists."
+                } else {
+                    "Sign in with Google to load your personal Liked Songs, playlists, and For You mixes."
+                }
                 setTextColor(p.textSecondary)
                 textSize = AppConfig.sp(ctx, 12f)
                 typeface = tf
                 gravity = Gravity.CENTER
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6, false) })
-            val signBtn = makeCompactBtn(ctx, "Sign in with Google") {
-                (activity as? MainActivity)?.requestGoogleAccountLogin(forceSwitch = false)
+            val signBtn = makeCompactBtn(ctx, if (hasCookies) "Sign in Again" else "Sign in with Google") {
+                (activity as? MainActivity)?.requestGoogleAccountLogin(forceSwitch = true)
             }.apply {
                 background = AppConfig.roundedBg(ctx, p.primary, 16)
                 setTextColor(p.onPrimary)
@@ -2475,6 +2521,8 @@ class MediaHubFragment : Fragment() {
                 if (items.isNotEmpty()) {
                     listAdapter.submit(items)
                     statusText.text = "${pl.title} (${items.size})"
+                } else if (!AppConfig.isGoogleAuthVerified(requireContext())) {
+                    statusText.text = "Not signed in — Sign in via Settings to view ${pl.title}"
                 } else {
                     statusText.text = "${pl.title} is empty or private"
                 }
@@ -2502,6 +2550,7 @@ class MediaHubFragment : Fragment() {
         val cached = tabCache[tab].orEmpty()
         listAdapter.submit(cached)
 
+        if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
         searchBar.isVisible = true
         statusText.isVisible = true
         btnAudioTrack.isVisible = isKino
@@ -2658,12 +2707,10 @@ class MediaHubFragment : Fragment() {
                     if (!isAdded) return@launch
                     feedAuthed = feed.isPersonalized
                     tabPersonalizedState[tab] = feedAuthed
-                    if (feed.playlists.isNotEmpty()) {
-                        playlistCache[tab] = feed.playlists
-                        if (currentTab == tab) {
-                            renderPlaylistChips(tab)
-                            if (isMusic) updateMusicModeView()
-                        }
+                    playlistCache[tab] = feed.playlists
+                    if (currentTab == tab) {
+                        renderPlaylistChips(tab)
+                        if (isMusic) updateMusicModeView()
                     }
                     personalizedItems = feed.items
                 } else {
@@ -2693,11 +2740,13 @@ class MediaHubFragment : Fragment() {
                             listAdapter.submit(finalItems)
                         }
                         val accName = AppConfig.getGoogleAccountName(ctx)
+                        val hadOldCookies = AppConfig.hasYouTubeCookieAuth(ctx)
                         statusText.text = when {
                             feedAuthed && accName.isNotBlank() -> "For You • $accName (${finalItems.size})"
                             feedAuthed -> "For You (${finalItems.size})"
-                            isMusic -> "Suggested Music (${finalItems.size})"
-                            else -> "Suggested Videos (${finalItems.size})"
+                            hadOldCookies -> "Account not linked (re-sign in via Settings) • Guest feed"
+                            isMusic -> "Not signed in (Guest Music) • Sign in via Settings for your account"
+                            else -> "Not signed in (Guest Videos) • Sign in via Settings for your account"
                         }
                         updateAccountStatusBanner()
                         refreshDriveFitShelf()
@@ -3072,13 +3121,36 @@ class MediaHubFragment : Fragment() {
             if (pos > 5000L) Triple(m, pos, maxOf(m.durationMs, getEntryResumeDuration(ctx, m))) else null
         }.sortedByDescending { it.second }.take(8)
 
-        if (currentTab != MediaSourceType.KINO || resumed.isEmpty()) {
+        if (currentTab != MediaSourceType.KINO || resumed.isEmpty() || kinoSearchQuery.isNotBlank()) {
             continueWatchingBox.isVisible = false
+            if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
             return
         }
 
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val navFitsActive = activeNavEtaMin > 0
+        if (::kinoContinuePill.isInitialized) {
+            if (navFitsActive) {
+                kinoContinuePill.isVisible = true
+                kinoContinuePill.text = if (kinoContinueExpandedDuringNav) {
+                    "Continue Watching (${resumed.size}) ▴"
+                } else {
+                    "Continue Watching (${resumed.size}) ▾"
+                }
+                kinoContinuePill.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, if (p.isGlass) p.outline else 0)
+                kinoContinuePill.setTextColor(p.textPrimary)
+                kinoContinuePill.textSize = AppConfig.sp(ctx, 11.5f)
+                kinoContinuePill.typeface = tfBold
+                if (!kinoContinueExpandedDuringNav) {
+                    continueWatchingBox.isVisible = false
+                    return
+                }
+            } else {
+                kinoContinuePill.isVisible = false
+                kinoContinueExpandedDuringNav = false
+            }
+        }
         continueWatchingLabel.text = "Continue Watching"
         continueWatchingRow.removeAllViews()
         val cardW = AppConfig.dp(ctx, 154, false)
@@ -3415,6 +3487,21 @@ class MediaHubFragment : Fragment() {
         val displayMusicEntry = if (activeEntry?.sourceType == MediaSourceType.YT_MUSIC) activeEntry else previewMusicEntry
         val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
         val wantMusic = isMusicTab && (playerPanelExpanded || activeEntry?.sourceType == MediaSourceType.YT_MUSIC)
+
+        if (isFeedCompactMode && currentTab == MediaSourceType.KINO && !isFullscreen) {
+            ensurePlayerViewHost(compact = false)
+            compactPlayerCard.isVisible = false
+            musicControlCard.isVisible = false
+            compactRestoreText.text = "▼ Show Search & Continue Watching"
+            compactRestoreChip.isVisible = true
+            compactRestoreChip.translationY = 0f
+            setAnimatedHeight(compactRestoreChip, ViewGroup.LayoutParams.WRAP_CONTENT)
+            videoContainer.isVisible = wantVideo
+            if (wantVideo) {
+                mediaRoot.post { updateVideoContainerAspectHeight() }
+            }
+            return
+        }
 
         if (isFeedCompactMode && (isMusicTab || isYtTab) && !isFullscreen) {
             videoContainer.isVisible = false

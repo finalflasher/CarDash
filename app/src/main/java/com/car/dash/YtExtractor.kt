@@ -317,6 +317,28 @@ object YtExtractor {
         return if (best.startsWith("//")) "https:$best" else best
     }
 
+    private fun isResponseLoggedOut(root: JSONObject?): Boolean {
+        if (root == null) return true
+        val rc = root.optJSONObject("responseContext") ?: return false
+        val mainWeb = rc.optJSONObject("mainAppWebResponseContext")
+        if (mainWeb != null && mainWeb.has("loggedOut") && mainWeb.optBoolean("loggedOut", false)) {
+            return true
+        }
+        val stp = rc.optJSONArray("serviceTrackingParams")
+        if (stp != null) {
+            for (i in 0 until stp.length()) {
+                val params = stp.optJSONObject(i)?.optJSONArray("params") ?: continue
+                for (j in 0 until params.length()) {
+                    val kv = params.optJSONObject(j) ?: continue
+                    if (kv.optString("key") == "logged_in" && kv.optString("value") == "0") {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     private suspend fun postAuthenticatedBrowse(
         ctx: Context,
         browseId: String,
@@ -330,7 +352,7 @@ object YtExtractor {
         val origin = if (isMusic) "https://music.youtube.com" else "https://www.youtube.com"
         val clientName = if (isMusic) "WEB_REMIX" else "WEB"
         val clientId = if (isMusic) "67" else "1"
-        val clientVer = if (isMusic) "1.20260708.01.00" else "2.20260708.01.00"
+        val clientVer = if (isMusic) "1.20250305.01.00" else "2.20250305.01.00"
 
         val payload = JSONObject().apply {
             put("browseId", browseId)
@@ -347,6 +369,7 @@ object YtExtractor {
         val req = Request.Builder()
             .url("$origin/youtubei/v1/browse?prettyPrint=false")
             .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+            .header("Accept-Language", "en-US,en;q=0.9")
             .header("Content-Type", "application/json")
             .header("Origin", origin)
             .header("Referer", "$origin/")
@@ -364,9 +387,19 @@ object YtExtractor {
             respObj.use { resp ->
                 if (!resp.isSuccessful) {
                     Log.w(TAG, "Auth browse $browseId (music=$isMusic) HTTP ${resp.code}")
+                    if (resp.code == 401 || resp.code == 403) {
+                        AppConfig.setGoogleAuthVerified(ctx, false)
+                    }
                     return@withContext null
                 }
-                JSONObject(resp.body?.string().orEmpty())
+                val root = JSONObject(resp.body?.string().orEmpty())
+                if (isResponseLoggedOut(root)) {
+                    Log.w(TAG, "Auth browse $browseId (music=$isMusic) rejected: YouTube returned loggedOut=true")
+                    AppConfig.setGoogleAuthVerified(ctx, false)
+                    return@withContext null
+                }
+                AppConfig.setGoogleAuthVerified(ctx, true)
+                root
             }
         } catch (e: CancellationException) {
             throw e
@@ -377,69 +410,85 @@ object YtExtractor {
     }
 
     /**
-     * Fetches the signed-in Google account display name from YouTube account_menu API.
+     * Fetches and verifies the signed-in Google account display name from YouTube account_menu API.
      */
     suspend fun fetchAccountName(ctx: Context): String? = withContext(Dispatchers.IO) {
         refreshAuth(ctx)
         if (activeGoogleCookies.isBlank() || activeSapisid.isBlank()) return@withContext null
-        val origin = "https://www.youtube.com"
-        val payload = JSONObject().apply {
-            put("context", JSONObject().apply {
-                put("client", JSONObject().apply {
-                    put("clientName", "WEB")
-                    put("clientVersion", "2.20260708.01.00")
-                    put("hl", "en")
-                    put("gl", "IN")
+
+        suspend fun queryEndpoint(isMusic: Boolean): String? {
+            val origin = if (isMusic) "https://music.youtube.com" else "https://www.youtube.com"
+            val clientName = if (isMusic) "WEB_REMIX" else "WEB"
+            val clientId = if (isMusic) "67" else "1"
+            val clientVer = if (isMusic) "1.20250305.01.00" else "2.20250305.01.00"
+            val payload = JSONObject().apply {
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", clientName)
+                        put("clientVersion", clientVer)
+                        put("hl", "en")
+                        put("gl", "IN")
+                    })
                 })
-            })
-        }
-        val req = Request.Builder()
-            .url("$origin/youtubei/v1/account/account_menu?prettyPrint=false")
-            .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
-            .header("Content-Type", "application/json")
-            .header("Origin", origin)
-            .header("Referer", "$origin/")
-            .header("X-Origin", origin)
-            .header("X-Goog-AuthUser", "0")
-            .header("X-YouTube-Client-Name", "1")
-            .header("X-YouTube-Client-Version", "2.20260708.01.00")
-            .header("Cookie", activeGoogleCookies)
-            .header("Authorization", buildSapisidAuthHeader(activeGoogleCookies, activeSapisid, origin))
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        try {
-            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
-            respObj.use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val root = JSONObject(resp.body?.string().orEmpty())
-                var foundName: String? = null
-                fun scan(node: Any?) {
-                    if (foundName != null || node == null) return
-                    when (node) {
-                        is JSONObject -> {
-                            node.optJSONObject("activeAccountHeaderRenderer")?.let { hdr ->
-                                val name = extractRunsText(hdr.optJSONObject("accountName"))
-                                val handle = extractRunsText(hdr.optJSONObject("channelHandle"))
-                                val email = extractRunsText(hdr.optJSONObject("email"))
-                                foundName = listOf(name, handle, email).firstOrNull { it.isNotBlank() }
-                                return
+            }
+            val req = Request.Builder()
+                .url("$origin/youtubei/v1/account/account_menu?prettyPrint=false")
+                .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Content-Type", "application/json")
+                .header("Origin", origin)
+                .header("Referer", "$origin/")
+                .header("X-Origin", origin)
+                .header("X-Goog-AuthUser", "0")
+                .header("X-YouTube-Client-Name", clientId)
+                .header("X-YouTube-Client-Version", clientVer)
+                .header("Cookie", activeGoogleCookies)
+                .header("Authorization", buildSapisidAuthHeader(activeGoogleCookies, activeSapisid, origin))
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            return try {
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                respObj.use { resp ->
+                    if (!resp.isSuccessful) return null
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    if (isResponseLoggedOut(root)) return null
+                    var foundName: String? = null
+                    fun scan(node: Any?) {
+                        if (foundName != null || node == null) return
+                        when (node) {
+                            is JSONObject -> {
+                                node.optJSONObject("activeAccountHeaderRenderer")?.let { hdr ->
+                                    val name = extractRunsText(hdr.optJSONObject("accountName"))
+                                    val handle = extractRunsText(hdr.optJSONObject("channelHandle"))
+                                    val email = extractRunsText(hdr.optJSONObject("email"))
+                                    foundName = listOf(name, handle, email).firstOrNull { it.isNotBlank() }
+                                    return
+                                }
+                                val keys = node.keys()
+                                while (keys.hasNext()) scan(node.opt(keys.next()))
                             }
-                            val keys = node.keys()
-                            while (keys.hasNext()) scan(node.opt(keys.next()))
-                        }
-                        is JSONArray -> {
-                            for (i in 0 until node.length()) scan(node.opt(i))
+                            is JSONArray -> {
+                                for (i in 0 until node.length()) scan(node.opt(i))
+                            }
                         }
                     }
+                    scan(root)
+                    foundName
                 }
-                scan(root)
-                foundName
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
         }
+
+        val name = queryEndpoint(isMusic = false) ?: queryEndpoint(isMusic = true)
+        if (!name.isNullOrBlank()) {
+            AppConfig.setGoogleAuthVerified(ctx, true)
+        } else {
+            AppConfig.setGoogleAuthVerified(ctx, false)
+        }
+        name
     }
 
     private fun parseMusicEntriesAndPlaylists(
@@ -751,6 +800,7 @@ object YtExtractor {
         val playlistsDef = async { postAuthenticatedBrowse(ctx, "FEmusic_liked_playlists", isMusic = true) }
         val libraryDef = async { postAuthenticatedBrowse(ctx, "FEmusic_library_landing", isMusic = true) }
         val homeDef = async { postAuthenticatedBrowse(ctx, "FEmusic_home", isMusic = true) }
+        val histDef = async { postAuthenticatedBrowse(ctx, "FEmusic_history", isMusic = true) }
         val likedDef = async { postAuthenticatedBrowse(ctx, "VLLM", isMusic = true) }
 
         val tracks = mutableListOf<MediaEntry>()
@@ -761,20 +811,27 @@ object YtExtractor {
         val plJson = playlistsDef.await()
         val libJson = libraryDef.await()
         val homeJson = homeDef.await()
+        val histJson = histDef.await()
         val likedJson = likedDef.await()
 
+        val hasRealSession = (plJson != null || libJson != null || homeJson != null || histJson != null || likedJson != null)
+        if (!hasRealSession) {
+            return@coroutineScope PersonalizedFeed(playlists = emptyList(), items = emptyList(), isPersonalized = false)
+        }
+
         val likedTracks = mutableListOf<MediaEntry>()
-        val dummyLikedPl = mutableListOf<MediaPlaylist>()
-        parseMusicEntriesAndPlaylists(likedJson, likedTracks, dummyLikedPl, HashSet(), HashSet())
+        parseMusicEntriesAndPlaylists(likedJson, likedTracks, mutableListOf(), HashSet(), HashSet())
         val likedThumb = likedTracks.firstOrNull()?.thumbUrl.orEmpty()
         val likedSub = if (likedTracks.isNotEmpty()) "${likedTracks.size}+ songs" else "Your Music"
         playlists.add(MediaPlaylist("Liked Songs", likedSub, "VLLM", likedThumb, isMusic = true))
         seenBids.add("VLLM")
 
+        // Prioritize user's actual listening history + personalized home picks + library!
+        parseMusicEntriesAndPlaylists(histJson, tracks, playlists, seenVids, seenBids)
+        parseMusicEntriesAndPlaylists(homeJson, tracks, playlists, seenVids, seenBids)
         parseMusicEntriesAndPlaylists(plJson, tracks, playlists, seenVids, seenBids)
         parseMusicEntriesAndPlaylists(libJson, tracks, playlists, seenVids, seenBids)
-        parseMusicEntriesAndPlaylists(homeJson, tracks, playlists, seenVids, seenBids)
-        if (tracks.size < 10 && likedTracks.isNotEmpty()) {
+        if (tracks.size < 12 && likedTracks.isNotEmpty()) {
             for (t in likedTracks) {
                 val vid = extractVideoId(t.url) ?: continue
                 if (seenVids.add(vid)) tracks.add(t)
@@ -791,14 +848,12 @@ object YtExtractor {
                 }
             }
         }
-        val authed = (plJson != null || libJson != null || homeJson != null || likedJson != null) &&
-            (tracks.isNotEmpty() || playlists.size > 1 || likedTracks.isNotEmpty())
         val cleanTracks = AiMusicFilter.filterEntries(ctx, tracks, isMusic = true)
-        PersonalizedFeed(playlists = playlists.take(24), items = cleanTracks.take(32), isPersonalized = authed)
+        PersonalizedFeed(playlists = playlists.take(24), items = cleanTracks.take(36), isPersonalized = true)
     }
 
     /**
-     * Fetches the logged-in user's real YouTube Home Suggested Videos + Watch Later / Liked / Personal Playlists!
+     * Fetches the logged-in user's real YouTube Home Suggested Videos + History / Watch Later / Liked / Personal Playlists!
      */
     suspend fun fetchPersonalizedYouTubeFeed(ctx: Context): PersonalizedFeed = coroutineScope {
         val homeDef = async { postAuthenticatedBrowse(ctx, "FEwhat_to_watch", isMusic = false) }
@@ -810,21 +865,26 @@ object YtExtractor {
         val seenVids = HashSet<String>()
         val seenBids = HashSet<String>()
 
-        playlists.add(MediaPlaylist("Watch Later", "Saved", "VLWL", isMusic = false))
-        playlists.add(MediaPlaylist("Liked Videos", "Liked", "VLLL", isMusic = false))
-        seenBids.add("VLWL")
-        seenBids.add("VLLL")
-
         val homeJson = homeDef.await()
         val libJson = libDef.await()
         val fLibJson = fLibDef.await()
 
+        val hasRealSession = (homeJson != null || libJson != null || fLibJson != null)
+        if (!hasRealSession) {
+            return@coroutineScope PersonalizedFeed(playlists = emptyList(), items = emptyList(), isPersonalized = false)
+        }
+
+        playlists.add(MediaPlaylist("History", "Watched", "FEhistory", isMusic = false))
+        playlists.add(MediaPlaylist("Watch Later", "Saved", "VLWL", isMusic = false))
+        playlists.add(MediaPlaylist("Liked Videos", "Liked", "VLLL", isMusic = false))
+        seenBids.add("FEhistory")
+        seenBids.add("VLWL")
+        seenBids.add("VLLL")
+
         parseYouTubeEntriesAndPlaylists(homeJson, videos, playlists, seenVids, seenBids)
         parseYouTubeEntriesAndPlaylists(libJson, videos, playlists, seenVids, seenBids)
         parseYouTubeEntriesAndPlaylists(fLibJson, videos, playlists, seenVids, seenBids)
-        val authed = (homeJson != null || libJson != null || fLibJson != null) &&
-            (videos.isNotEmpty() || playlists.size > 2)
-        PersonalizedFeed(playlists = playlists.take(20), items = videos.take(32), isPersonalized = authed)
+        PersonalizedFeed(playlists = playlists.take(20), items = videos.take(36), isPersonalized = true)
     }
 
     /**

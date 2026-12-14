@@ -771,6 +771,33 @@ class MainActivity : AppCompatActivity() {
             addToggle(dockCard, "Smooth Animations", AppConfig.isSmoothAnimations(ctx)) {
                 AppConfig.setSmoothAnimations(ctx, it)
             }
+            val initSwipeMs = AppConfig.getSwipeAnimDurationMs(ctx).toInt()
+            fun swipeSpeedTag(ms: Int): String = when {
+                ms <= 280 -> "Fast"
+                ms <= 520 -> "Smooth"
+                else -> "Slow"
+            }
+            val swipeAnimTv = TextView(ctx).apply {
+                text = "Swipe Collapse Speed: ${initSwipeMs} ms (${swipeSpeedTag(initSwipeMs)})"
+                textSize = AppConfig.sp(ctx, 12.5f)
+                setTextColor(p.textPrimary)
+                typeface = tfBold
+                setPadding(0, AppConfig.dp(ctx, 8, false), 0, 2)
+            }
+            dockCard.addView(swipeAnimTv)
+            dockCard.addView(SeekBar(ctx).apply {
+                max = 67 // 180ms .. 850ms in 10ms steps
+                progress = ((initSwipeMs - 180) / 10).coerceIn(0, 67)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, prog: Int, fromUser: Boolean) {
+                        val ms = (180 + prog * 10).coerceIn(180, 850)
+                        AppConfig.setSwipeAnimDurationMs(ctx, ms)
+                        swipeAnimTv.text = "Swipe Collapse Speed: ${ms} ms (${swipeSpeedTag(ms)})"
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            })
 
             val scaleCard = addCard(rightPane, "Display Sizing")
             fun addSlider(labelInit: String, maxVal: Int, initProg: Int, onProg: (Int, TextView) -> Unit) {
@@ -884,33 +911,44 @@ class MainActivity : AppCompatActivity() {
             kinoBtnRow.addView(btnClearKino, LinearLayout.LayoutParams(-2, -2))
             kinoCard.addView(kinoBtnRow)
 
-            // Google Account + microG Status (Fixed Switch Account + Playlists/Feed Sync)
+            // Google Account + microG Status (Live-Verified YouTube & Music Session)
             val authCard = addCard(rightPane, "Google Account & microG (YouTube & Music)")
             val hasCookieAuth = AppConfig.hasYouTubeCookieAuth(ctx)
+            val isVerified = AppConfig.isGoogleAuthVerified(ctx)
             val loggedIn = AppConfig.isGoogleLoggedIn(ctx)
             val accName = AppConfig.getGoogleAccountName(ctx)
             val microG = GoogleAuthManager.detectMicroG(ctx)
             authCard.addView(TextView(ctx).apply {
-                val mgSuffix = if (microG.installed && microG.isMicroG) " • ${microG.label} detected" else ""
-                text = if (hasCookieAuth) {
-                    "Synced: ${accName.ifBlank { "Google Account" }}$mgSuffix"
-                } else {
-                    "Guest mode$mgSuffix • Sign in to load Playlists & Suggested Feed"
+                val mgSuffix = if (microG.installed && microG.isMicroG) " • ${microG.label}" else ""
+                text = when {
+                    isVerified -> "Linked & Verified: ${accName.ifBlank { "Google Account" }}$mgSuffix"
+                    hasCookieAuth -> "Not linked (YouTube session expired/incomplete) • Tap Sign in Again"
+                    else -> "Not signed in (Guest mode)$mgSuffix • Sign in for your Videos, Watch Later & Playlists"
                 }
                 textSize = 12f
-                setTextColor(if (hasCookieAuth) 0xFF22C55E.toInt() else p.textSecondary)
+                setTextColor(
+                    when {
+                        isVerified -> 0xFF22C55E.toInt()
+                        hasCookieAuth -> 0xFFF59E0B.toInt()
+                        else -> p.textSecondary
+                    }
+                )
                 setPadding(0, 0, 0, 8)
             })
             val authBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             val btnLogin = Button(ctx).apply {
-                text = if (hasCookieAuth) "Switch Account" else "Sign in with Google"
+                text = when {
+                    isVerified -> "Switch Account"
+                    hasCookieAuth -> "Sign in Again"
+                    else -> "Sign in with Google"
+                }
                 isAllCaps = false
                 typeface = tfBold
                 background = AppConfig.roundedBg(ctx, p.primary, 12)
                 setTextColor(p.onPrimary)
                 setOnClickListener {
                     dialog.dismiss()
-                    requestGoogleAccountLogin(forceSwitch = hasCookieAuth)
+                    requestGoogleAccountLogin(forceSwitch = true)
                 }
             }
             authBtnRow.addView(btnLogin, LinearLayout.LayoutParams(0, -2, 1f))

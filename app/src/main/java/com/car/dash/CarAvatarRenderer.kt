@@ -519,20 +519,26 @@ object CarAvatarRenderer {
                     finalColor = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
                 }
             } else {
-                val nDotL = max(0f, nx * sunX + ny * sunY + nz * sunZ)
-                val hemi = (ny * 0.5f + 0.5f) * 0.22f
-                val shade = 0.40f + hemi + nDotL * 0.50f
+                // Always-Daylight Studio Automotive Shading (crisp & well-lit in BOTH Day and Night modes!)
+                val halfLambert = ((nx * sunX + ny * sunY + nz * sunZ) * 0.5f + 0.5f).coerceIn(0f, 1f)
+                val hemi = (ny * 0.5f + 0.5f) * 0.24f
+                val shade = 0.70f + hemi + halfLambert * 0.36f
+                // Gamma lift on dark linear PBR base colors so paint & body contours stay clearly visible
+                val lr = (Math.pow((crF / 255f).coerceIn(0f, 1f).toDouble(), 0.72) * 255.0).toFloat()
+                val lg = (Math.pow((cgF / 255f).coerceIn(0f, 1f).toDouble(), 0.72) * 255.0).toFloat()
+                val lb = (Math.pow((cbF / 255f).coerceIn(0f, 1f).toDouble(), 0.72) * 255.0).toFloat()
                 if ((fl and FLAG_GLASS) != 0) {
-                    val skyMix = (0.18f + max(0f, ny) * 0.24f)
+                    val skyMix = (0.24f + max(0f, ny) * 0.28f)
                     val invMix = 1f - skyMix
-                    val rr = ((crF * invMix + 74f * skyMix) * shade).toInt().coerceIn(0, 255)
-                    val gg = ((cgF * invMix + 128f * skyMix) * shade).toInt().coerceIn(0, 255)
-                    val bb = ((cbF * invMix + 178f * skyMix) * shade).toInt().coerceIn(0, 255)
+                    val rr = ((lr * invMix + 110f * skyMix) * shade).toInt().coerceIn(0, 255)
+                    val gg = ((lg * invMix + 168f * skyMix) * shade).toInt().coerceIn(0, 255)
+                    val bb = ((lb * invMix + 218f * skyMix) * shade).toInt().coerceIn(0, 255)
                     finalColor = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
                 } else {
-                    val rr = (crF * shade).toInt().coerceIn(0, 255)
-                    val gg = (cgF * shade).toInt().coerceIn(0, 255)
-                    val bb = (cbF * shade).toInt().coerceIn(0, 255)
+                    val specBoost = if (halfLambert > 0.86f) ((halfLambert - 0.86f) / 0.14f) * 28f else 0f
+                    val rr = (lr * shade + specBoost).toInt().coerceIn(0, 255)
+                    val gg = (lg * shade + specBoost).toInt().coerceIn(0, 255)
+                    val bb = (lb * shade + specBoost).toInt().coerceIn(0, 255)
                     finalColor = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
                 }
             }
