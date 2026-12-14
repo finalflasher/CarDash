@@ -66,7 +66,8 @@ data class MediaPlaylist(
 
 data class PersonalizedFeed(
     val playlists: List<MediaPlaylist>,
-    val items: List<MediaEntry>
+    val items: List<MediaEntry>,
+    val isPersonalized: Boolean = false
 )
 
 data class YtPlayableStream(
@@ -167,12 +168,30 @@ object YtExtractor {
         activeSapisid = AppConfig.getGoogleSapisid(ctx)
     }
 
-    private fun buildSapisidHash(sapisid: String, origin: String): String {
-        val ts = System.currentTimeMillis() / 1000L
-        val raw = "$ts $sapisid $origin"
+    private fun sha1Hex(raw: String): String {
         val digest = MessageDigest.getInstance("SHA-1").digest(raw.toByteArray(Charsets.UTF_8))
-        val hex = digest.joinToString("") { "%02x".format(it) }
-        return "SAPISIDHASH ${ts}_${hex}"
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun buildSapisidAuthHeader(cookies: String, fallbackSapisid: String, origin: String): String {
+        val map = LinkedHashMap<String, String>()
+        cookies.split(";").forEach { part ->
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                val k = part.substring(0, eq).trim()
+                val v = part.substring(eq + 1).trim()
+                if (k.isNotBlank() && v.isNotBlank()) map[k] = v
+            }
+        }
+        val ts = System.currentTimeMillis() / 1000L
+        val s0 = map["SAPISID"] ?: map["__Secure-3PAPISID"] ?: fallbackSapisid
+        val s1 = map["__Secure-1PAPISID"]
+        val s3 = map["__Secure-3PAPISID"]
+        val parts = mutableListOf<String>()
+        if (s0.isNotBlank()) parts.add("SAPISIDHASH ${ts}_${sha1Hex("$ts $s0 $origin")}")
+        if (!s1.isNullOrBlank()) parts.add("SAPISID1PHASH ${ts}_${sha1Hex("$ts $s1 $origin")}")
+        if (!s3.isNullOrBlank()) parts.add("SAPISID3PHASH ${ts}_${sha1Hex("$ts $s3 $origin")}")
+        return parts.joinToString(" ")
     }
 
     private fun extractRunsText(obj: JSONObject?): String {
@@ -243,7 +262,7 @@ object YtExtractor {
             .header("X-YouTube-Client-Name", clientId)
             .header("X-YouTube-Client-Version", clientVer)
             .header("Cookie", cookies)
-            .header("Authorization", buildSapisidHash(sapisid, origin))
+            .header("Authorization", buildSapisidAuthHeader(cookies, sapisid, origin))
             .post(payload.toString().toRequestBody(mediaType))
             .build()
 
@@ -292,7 +311,7 @@ object YtExtractor {
             .header("X-YouTube-Client-Name", "1")
             .header("X-YouTube-Client-Version", "2.20260708.01.00")
             .header("Cookie", activeGoogleCookies)
-            .header("Authorization", buildSapisidHash(activeSapisid, origin))
+            .header("Authorization", buildSapisidAuthHeader(activeGoogleCookies, activeSapisid, origin))
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         try {
@@ -386,10 +405,24 @@ object YtExtractor {
                                 )
                             )
                         } else {
-                            val bId = r.optJSONObject("navigationEndpoint")
+                            val rawBid = r.optJSONObject("navigationEndpoint")
                                 ?.optJSONObject("browseEndpoint")
                                 ?.optString("browseId", "").orEmpty()
-                            if ((bId.startsWith("VL") || bId == "FEmusic_liked_videos") && title.isNotBlank() && seenBids.add(bId)) {
+                                .ifBlank {
+                                    r.optJSONObject("overlay")
+                                        ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                                        ?.optJSONObject("content")
+                                        ?.optJSONObject("musicPlayButtonRenderer")
+                                        ?.optJSONObject("playNavigationEndpoint")
+                                        ?.optJSONObject("watchPlaylistEndpoint")
+                                        ?.optString("playlistId", "").orEmpty()
+                                }
+                            val bId = when {
+                                rawBid == "LM" || rawBid == "FEmusic_liked_videos" -> "VLLM"
+                                rawBid.startsWith("PL") || rawBid.startsWith("OLAK") || rawBid.startsWith("RDCLAK") -> "VL$rawBid"
+                                else -> rawBid
+                            }
+                            if ((bId.startsWith("VL") || bId.startsWith("MPRE")) && title.isNotBlank() && seenBids.add(bId)) {
                                 outPlaylists.add(MediaPlaylist(title, sub, bId, thumb, isMusic = true))
                             }
                         }
@@ -403,7 +436,22 @@ object YtExtractor {
                         val thumb = extractBestThumb(r.optJSONObject("thumbnailRenderer"))
                         val nav = r.optJSONObject("navigationEndpoint")
                         val vid = nav?.optJSONObject("watchEndpoint")?.optString("videoId", "").orEmpty()
-                        val bId = nav?.optJSONObject("browseEndpoint")?.optString("browseId", "").orEmpty()
+                        val rawBid = nav?.optJSONObject("browseEndpoint")?.optString("browseId", "").orEmpty()
+                            .ifBlank { nav?.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId", "").orEmpty() }
+                            .ifBlank {
+                                r.optJSONObject("thumbnailOverlay")
+                                    ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                                    ?.optJSONObject("content")
+                                    ?.optJSONObject("musicPlayButtonRenderer")
+                                    ?.optJSONObject("playNavigationEndpoint")
+                                    ?.optJSONObject("watchPlaylistEndpoint")
+                                    ?.optString("playlistId", "").orEmpty()
+                            }
+                        val bId = when {
+                            rawBid == "LM" || rawBid == "FEmusic_liked_videos" -> "VLLM"
+                            rawBid.startsWith("PL") || rawBid.startsWith("OLAK") || rawBid.startsWith("RDCLAK") -> "VL$rawBid"
+                            else -> rawBid
+                        }
                         if (vid.length == 11 && title.isNotBlank() && seenVids.add(vid)) {
                             outTracks.add(
                                 MediaEntry(
@@ -414,7 +462,7 @@ object YtExtractor {
                                     thumbUrl = thumb.ifBlank { "https://i.ytimg.com/vi/$vid/sddefault.jpg" }
                                 )
                             )
-                        } else if ((bId.startsWith("VL") || bId.startsWith("MPRE") || bId == "FEmusic_liked_videos") &&
+                        } else if ((bId.startsWith("VL") || bId.startsWith("MPRE")) &&
                             title.isNotBlank() && seenBids.add(bId)
                         ) {
                             outPlaylists.add(MediaPlaylist(title, sub, bId, thumb, isMusic = true))
@@ -556,8 +604,17 @@ object YtExtractor {
                             )
                         } else if (contentType.contains("PLAYLIST", ignoreCase = true) && contentId.isNotBlank() && title.isNotBlank()) {
                             val bId = if (contentId.startsWith("VL")) contentId else "VL$contentId"
+                            val pThumb = extractBestThumb(
+                                lv.optJSONObject("contentImage")
+                                    ?.optJSONObject("collectionThumbnailViewModel")
+                                    ?.optJSONObject("primaryThumbnail")
+                                    ?.optJSONObject("thumbnailViewModel")
+                                    ?.optJSONObject("image")
+                            ).ifBlank {
+                                extractBestThumb(lv.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")?.optJSONObject("image"))
+                            }
                             if (seenBids.add(bId)) {
-                                outPlaylists.add(MediaPlaylist(title, sub, bId, isMusic = false))
+                                outPlaylists.add(MediaPlaylist(title, sub, bId, pThumb, isMusic = false))
                             }
                         }
                         Unit
@@ -571,8 +628,9 @@ object YtExtractor {
                         val count = extractRunsText(plObj.optJSONObject("videoCountText")).ifBlank { "Playlist" }
                         if (pid.isNotBlank() && title.isNotBlank()) {
                             val bId = if (pid.startsWith("VL")) pid else "VL$pid"
+                            val pThumb = extractBestThumb(plObj.optJSONObject("thumbnail"))
                             if (seenBids.add(bId)) {
-                                outPlaylists.add(MediaPlaylist(title, count, bId, isMusic = false))
+                                outPlaylists.add(MediaPlaylist(title, count, bId, pThumb, isMusic = false))
                             }
                         }
                     }
@@ -594,10 +652,11 @@ object YtExtractor {
     }
 
     /**
-     * Fetches the logged-in user's real YouTube Music Playlists, Liked Songs, and Personalized Home Picks!
+     * Fetches the logged-in user's real YouTube Music Playlists, Liked Songs, Library, and Personalized Home Picks!
      */
     suspend fun fetchPersonalizedMusicFeed(ctx: Context): PersonalizedFeed = coroutineScope {
         val playlistsDef = async { postAuthenticatedBrowse(ctx, "FEmusic_liked_playlists", isMusic = true) }
+        val libraryDef = async { postAuthenticatedBrowse(ctx, "FEmusic_library_landing", isMusic = true) }
         val homeDef = async { postAuthenticatedBrowse(ctx, "FEmusic_home", isMusic = true) }
         val likedDef = async { postAuthenticatedBrowse(ctx, "VLLM", isMusic = true) }
 
@@ -606,16 +665,42 @@ object YtExtractor {
         val seenVids = HashSet<String>()
         val seenBids = HashSet<String>()
 
-        // Always include Liked Music shortcut first when logged in
-        playlists.add(MediaPlaylist("Liked Songs", "Your Music", "VLLM", isMusic = true))
+        val plJson = playlistsDef.await()
+        val libJson = libraryDef.await()
+        val homeJson = homeDef.await()
+        val likedJson = likedDef.await()
+
+        val likedTracks = mutableListOf<MediaEntry>()
+        val dummyLikedPl = mutableListOf<MediaPlaylist>()
+        parseMusicEntriesAndPlaylists(likedJson, likedTracks, dummyLikedPl, HashSet(), HashSet())
+        val likedThumb = likedTracks.firstOrNull()?.thumbUrl.orEmpty()
+        val likedSub = if (likedTracks.isNotEmpty()) "${likedTracks.size}+ songs" else "Your Music"
+        playlists.add(MediaPlaylist("Liked Songs", likedSub, "VLLM", likedThumb, isMusic = true))
         seenBids.add("VLLM")
 
-        parseMusicEntriesAndPlaylists(playlistsDef.await(), tracks, playlists, seenVids, seenBids)
-        parseMusicEntriesAndPlaylists(homeDef.await(), tracks, playlists, seenVids, seenBids)
-        if (tracks.size < 8) {
-            parseMusicEntriesAndPlaylists(likedDef.await(), tracks, playlists, seenVids, seenBids)
+        parseMusicEntriesAndPlaylists(plJson, tracks, playlists, seenVids, seenBids)
+        parseMusicEntriesAndPlaylists(libJson, tracks, playlists, seenVids, seenBids)
+        parseMusicEntriesAndPlaylists(homeJson, tracks, playlists, seenVids, seenBids)
+        if (tracks.size < 10 && likedTracks.isNotEmpty()) {
+            for (t in likedTracks) {
+                val vid = extractVideoId(t.url) ?: continue
+                if (seenVids.add(vid)) tracks.add(t)
+            }
         }
-        PersonalizedFeed(playlists = playlists.take(12), items = tracks.take(28))
+        // Fallback: also pull user's personal YouTube playlists if YouTube Music playlist tab returned few
+        if (playlists.size <= 2) {
+            val ytPlJson = postAuthenticatedBrowse(ctx, "FEplaylist_aggregation", isMusic = false)
+            val ytPlList = mutableListOf<MediaPlaylist>()
+            parseYouTubeEntriesAndPlaylists(ytPlJson, mutableListOf(), ytPlList, HashSet(), HashSet())
+            ytPlList.forEach { p ->
+                if (seenBids.add(p.browseId)) {
+                    playlists.add(p.copy(isMusic = true))
+                }
+            }
+        }
+        val authed = (plJson != null || libJson != null || homeJson != null || likedJson != null) &&
+            (tracks.isNotEmpty() || playlists.size > 1 || likedTracks.isNotEmpty())
+        PersonalizedFeed(playlists = playlists.take(24), items = tracks.take(32), isPersonalized = authed)
     }
 
     /**
@@ -624,6 +709,7 @@ object YtExtractor {
     suspend fun fetchPersonalizedYouTubeFeed(ctx: Context): PersonalizedFeed = coroutineScope {
         val homeDef = async { postAuthenticatedBrowse(ctx, "FEwhat_to_watch", isMusic = false) }
         val libDef = async { postAuthenticatedBrowse(ctx, "FEplaylist_aggregation", isMusic = false) }
+        val fLibDef = async { postAuthenticatedBrowse(ctx, "FElibrary", isMusic = false) }
 
         val videos = mutableListOf<MediaEntry>()
         val playlists = mutableListOf<MediaPlaylist>()
@@ -635,9 +721,16 @@ object YtExtractor {
         seenBids.add("VLWL")
         seenBids.add("VLLL")
 
-        parseYouTubeEntriesAndPlaylists(homeDef.await(), videos, playlists, seenVids, seenBids)
-        parseYouTubeEntriesAndPlaylists(libDef.await(), videos, playlists, seenVids, seenBids)
-        PersonalizedFeed(playlists = playlists.take(12), items = videos.take(28))
+        val homeJson = homeDef.await()
+        val libJson = libDef.await()
+        val fLibJson = fLibDef.await()
+
+        parseYouTubeEntriesAndPlaylists(homeJson, videos, playlists, seenVids, seenBids)
+        parseYouTubeEntriesAndPlaylists(libJson, videos, playlists, seenVids, seenBids)
+        parseYouTubeEntriesAndPlaylists(fLibJson, videos, playlists, seenVids, seenBids)
+        val authed = (homeJson != null || libJson != null || fLibJson != null) &&
+            (videos.isNotEmpty() || playlists.size > 2)
+        PersonalizedFeed(playlists = playlists.take(20), items = videos.take(32), isPersonalized = authed)
     }
 
     /**
@@ -651,6 +744,11 @@ object YtExtractor {
         val seenBids = HashSet<String>()
         if (isMusic) {
             parseMusicEntriesAndPlaylists(json, entries, dummyPl, seenVids, seenBids)
+            if (entries.isEmpty()) {
+                val ytFallback = postAuthenticatedBrowse(ctx, browseId, isMusic = false)
+                parseYouTubeEntriesAndPlaylists(ytFallback, entries, dummyPl, seenVids, seenBids)
+                entries.replaceAll { it.copy(sourceType = MediaSourceType.YT_MUSIC) }
+            }
         } else {
             parseYouTubeEntriesAndPlaylists(json, entries, dummyPl, seenVids, seenBids)
         }
@@ -1002,7 +1100,7 @@ object YtExtractor {
                             reqBuilder.header("X-Origin", origin)
                             reqBuilder.header("X-Goog-AuthUser", "0")
                             reqBuilder.header("Cookie", cookies)
-                            reqBuilder.header("Authorization", buildSapisidHash(sapisid, origin))
+                            reqBuilder.header("Authorization", buildSapisidAuthHeader(cookies, sapisid, origin))
                         } else if (bearer.isNotBlank()) {
                             reqBuilder.header("Authorization", "Bearer $bearer")
                         }

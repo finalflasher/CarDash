@@ -109,6 +109,41 @@ class MediaHubFragment : Fragment() {
     private lateinit var btnMusicPlayPause: ImageButton
     private lateinit var btnMusicNext: ImageButton
 
+    // Collapsible Compact Mini-Player Bar (Music & YouTube swipe-up mode: Thumbnail left + Controls & Seek right)
+    private lateinit var compactPlayerCard: LinearLayout
+    private lateinit var compactThumbSlot: FrameLayout
+    private lateinit var compactArt: ImageView
+    private lateinit var compactTitle: TextView
+    private lateinit var compactTimeCur: TextView
+    private lateinit var compactTimeTotal: TextView
+    private lateinit var compactSeek: SeekBar
+    private lateinit var btnCompactPrev: ImageButton
+    private lateinit var btnCompactPlayPause: ImageButton
+    private lateinit var btnCompactNext: ImageButton
+    private lateinit var btnCompactExpand: Button
+    private lateinit var compactRestoreChip: LinearLayout
+    private lateinit var compactRestoreText: TextView
+    private var isFeedCompactMode = false
+    private var lastCompactToggleMs = 0L
+    private var lastMusicArtBmp: Bitmap? = null
+
+    // Account Sync Status Pill & Dedicated Music Playlists Panel
+    private lateinit var accountStatusRow: LinearLayout
+    private lateinit var accountDotView: View
+    private lateinit var accountStatusText: TextView
+    private lateinit var accountActionBtn: Button
+    private lateinit var musicModeRow: LinearLayout
+    private lateinit var btnMusicForYou: Button
+    private lateinit var btnMusicPlaylistsTab: Button
+    private lateinit var activePlaylistHeaderRow: LinearLayout
+    private lateinit var btnPlaylistBack: Button
+    private lateinit var activePlaylistHeaderTitle: TextView
+    private lateinit var musicPlaylistsPanel: ScrollView
+    private lateinit var musicPlaylistsListBox: LinearLayout
+    private var musicShowPlaylistsPanel = false
+    private val tabPersonalizedState = mutableMapOf<MediaSourceType, Boolean>()
+    private var kinoSearchQuery: String = ""
+
     private lateinit var mediaRoot: LinearLayout
     private lateinit var searchBar: LinearLayout
     private lateinit var inputBox: EditText
@@ -194,14 +229,28 @@ class MediaHubFragment : Fragment() {
 
     private val seekTick = object : Runnable {
         override fun run() {
-            if (::player.isInitialized && ::musicSeek.isInitialized && musicControlCard.isVisible) {
+            if (::player.isInitialized && ::musicSeek.isInitialized && (musicControlCard.isVisible || compactPlayerCard.isVisible)) {
                 val dur = player.duration.coerceAtLeast(1L)
                 val pos = player.currentPosition.coerceAtLeast(0L)
-                musicSeek.max = (dur / 1000L).toInt().coerceAtLeast(1)
-                musicSeek.progress = (pos / 1000L).toInt()
-                musicTimeCur.text = formatTimeMs(pos)
-                musicTimeTotal.text = if (player.duration > 0) formatTimeMs(dur) else "--:--"
-                btnMusicPlayPause.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
+                val maxSec = (dur / 1000L).toInt().coerceAtLeast(1)
+                val posSec = (pos / 1000L).toInt()
+                val curStr = formatTimeMs(pos)
+                val totStr = if (player.duration > 0) formatTimeMs(dur) else "--:--"
+                val iconRes = if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media
+                if (musicControlCard.isVisible) {
+                    musicSeek.max = maxSec
+                    musicSeek.progress = posSec
+                    musicTimeCur.text = curStr
+                    musicTimeTotal.text = totStr
+                    btnMusicPlayPause.setImageResource(iconRes)
+                }
+                if (compactPlayerCard.isVisible) {
+                    compactSeek.max = maxSec
+                    compactSeek.progress = posSec
+                    compactTimeCur.text = curStr
+                    compactTimeTotal.text = totStr
+                    btnCompactPlayPause.setImageResource(iconRes)
+                }
             }
             // Periodic 15-second shared auto-save across all formats of the active Kino movie
             if (isAdded && ::player.isInitialized && player.isPlaying && currentPlayingEntry?.sourceType == MediaSourceType.KINO) {
@@ -285,9 +334,9 @@ class MediaHubFragment : Fragment() {
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        if (::btnMusicPlayPause.isInitialized) {
-                            btnMusicPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
-                        }
+                        val iconRes = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media
+                        if (::btnMusicPlayPause.isInitialized) btnMusicPlayPause.setImageResource(iconRes)
+                        if (::btnCompactPlayPause.isInitialized) btnCompactPlayPause.setImageResource(iconRes)
                         if (!isPlaying) saveCurrentResume()
                         notifyMiniPlayerState()
                     }
@@ -373,8 +422,13 @@ class MediaHubFragment : Fragment() {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
-                    if (suppressSuggest || currentTab == MediaSourceType.KINO) return
+                    if (suppressSuggest) return
                     val q = s?.toString().orEmpty().trim()
+                    if (currentTab == MediaSourceType.KINO) {
+                        kinoSearchQuery = q
+                        filterKinoLibrary(q)
+                        return
+                    }
                     if (q.isEmpty()) {
                         suggestBox.isVisible = false
                         activePlaylistBrowseId = null
@@ -466,6 +520,12 @@ class MediaHubFragment : Fragment() {
         var swipeMaxVolume = 15
 
         playerView.setOnTouchListener { _, ev ->
+            if (isFeedCompactMode && !isFullscreen) {
+                if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                    setFeedCompactMode(false, fromScroll = false)
+                }
+                return@setOnTouchListener true
+            }
             doubleTapDetector.onTouchEvent(ev)
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -746,15 +806,263 @@ class MediaHubFragment : Fragment() {
         driveFitBox.addView(driveFitLabel)
         driveFitBox.addView(dfScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4, false) })
 
+        // Account Sync Indicator Row (YouTube & Music)
+        accountStatusRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false))
+        }
+        accountDotView = View(ctx)
+        accountStatusText = TextView(ctx).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        accountActionBtn = Button(ctx).apply {
+            text = "Sign In"
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 3, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 3, false))
+            setOnClickListener {
+                val hasCookies = AppConfig.hasYouTubeCookieAuth(ctx)
+                val isSynced = tabPersonalizedState[currentTab] == true
+                if (hasCookies && isSynced) {
+                    tabCache.remove(currentTab)
+                    playlistCache.remove(currentTab)
+                    loadDefaultFeedForTab(isMusic = currentTab == MediaSourceType.YT_MUSIC)
+                } else {
+                    (activity as? MainActivity)?.requestGoogleAccountLogin(forceSwitch = hasCookies)
+                }
+            }
+        }
+        accountStatusRow.addView(accountDotView, LinearLayout.LayoutParams(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 8, false)).apply {
+            marginEnd = AppConfig.dp(ctx, 7, false)
+        })
+        accountStatusRow.addView(accountStatusText, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            marginEnd = AppConfig.dp(ctx, 6, false)
+        })
+        accountStatusRow.addView(accountActionBtn, LinearLayout.LayoutParams(-2, -2))
+
+        // Music Dedicated Mode Switcher: For You | Your Playlists
+        musicModeRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+        btnMusicForYou = makeCompactBtn(ctx, "For You") {
+            musicShowPlaylistsPanel = false
+            activePlaylistBrowseId = null
+            if (isFeedCompactMode) setFeedCompactMode(false, fromScroll = false)
+            updateMusicModeView()
+        }
+        btnMusicPlaylistsTab = makeCompactBtn(ctx, "Your Playlists") {
+            musicShowPlaylistsPanel = true
+            activePlaylistBrowseId = null
+            if (isFeedCompactMode) setFeedCompactMode(false, fromScroll = false)
+            updateMusicModeView()
+        }
+        musicModeRow.addView(btnMusicForYou, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = gap })
+        musicModeRow.addView(btnMusicPlaylistsTab, LinearLayout.LayoutParams(0, -2, 1f))
+
+        // Active Playlist Header Bar (Back + Playlist Title)
+        activePlaylistHeaderRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 4, false))
+        }
+        btnPlaylistBack = makeCompactBtn(ctx, "← Back") {
+            activePlaylistBrowseId = null
+            if (currentTab == MediaSourceType.YT_MUSIC) {
+                updateMusicModeView()
+            } else {
+                activePlaylistHeaderRow.isVisible = false
+                renderPlaylistChips(currentTab)
+                listAdapter.submit(tabCache[currentTab].orEmpty())
+            }
+        }
+        activePlaylistHeaderTitle = TextView(ctx).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        activePlaylistHeaderRow.addView(btnPlaylistBack, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        activePlaylistHeaderRow.addView(activePlaylistHeaderTitle, LinearLayout.LayoutParams(0, -2, 1f))
+
+        // Dedicated Full Playlists Panel for Music Tab
+        musicPlaylistsListBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 12, false))
+        }
+        musicPlaylistsPanel = ScrollView(ctx).apply {
+            visibility = View.GONE
+            addView(musicPlaylistsListBox, ViewGroup.LayoutParams(-1, -2))
+        }
+
+        // Compact Mini-Player Bar (shown when user swipes up on Music or YouTube list!)
+        compactPlayerCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            val ph = AppConfig.dp(ctx, 8, false)
+            val pv = AppConfig.dp(ctx, 7, false)
+            setPadding(ph, pv, ph, pv)
+        }
+        compactThumbSlot = FrameLayout(ctx).apply {
+            clipToOutline = true
+            setOnClickListener { setFeedCompactMode(false, fromScroll = false) }
+        }
+        compactArt = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageResource(R.drawable.ic_music_note)
+        }
+        compactThumbSlot.addView(compactArt, FrameLayout.LayoutParams(-1, -1))
+
+        val compactRightCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val compactTopRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        compactTitle = TextView(ctx).apply {
+            text = "Now Playing"
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener { setFeedCompactMode(false, fromScroll = false) }
+        }
+        btnCompactPrev = makeMusicIcon(ctx, R.drawable.ic_prev) { swcPrev() }
+        btnCompactPlayPause = makeMusicIcon(ctx, R.drawable.ic_media) { swcPlayPause() }
+        btnCompactNext = makeMusicIcon(ctx, R.drawable.ic_next) { swcNext() }
+        btnCompactExpand = Button(ctx).apply {
+            text = "▲"
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            textSize = 11f
+            setPadding(AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 2, false))
+            setOnClickListener { setFeedCompactMode(false, fromScroll = false) }
+        }
+        val cBtnSz = AppConfig.dp(ctx, 30, false)
+        val cPlaySz = AppConfig.dp(ctx, 34, false)
+        compactTopRow.addView(compactTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        compactTopRow.addView(btnCompactPrev, LinearLayout.LayoutParams(cBtnSz, cBtnSz).apply { marginEnd = AppConfig.dp(ctx, 4, false) })
+        compactTopRow.addView(btnCompactPlayPause, LinearLayout.LayoutParams(cPlaySz, cPlaySz).apply { marginEnd = AppConfig.dp(ctx, 4, false) })
+        compactTopRow.addView(btnCompactNext, LinearLayout.LayoutParams(cBtnSz, cBtnSz).apply { marginEnd = AppConfig.dp(ctx, 5, false) })
+        compactTopRow.addView(btnCompactExpand, LinearLayout.LayoutParams(-2, AppConfig.dp(ctx, 28, false)))
+
+        val compactSeekRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        compactTimeCur = TextView(ctx).apply { text = "0:00" }
+        compactTimeTotal = TextView(ctx).apply { text = "--:--" }
+        compactSeek = SeekBar(ctx).apply {
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser && ::player.isInitialized) player.seekTo(p * 1000L)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        compactSeekRow.addView(compactTimeCur)
+        compactSeekRow.addView(compactSeek, LinearLayout.LayoutParams(0, -2, 1f))
+        compactSeekRow.addView(compactTimeTotal)
+
+        compactRightCol.addView(compactTopRow, LinearLayout.LayoutParams(-1, -2))
+        compactRightCol.addView(compactSeekRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 2, false) })
+
+        compactPlayerCard.addView(
+            compactThumbSlot,
+            LinearLayout.LayoutParams(AppConfig.dp(ctx, 54, false), AppConfig.dp(ctx, 54, false)).apply {
+                marginEnd = AppConfig.dp(ctx, 9, false)
+            }
+        )
+        compactPlayerCard.addView(compactRightCol, LinearLayout.LayoutParams(0, -2, 1f))
+
+        // Slim restore pill when compact mode is active with no track playing
+        compactRestoreChip = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false))
+            setOnClickListener { setFeedCompactMode(false, fromScroll = false) }
+        }
+        compactRestoreText = TextView(ctx).apply {
+            text = "▼ Show Search & Recently Played"
+            maxLines = 1
+        }
+        compactRestoreChip.addView(compactRestoreText)
+
+        // Attach swipe-up / scroll collapse & expand behavior for Music & YouTube lists!
+        var dragAccumDy = 0
+        val collapseScrollThresh = AppConfig.dp(ctx, 16, false)
+        recycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    dragAccumDy = 0
+                }
+            }
+
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                if (isFullscreen || currentTab == MediaSourceType.KINO) return
+                if (dy > 0) {
+                    dragAccumDy += dy
+                    if (!isFeedCompactMode && dragAccumDy >= collapseScrollThresh) {
+                        setFeedCompactMode(true, fromScroll = true)
+                    }
+                } else if (dy < 0) {
+                    dragAccumDy = 0
+                    if (isFeedCompactMode && !rv.canScrollVertically(-1)) {
+                        setFeedCompactMode(false, fromScroll = true)
+                    }
+                }
+            }
+        })
+
+        // Also detect upward swipe gesture directly on the list (works even when only 1-2 rows peek at the bottom!)
+        var rvTouchDownY = 0f
+        val swipeTriggerPx = AppConfig.dp(ctx, 26, false).toFloat()
+        recycler.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                if (isFullscreen || currentTab == MediaSourceType.KINO) return false
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> rvTouchDownY = e.y
+                    MotionEvent.ACTION_MOVE -> {
+                        val deltaUp = rvTouchDownY - e.y
+                        if (!isFeedCompactMode && deltaUp > swipeTriggerPx) {
+                            setFeedCompactMode(true, fromScroll = true)
+                            rvTouchDownY = e.y
+                        } else if (isFeedCompactMode && !rv.canScrollVertically(-1) && deltaUp < -swipeTriggerPx * 1.25f) {
+                            setFeedCompactMode(false, fromScroll = true)
+                            rvTouchDownY = e.y
+                        }
+                    }
+                }
+                return false
+            }
+        })
+
         mediaRoot.addView(tabBar)
         mediaRoot.addView(searchBar)
         mediaRoot.addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+        mediaRoot.addView(accountStatusRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+        mediaRoot.addView(musicModeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
+        mediaRoot.addView(activePlaylistHeaderRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
+        mediaRoot.addView(compactRestoreChip, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+        mediaRoot.addView(compactPlayerCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(videoContainer, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 210, false)))
         mediaRoot.addView(musicControlCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(statusText)
         mediaRoot.addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(driveFitBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+        mediaRoot.addView(musicPlaylistsPanel, LinearLayout.LayoutParams(-1, 0, 1.0f))
         mediaRoot.addView(recycler, LinearLayout.LayoutParams(-1, 0, 1.0f))
 
         // Live proportional video window scaling whenever user drags the split divider!
@@ -818,13 +1126,14 @@ class MediaHubFragment : Fragment() {
 
     private fun refreshDriveFitShelf() {
         if (!isAdded || !::driveFitBox.isInitialized) return
-        if (activeNavEtaMin <= 0 || currentTab == MediaSourceType.YT_MUSIC) {
+        if (activeNavEtaMin <= 0 || currentTab == MediaSourceType.YT_MUSIC || (currentTab == MediaSourceType.YOUTUBE && isFeedCompactMode) || (currentTab == MediaSourceType.KINO && kinoSearchQuery.isNotBlank())) {
             driveFitBox.isVisible = false
             return
         }
         val ctx = requireContext()
-        val maxFitMs = (activeNavEtaMin + 2L) * 60_000L
-        val candidates = mutableListOf<Pair<MediaEntry, Long>>() // entry to effective remaining duration ms
+        val maxFitMs = (activeNavEtaMin + 5L) * 60_000L
+        val exactCandidates = mutableListOf<Pair<MediaEntry, Long>>()
+        val nearCandidates = mutableListOf<Pair<MediaEntry, Long>>()
         val seenUrls = HashSet<String>()
 
         if (currentTab == MediaSourceType.KINO) {
@@ -832,12 +1141,22 @@ class MediaHubFragment : Fragment() {
             for (item in allKino) {
                 if (!seenUrls.add(item.url)) continue
                 val dur = item.durationMs.takeIf { it >= 60_000L } ?: getEntryResumeDuration(ctx, item)
-                if (dur < 60_000L) continue
                 val pos = getEntryResumePosition(ctx, item)
-                val rem = (dur - pos).coerceAtLeast(60_000L)
-                if (rem <= maxFitMs) {
-                    candidates.add(item to rem)
+                if (dur >= 60_000L) {
+                    val rem = (dur - pos).coerceAtLeast(60_000L)
+                    if (rem <= maxFitMs) {
+                        exactCandidates.add(item to rem)
+                    } else {
+                        nearCandidates.add(item to rem)
+                    }
+                } else if (item.seasonNum > 0 && item.episodeNum > 0) {
+                    // Web series episodes typically run ~35-50m: prioritize them while MPD duration probes resolve
+                    nearCandidates.add(item to 0L)
                 }
+            }
+            if (exactCandidates.isEmpty() && nearCandidates.isEmpty()) {
+                // Fallback to shortest/resumed Kino items while durations are still probing
+                allKino.take(6).forEach { item -> nearCandidates.add(item to 0L) }
             }
         } else if (currentTab == MediaSourceType.YOUTUBE) {
             val ytPool = tabCache[MediaSourceType.YOUTUBE].orEmpty() + AppConfig.getMediaHistory(ctx, isMusic = false)
@@ -845,23 +1164,34 @@ class MediaHubFragment : Fragment() {
                 if (!seenUrls.add(item.url)) continue
                 val dur = item.durationMs
                 if (dur in 60_000L..maxFitMs) {
-                    candidates.add(item to dur)
+                    exactCandidates.add(item to dur)
                 }
             }
         }
 
-        if (candidates.isEmpty()) {
+        val isExactMode = exactCandidates.isNotEmpty()
+        val sorted: List<Pair<MediaEntry, Long>> = if (isExactMode) {
+            exactCandidates.sortedByDescending { it.second }.take(8)
+        } else {
+            val withDur = nearCandidates.filter { it.second > 0L }.sortedBy { it.second }
+            val withoutDur = nearCandidates.filter { it.second <= 0L }
+            (withDur + withoutDur).take(8)
+        }
+
+        if (sorted.isEmpty()) {
             driveFitBox.isVisible = false
             return
         }
 
-        // Best fit first: closest video length that finishes right before arrival!
-        val sorted = candidates.sortedByDescending { it.second }.take(8)
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
         val destPart = if (activeNavDestName.isNotBlank()) " to ${activeNavDestName.take(16)}" else ""
-        driveFitLabel.text = "Fits Drive$destPart (${activeNavEtaMin}m left)"
-        driveFitLabel.setTextColor(0xFF22C55E.toInt())
+        driveFitLabel.text = if (isExactMode) {
+            "Fits Drive$destPart (${activeNavEtaMin}m left)"
+        } else {
+            "Drive Picks$destPart (${activeNavEtaMin}m left)"
+        }
+        driveFitLabel.setTextColor(if (isExactMode) 0xFF22C55E.toInt() else 0xFF38BDF8.toInt())
         driveFitLabel.textSize = AppConfig.sp(ctx, 12f)
         driveFitLabel.typeface = tfBold
         driveFitRow.removeAllViews()
@@ -873,7 +1203,7 @@ class MediaHubFragment : Fragment() {
         sorted.forEachIndexed { idx, (entry, effMs) ->
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, 0x6622C55E)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (isExactMode) 0x6622C55E else 0x5538BDF8)
                 setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false))
                 setOnClickListener {
                     currentPlayingList = playList
@@ -891,11 +1221,16 @@ class MediaHubFragment : Fragment() {
             }
             val durPill = TextView(ctx).apply {
                 val lbl = YtExtractor.formatDurationShort(effMs).ifBlank { entry.durationLabel }
-                text = "✓ $lbl"
+                text = when {
+                    isExactMode && lbl.isNotBlank() -> "✓ $lbl"
+                    lbl.isNotBlank() -> "$lbl"
+                    entry.seasonNum > 0 -> "S${entry.seasonNum}E${entry.episodeNum}"
+                    else -> entry.qualityBadge.ifBlank { "Watch" }
+                }
                 setTextColor(Color.WHITE)
                 textSize = 9.5f
                 typeface = tfBold
-                background = AppConfig.roundedBg(ctx, 0xDD15803D.toInt(), 7)
+                background = AppConfig.roundedBg(ctx, if (isExactMode) 0xDD15803D.toInt() else 0xCC0369A1.toInt(), 7)
                 setPadding(AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 2, false))
             }
             thumbWrap.addView(iv, FrameLayout.LayoutParams(-1, -1))
@@ -1077,7 +1412,10 @@ class MediaHubFragment : Fragment() {
         tabCache.remove(MediaSourceType.YT_MUSIC)
         tabCache.remove(MediaSourceType.YOUTUBE)
         playlistCache.clear()
+        tabPersonalizedState.clear()
         activePlaylistBrowseId = null
+        updateAccountStatusBanner()
+        updateMusicModeView()
         renderPlaylistChips(currentTab)
         if (currentTab == MediaSourceType.YT_MUSIC || currentTab == MediaSourceType.YOUTUBE) {
             loadDefaultFeedForTab(isMusic = currentTab == MediaSourceType.YT_MUSIC)
@@ -1194,7 +1532,66 @@ class MediaHubFragment : Fragment() {
             continueWatchingLabel.typeface = tfBold
         }
 
+        if (::compactPlayerCard.isInitialized) {
+            compactPlayerCard.background = AppConfig.surfaceBg(ctx, p, 18)
+            compactThumbSlot.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
+            compactTitle.setTextColor(p.textPrimary)
+            compactTitle.textSize = AppConfig.sp(ctx, 13f)
+            compactTitle.typeface = tfBold
+            compactTimeCur.setTextColor(p.textSecondary)
+            compactTimeCur.textSize = AppConfig.sp(ctx, 10f)
+            compactTimeTotal.setTextColor(p.textSecondary)
+            compactTimeTotal.textSize = AppConfig.sp(ctx, 10f)
+            btnCompactPrev.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 15)
+            btnCompactPrev.setColorFilter(p.textPrimary)
+            btnCompactPlayPause.background = AppConfig.roundedBg(ctx, p.primary, 17)
+            btnCompactPlayPause.setColorFilter(p.onPrimary)
+            btnCompactNext.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 15)
+            btnCompactNext.setColorFilter(p.textPrimary)
+            btnCompactExpand.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
+            btnCompactExpand.setTextColor(p.textPrimary)
+            btnCompactExpand.typeface = tfBold
+        }
+        if (::compactRestoreChip.isInitialized) {
+            compactRestoreChip.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+            compactRestoreText.setTextColor(p.textSecondary)
+            compactRestoreText.textSize = AppConfig.sp(ctx, 11.5f)
+            compactRestoreText.typeface = tfBold
+        }
+        if (::accountStatusRow.isInitialized) {
+            accountStatusRow.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (p.isGlass) p.outline else 0)
+            accountStatusText.setTextColor(p.textPrimary)
+            accountStatusText.textSize = AppConfig.sp(ctx, 11.5f)
+            accountStatusText.typeface = tf
+            accountActionBtn.textSize = AppConfig.sp(ctx, 11f)
+            accountActionBtn.typeface = tfBold
+            accountActionBtn.background = AppConfig.roundedBg(ctx, p.primary, 12)
+            accountActionBtn.setTextColor(p.onPrimary)
+        }
+        if (::activePlaylistHeaderRow.isInitialized) {
+            activePlaylistHeaderRow.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
+            btnPlaylistBack.background = AppConfig.roundedBg(ctx, p.primary, 12)
+            btnPlaylistBack.setTextColor(p.onPrimary)
+            btnPlaylistBack.textSize = AppConfig.sp(ctx, 12f)
+            btnPlaylistBack.typeface = tfBold
+            btnPlaylistBack.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false))
+            activePlaylistHeaderTitle.setTextColor(p.textPrimary)
+            activePlaylistHeaderTitle.textSize = AppConfig.sp(ctx, 13.5f)
+            activePlaylistHeaderTitle.typeface = tfBold
+        }
+        if (::btnMusicForYou.isInitialized) {
+            listOf(btnMusicForYou, btnMusicPlaylistsTab).forEach { b ->
+                b.textSize = AppConfig.sp(ctx, 12f)
+                b.typeface = tfBold
+                b.minHeight = AppConfig.dp(ctx, 32, false)
+                b.minimumHeight = AppConfig.dp(ctx, 32, false)
+                b.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false))
+            }
+        }
+
         updateTabColors()
+        updateAccountStatusBanner()
+        updateMusicModeView()
         renderPlaylistChips(currentTab)
         listAdapter.notifyDataSetChanged()
     }
@@ -1220,7 +1617,12 @@ class MediaHubFragment : Fragment() {
         if (!isAdded || !::playlistChipsScroll.isInitialized) return
         val ctx = requireContext()
         val playlists = playlistCache[tab].orEmpty()
-        if (tab == MediaSourceType.KINO || !AppConfig.hasYouTubeCookieAuth(ctx) || playlists.isEmpty()) {
+        if (tab == MediaSourceType.KINO ||
+            !AppConfig.hasYouTubeCookieAuth(ctx) ||
+            playlists.isEmpty() ||
+            (tab == MediaSourceType.YT_MUSIC && musicShowPlaylistsPanel) ||
+            (tab == MediaSourceType.YOUTUBE && isFeedCompactMode)
+        ) {
             playlistChipsScroll.isVisible = false
             return
         }
@@ -1249,6 +1651,7 @@ class MediaHubFragment : Fragment() {
 
         val forYouBtn = makeChip("For You", activePlaylistBrowseId == null) {
             activePlaylistBrowseId = null
+            activePlaylistHeaderRow.isVisible = false
             renderPlaylistChips(tab)
             val cached = tabCache[tab].orEmpty()
             if (cached.isNotEmpty()) {
@@ -1270,8 +1673,283 @@ class MediaHubFragment : Fragment() {
         playlistChipsScroll.isVisible = true
     }
 
+    private fun ensurePlayerViewHost(compact: Boolean) {
+        if (!::playerView.isInitialized || !::videoContainer.isInitialized || !::compactThumbSlot.isInitialized) return
+        val targetHost: FrameLayout = if (compact) compactThumbSlot else videoContainer
+        if (playerView.parent !== targetHost) {
+            (playerView.parent as? ViewGroup)?.removeView(playerView)
+            targetHost.addView(playerView, 0, FrameLayout.LayoutParams(-1, -1))
+        }
+        playerView.useController = !compact
+        if (compact) playerView.hideController()
+    }
+
+    private fun setFeedCompactMode(compact: Boolean, fromScroll: Boolean = false) {
+        if (!isAdded || !::mediaRoot.isInitialized) return
+        if (currentTab == MediaSourceType.KINO && compact) return
+        val now = System.currentTimeMillis()
+        if (fromScroll && now - lastCompactToggleMs < 380L) return
+        if (isFeedCompactMode == compact) return
+        lastCompactToggleMs = now
+        isFeedCompactMode = compact
+
+        if (AppConfig.isSmoothAnimations(requireContext())) {
+            TransitionManager.beginDelayedTransition(mediaRoot, AutoTransition().apply { duration = 200L })
+        }
+
+        if (compact) {
+            searchBar.isVisible = false
+            suggestBox.isVisible = false
+            accountStatusRow.isVisible = false
+            continueWatchingBox.isVisible = false
+            driveFitBox.isVisible = false
+            if (currentTab == MediaSourceType.YOUTUBE) {
+                playlistChipsScroll.isVisible = false
+            }
+        } else {
+            searchBar.isVisible = true
+            updateAccountStatusBanner()
+            renderPlaylistChips(currentTab)
+            if (currentTab == MediaSourceType.YT_MUSIC || currentTab == MediaSourceType.YOUTUBE) {
+                refreshHistoryShelf(isMusic = currentTab == MediaSourceType.YT_MUSIC)
+            }
+            refreshDriveFitShelf()
+        }
+        updatePlayerPanelVisibility(animate = false)
+    }
+
+    private fun updateAccountStatusBanner() {
+        if (!isAdded || !::accountStatusRow.isInitialized) return
+        if (currentTab == MediaSourceType.KINO || isFeedCompactMode) {
+            accountStatusRow.isVisible = false
+            return
+        }
+        val ctx = requireContext()
+        val hasCookies = AppConfig.hasYouTubeCookieAuth(ctx)
+        val isPersonalized = tabPersonalizedState[currentTab] == true
+        val accName = AppConfig.getGoogleAccountName(ctx).ifBlank { "Google Account" }
+        val plCount = playlistCache[currentTab].orEmpty().size
+        val dotColor: Int
+        val label: String
+        val btnLabel: String
+
+        when {
+            hasCookies && isPersonalized -> {
+                dotColor = 0xFF22C55E.toInt()
+                label = if (currentTab == MediaSourceType.YT_MUSIC && plCount > 0) {
+                    "Your Account: $accName • $plCount Playlists"
+                } else {
+                    "Your Account: $accName • Personalized Feed"
+                }
+                btnLabel = "Refresh"
+            }
+            hasCookies -> {
+                dotColor = 0xFFF59E0B.toInt()
+                label = "$accName • Session expired (Showing Guest Feed)"
+                btnLabel = "Re-sync"
+            }
+            else -> {
+                dotColor = 0xFF94A3B8.toInt()
+                label = "Guest Mode • Sign in for your playlists & feed"
+                btnLabel = "Sign In"
+            }
+        }
+        accountDotView.background = AppConfig.roundedBg(ctx, dotColor, 6)
+        accountStatusText.text = label
+        accountActionBtn.text = btnLabel
+        accountStatusRow.isVisible = true
+    }
+
+    private fun updateMusicModeView() {
+        if (!isAdded || !::musicModeRow.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val isMusic = (currentTab == MediaSourceType.YT_MUSIC)
+        musicModeRow.isVisible = isMusic
+
+        if (!isMusic) {
+            musicPlaylistsPanel.isVisible = false
+            recycler.isVisible = true
+            activePlaylistHeaderRow.isVisible = (activePlaylistBrowseId != null && currentTab == MediaSourceType.YOUTUBE)
+            return
+        }
+
+        val plCount = playlistCache[MediaSourceType.YT_MUSIC].orEmpty().size
+        btnMusicPlaylistsTab.text = if (plCount > 0) "Your Playlists ($plCount)" else "Your Playlists"
+
+        fun styleSeg(b: Button, active: Boolean) {
+            b.background = AppConfig.roundedBg(ctx, if (active) p.primary else p.surfaceContainer, 16)
+            b.setTextColor(if (active) p.onPrimary else p.textPrimary)
+        }
+        styleSeg(btnMusicForYou, !musicShowPlaylistsPanel)
+        styleSeg(btnMusicPlaylistsTab, musicShowPlaylistsPanel)
+
+        val viewingSpecificPlaylist = activePlaylistBrowseId != null
+        activePlaylistHeaderRow.isVisible = viewingSpecificPlaylist
+        if (musicShowPlaylistsPanel && !viewingSpecificPlaylist) {
+            renderMusicPlaylistsPanel()
+            musicPlaylistsPanel.isVisible = true
+            recycler.isVisible = false
+            playlistChipsScroll.isVisible = false
+        } else {
+            musicPlaylistsPanel.isVisible = false
+            recycler.isVisible = true
+            if (!viewingSpecificPlaylist) {
+                val cached = tabCache[MediaSourceType.YT_MUSIC].orEmpty()
+                listAdapter.submit(cached)
+            }
+            renderPlaylistChips(MediaSourceType.YT_MUSIC)
+        }
+    }
+
+    private fun renderMusicPlaylistsPanel() {
+        if (!isAdded || !::musicPlaylistsListBox.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val tf = AppConfig.getTypeface(ctx)
+        musicPlaylistsListBox.removeAllViews()
+
+        val hasCookies = AppConfig.hasYouTubeCookieAuth(ctx)
+        val playlists = playlistCache[MediaSourceType.YT_MUSIC].orEmpty()
+
+        if (!hasCookies) {
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18, if (p.isGlass) p.outline else 0)
+                val pad = AppConfig.dp(ctx, 18, false)
+                setPadding(pad, pad, pad, pad)
+            }
+            card.addView(TextView(ctx).apply {
+                text = "Sign in to load your YouTube Music Playlists"
+                setTextColor(p.textPrimary)
+                textSize = AppConfig.sp(ctx, 14.5f)
+                typeface = tfBold
+                gravity = Gravity.CENTER
+            })
+            card.addView(TextView(ctx).apply {
+                text = "Liked Songs, custom playlists, and personalized mixes sync automatically."
+                setTextColor(p.textSecondary)
+                textSize = AppConfig.sp(ctx, 12f)
+                typeface = tf
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6, false) })
+            val signBtn = makeCompactBtn(ctx, "Sign in with Google") {
+                (activity as? MainActivity)?.requestGoogleAccountLogin(forceSwitch = false)
+            }.apply {
+                background = AppConfig.roundedBg(ctx, p.primary, 16)
+                setTextColor(p.onPrimary)
+                typeface = tfBold
+                setPadding(AppConfig.dp(ctx, 18, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 18, false), AppConfig.dp(ctx, 10, false))
+            }
+            card.addView(signBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = AppConfig.dp(ctx, 12, false) })
+            musicPlaylistsListBox.addView(card, LinearLayout.LayoutParams(-1, -2))
+            return
+        }
+
+        if (playlists.isEmpty()) {
+            musicPlaylistsListBox.addView(TextView(ctx).apply {
+                text = "Loading your YouTube Music playlists..."
+                setTextColor(p.textSecondary)
+                textSize = AppConfig.sp(ctx, 13f)
+                typeface = tf
+                gravity = Gravity.CENTER
+                setPadding(16, 32, 16, 32)
+            })
+            return
+        }
+
+        playlists.forEach { pl ->
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, if (p.isGlass) p.outline else 0)
+                val ph = AppConfig.dp(ctx, 10, false)
+                val pv = AppConfig.dp(ctx, 9, false)
+                setPadding(ph, pv, ph, pv)
+                setOnClickListener { openAccountPlaylist(MediaSourceType.YT_MUSIC, pl) }
+            }
+            val thumb = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                background = AppConfig.roundedBg(ctx, p.surface, 12)
+                setImageResource(R.drawable.ic_music_note)
+            }
+            if (pl.thumbUrl.isNotBlank()) {
+                loadThumbIntoView(lifecycleScope, thumbCache, thumb, pl.thumbUrl)
+            }
+            val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(TextView(ctx).apply {
+                text = pl.title
+                setTextColor(p.textPrimary)
+                textSize = AppConfig.sp(ctx, 14f)
+                typeface = tfBold
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            col.addView(TextView(ctx).apply {
+                text = pl.subtitle.ifBlank { "YouTube Music Playlist" }
+                setTextColor(p.textSecondary)
+                textSize = AppConfig.sp(ctx, 11.5f)
+                typeface = tf
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            val openBadge = TextView(ctx).apply {
+                text = "Open ›"
+                setTextColor(p.primary)
+                textSize = AppConfig.sp(ctx, 12f)
+                typeface = tfBold
+            }
+            val tSz = AppConfig.dp(ctx, 54, false)
+            row.addView(thumb, LinearLayout.LayoutParams(tSz, tSz).apply { marginEnd = AppConfig.dp(ctx, 12, false) })
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+            row.addView(openBadge, LinearLayout.LayoutParams(-2, -2))
+            musicPlaylistsListBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = AppConfig.dp(ctx, 8, false)
+            })
+        }
+    }
+
+    private fun filterKinoLibrary(rawQuery: String) {
+        if (!isAdded || currentTab != MediaSourceType.KINO) return
+        val full = tabCache[MediaSourceType.KINO].orEmpty()
+        val q = rawQuery.trim().lowercase(Locale.US)
+        if (q.isBlank()) {
+            listAdapter.submit(full)
+            refreshKinoContinueWatching(full)
+            refreshDriveFitShelf()
+            statusText.text = if (full.isNotEmpty()) "${full.size} titles ready" else "Loading Kino Library..."
+            return
+        }
+        val matches = mutableListOf<MediaEntry>()
+        val seen = HashSet<String>()
+        for (entry in full) {
+            if (entry.title.lowercase(Locale.US).contains(q) || entry.subtitle.lowercase(Locale.US).contains(q)) {
+                if (seen.add(entry.groupKey.ifBlank { entry.url })) matches.add(entry)
+            } else if (entry.collectionItems.isNotEmpty()) {
+                for (child in entry.collectionItems) {
+                    if (child.title.lowercase(Locale.US).contains(q) || child.subtitle.lowercase(Locale.US).contains(q)) {
+                        if (seen.add(child.groupKey.ifBlank { child.url })) matches.add(child)
+                    }
+                }
+            }
+        }
+        continueWatchingBox.isVisible = false
+        driveFitBox.isVisible = false
+        listAdapter.submit(matches)
+        statusText.text = if (matches.isEmpty()) "No Kino match for "$rawQuery"" else "Found ${matches.size} in Kino"
+    }
+
     private fun openAccountPlaylist(tab: MediaSourceType, pl: MediaPlaylist) {
         activePlaylistBrowseId = pl.browseId
+        activePlaylistHeaderTitle.text = pl.title
+        activePlaylistHeaderRow.isVisible = true
+        if (tab == MediaSourceType.YT_MUSIC) {
+            musicPlaylistsPanel.isVisible = false
+            recycler.isVisible = true
+        }
         renderPlaylistChips(tab)
         statusText.text = "Loading ${pl.title}..."
         feedLoadJob?.cancel()
@@ -1296,6 +1974,11 @@ class MediaHubFragment : Fragment() {
     private fun switchTab(tab: MediaSourceType) {
         currentTab = tab
         activePlaylistBrowseId = null
+        kinoSearchQuery = ""
+        if (isFeedCompactMode) {
+            isFeedCompactMode = false
+            ensurePlayerViewHost(compact = false)
+        }
         updateTabColors()
         suggestBox.isVisible = false
         val isKino = (tab == MediaSourceType.KINO)
@@ -1303,9 +1986,11 @@ class MediaHubFragment : Fragment() {
         val cached = tabCache[tab].orEmpty()
         listAdapter.submit(cached)
 
-        searchBar.isVisible = !isKino
+        searchBar.isVisible = true
         btnAudioTrack.isVisible = isKino
         if (!isKino) btnVersionSwitch.isVisible = false
+        updateAccountStatusBanner()
+        updateMusicModeView()
         renderPlaylistChips(tab)
         updatePlayerPanelVisibility(animate = true)
 
@@ -1319,7 +2004,7 @@ class MediaHubFragment : Fragment() {
                     loadDefaultFeedForTab(isMusic = true)
                 } else {
                     val acc = AppConfig.getGoogleAccountName(requireContext())
-                    statusText.text = if (AppConfig.hasYouTubeCookieAuth(requireContext()) && acc.isNotBlank()) {
+                    statusText.text = if (tabPersonalizedState[tab] == true && acc.isNotBlank()) {
                         "For You • $acc (${cached.size})"
                     } else {
                         "Suggested Music (${cached.size})"
@@ -1334,7 +2019,7 @@ class MediaHubFragment : Fragment() {
                     loadDefaultFeedForTab(isMusic = false)
                 } else {
                     val acc = AppConfig.getGoogleAccountName(requireContext())
-                    statusText.text = if (AppConfig.hasYouTubeCookieAuth(requireContext()) && acc.isNotBlank()) {
+                    statusText.text = if (tabPersonalizedState[tab] == true && acc.isNotBlank()) {
                         "For You • $acc (${cached.size})"
                     } else {
                         "Suggested Videos (${cached.size})"
@@ -1342,7 +2027,9 @@ class MediaHubFragment : Fragment() {
                 }
             }
             MediaSourceType.KINO -> {
-                statusText.text = "Kino Turbo • Hindi Priority + Auto-Resume"
+                inputBox.setText("")
+                inputBox.hint = "Search Kino movies, series, episodes..."
+                statusText.text = if (cached.isNotEmpty()) "${cached.size} titles ready" else "Loading Kino Library..."
                 if (cached.isEmpty()) {
                     loadKinoLibrary()
                 } else {
@@ -1358,6 +2045,10 @@ class MediaHubFragment : Fragment() {
         if (!isAdded || !::continueWatchingBox.isInitialized) return
         val expectedTab = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE
         if (currentTab != expectedTab) return
+        if (isFeedCompactMode) {
+            continueWatchingBox.isVisible = false
+            return
+        }
         val ctx = requireContext()
         val history = AppConfig.getMediaHistory(ctx, isMusic)
         if (history.isEmpty()) {
@@ -1426,18 +2117,36 @@ class MediaHubFragment : Fragment() {
             try {
                 YtExtractor.refreshAuth(ctx)
                 var personalizedItems: List<MediaEntry> = emptyList()
+                var feedAuthed = false
                 if (AppConfig.hasYouTubeCookieAuth(ctx)) {
+                    val curAcc = AppConfig.getGoogleAccountName(ctx)
+                    if (curAcc.isBlank() || curAcc.startsWith("Google Account")) {
+                        launch {
+                            val fetched = YtExtractor.fetchAccountName(ctx)
+                            if (!fetched.isNullOrBlank() && isAdded) {
+                                AppConfig.setGoogleAccountName(ctx, fetched)
+                                updateAccountStatusBanner()
+                            }
+                        }
+                    }
                     val feed = if (isMusic) {
                         YtExtractor.fetchPersonalizedMusicFeed(ctx)
                     } else {
                         YtExtractor.fetchPersonalizedYouTubeFeed(ctx)
                     }
                     if (!isAdded) return@launch
+                    feedAuthed = feed.isPersonalized
+                    tabPersonalizedState[tab] = feedAuthed
                     if (feed.playlists.isNotEmpty()) {
                         playlistCache[tab] = feed.playlists
-                        if (currentTab == tab) renderPlaylistChips(tab)
+                        if (currentTab == tab) {
+                            renderPlaylistChips(tab)
+                            if (isMusic) updateMusicModeView()
+                        }
                     }
                     personalizedItems = feed.items
+                } else {
+                    tabPersonalizedState[tab] = false
                 }
 
                 val finalItems = when {
@@ -1453,16 +2162,21 @@ class MediaHubFragment : Fragment() {
                 if (finalItems.isNotEmpty()) {
                     tabCache[tab] = finalItems
                     if (currentTab == tab && activePlaylistBrowseId == null) {
-                        listAdapter.submit(finalItems)
+                        if (!isMusic || !musicShowPlaylistsPanel) {
+                            listAdapter.submit(finalItems)
+                        }
                         val accName = AppConfig.getGoogleAccountName(ctx)
                         statusText.text = when {
-                            personalizedItems.isNotEmpty() && accName.isNotBlank() -> "For You • $accName (${finalItems.size})"
-                            personalizedItems.isNotEmpty() -> "For You (${finalItems.size})"
+                            feedAuthed && accName.isNotBlank() -> "For You • $accName (${finalItems.size})"
+                            feedAuthed -> "For You (${finalItems.size})"
                             isMusic -> "Suggested Music (${finalItems.size})"
                             else -> "Suggested Videos (${finalItems.size})"
                         }
+                        updateAccountStatusBanner()
                         refreshDriveFitShelf()
                     }
+                } else if (currentTab == tab) {
+                    updateAccountStatusBanner()
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -1934,16 +2648,20 @@ class MediaHubFragment : Fragment() {
                     val regrouped = KinoParser.groupMultiVersions(ctx, cur)
                     tabCache[MediaSourceType.KINO] = regrouped
                     if (currentTab == MediaSourceType.KINO) {
-                        listAdapter.submit(regrouped)
-                        refreshKinoContinueWatching(regrouped)
-                        refreshDriveFitShelf()
+                        if (kinoSearchQuery.isNotBlank()) {
+                            filterKinoLibrary(kinoSearchQuery)
+                        } else {
+                            listAdapter.submit(regrouped)
+                            refreshKinoContinueWatching(regrouped)
+                            refreshDriveFitShelf()
+                        }
                     }
                 }, 900L)
             }
 
-            // Priority 1: Pre-warm top 18 streams + automatically extract exact MPD video durations!
+            // Priority 1: Pre-warm top 36 streams + automatically extract exact MPD video durations!
             launch {
-                KinoParser.prewarmTopMovies(ctx, items, "", limit = 18) { _, _ ->
+                KinoParser.prewarmTopMovies(ctx, items, "", limit = 36) { _, _ ->
                     triggerDurationUiRefresh()
                 }
             }
@@ -2046,9 +2764,14 @@ class MediaHubFragment : Fragment() {
         if (diskCached.isNotEmpty()) {
             tabCache[MediaSourceType.KINO] = diskCached
             if (currentTab == MediaSourceType.KINO) {
-                listAdapter.submit(diskCached)
-                refreshKinoContinueWatching(diskCached)
-                statusText.text = "${diskCached.size} movies ready (Instant Cache)"
+                if (kinoSearchQuery.isNotBlank()) {
+                    filterKinoLibrary(kinoSearchQuery)
+                } else {
+                    listAdapter.submit(diskCached)
+                    refreshKinoContinueWatching(diskCached)
+                    refreshDriveFitShelf()
+                    statusText.text = "${diskCached.size} titles ready"
+                }
             }
             launchKinoPostersAndTitles(ctx, diskCached)
         } else {
@@ -2063,9 +2786,14 @@ class MediaHubFragment : Fragment() {
                 if (items.isNotEmpty()) {
                     tabCache[MediaSourceType.KINO] = items
                     if (currentTab == MediaSourceType.KINO) {
-                        listAdapter.submit(items)
-                        refreshKinoContinueWatching(items)
-                        statusText.text = "${items.size} movies ready (Turbo DASH)"
+                        if (kinoSearchQuery.isNotBlank()) {
+                            filterKinoLibrary(kinoSearchQuery)
+                        } else {
+                            listAdapter.submit(items)
+                            refreshKinoContinueWatching(items)
+                            refreshDriveFitShelf()
+                            statusText.text = "${items.size} titles ready"
+                        }
                     }
                     launchKinoPostersAndTitles(ctx, items)
                 } else if (diskCached.isEmpty()) {
@@ -2083,10 +2811,20 @@ class MediaHubFragment : Fragment() {
 
     private fun handleSearchOrLoad() {
         val query = inputBox.text.toString().trim()
+        if (currentTab == MediaSourceType.KINO) {
+            kinoSearchQuery = query
+            filterKinoLibrary(query)
+            return
+        }
         if (query.isBlank()) return
 
         val activeTab = currentTab
         activePlaylistBrowseId = null
+        if (activeTab == MediaSourceType.YT_MUSIC) {
+            musicShowPlaylistsPanel = false
+            updateMusicModeView()
+        }
+        activePlaylistHeaderRow.isVisible = false
         renderPlaylistChips(activeTab)
         statusText.text = "Searching..."
         feedLoadJob?.cancel()
@@ -2095,7 +2833,7 @@ class MediaHubFragment : Fragment() {
                 val items = when (activeTab) {
                     MediaSourceType.YT_MUSIC -> YtExtractor.search(requireContext(), query, isMusic = true)
                     MediaSourceType.YOUTUBE -> YtExtractor.search(requireContext(), query, isMusic = false)
-                    MediaSourceType.KINO -> KinoParser.loadFromLink(requireContext(), AppConfig.getKinoAlbumUrl(requireContext()))
+                    MediaSourceType.KINO -> emptyList()
                 }
                 if (!isAdded) return@launch
                 tabCache[activeTab] = items
@@ -2113,7 +2851,9 @@ class MediaHubFragment : Fragment() {
 
     private fun loadSquareAlbumArt(thumbUrl: String) {
         if (thumbUrl.isBlank()) {
+            lastMusicArtBmp = null
             musicArt.setImageResource(R.drawable.ic_music_note)
+            if (::compactArt.isInitialized) compactArt.setImageResource(R.drawable.ic_music_note)
             return
         }
         lifecycleScope.launch(Dispatchers.IO) {
@@ -2128,7 +2868,11 @@ class MediaHubFragment : Fragment() {
                     val square = Bitmap.createBitmap(rawBmp, x, y, side, side)
                     if (square != rawBmp) rawBmp.recycle()
                     withContext(Dispatchers.Main) {
-                        if (isAdded) musicArt.setImageBitmap(square)
+                        if (isAdded) {
+                            lastMusicArtBmp = square
+                            musicArt.setImageBitmap(square)
+                            if (::compactArt.isInitialized) compactArt.setImageBitmap(square)
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -2138,16 +2882,61 @@ class MediaHubFragment : Fragment() {
 
     private fun updatePlayerPanelVisibility(animate: Boolean) {
         if (!isAdded || !::mediaRoot.isInitialized) return
-        if (animate && AppConfig.isSmoothAnimations(requireContext())) {
-            TransitionManager.beginDelayedTransition(mediaRoot, AutoTransition().apply { duration = 260L })
+        val ctx = requireContext()
+        if (animate && AppConfig.isSmoothAnimations(ctx)) {
+            TransitionManager.beginDelayedTransition(mediaRoot, AutoTransition().apply { duration = 240L })
         }
         val activeEntry = currentPlayingEntry
         val isMusicTab = (currentTab == MediaSourceType.YT_MUSIC)
-        val showVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
-        val showMusic = playerPanelExpanded && activeEntry != null && activeEntry.sourceType == MediaSourceType.YT_MUSIC && isMusicTab
-        videoContainer.isVisible = showVideo
-        musicControlCard.isVisible = showMusic
-        if (showVideo) {
+        val isYtTab = (currentTab == MediaSourceType.YOUTUBE)
+        val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
+        val wantMusic = playerPanelExpanded && activeEntry != null && activeEntry.sourceType == MediaSourceType.YT_MUSIC && isMusicTab
+
+        if (isFeedCompactMode && (isMusicTab || isYtTab) && !isFullscreen) {
+            videoContainer.isVisible = false
+            musicControlCard.isVisible = false
+            if (wantMusic || (wantVideo && isYtTab)) {
+                compactPlayerCard.isVisible = true
+                compactRestoreChip.isVisible = false
+                compactTitle.text = activeEntry?.title.orEmpty().ifBlank { "Now Playing" }
+                if (::player.isInitialized) {
+                    btnCompactPlayPause.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
+                }
+                val lp = compactThumbSlot.layoutParams as LinearLayout.LayoutParams
+                if (wantVideo && isYtTab) {
+                    lp.width = AppConfig.dp(ctx, 114, false)
+                    lp.height = AppConfig.dp(ctx, 64, false)
+                    compactThumbSlot.layoutParams = lp
+                    compactArt.isVisible = false
+                    ensurePlayerViewHost(compact = true)
+                } else {
+                    ensurePlayerViewHost(compact = false)
+                    lp.width = AppConfig.dp(ctx, 54, false)
+                    lp.height = AppConfig.dp(ctx, 54, false)
+                    compactThumbSlot.layoutParams = lp
+                    compactArt.isVisible = true
+                    if (lastMusicArtBmp != null) {
+                        compactArt.setImageBitmap(lastMusicArtBmp)
+                    } else if (!activeEntry?.thumbUrl.isNullOrBlank()) {
+                        loadThumbIntoView(lifecycleScope, thumbCache, compactArt, activeEntry!!.thumbUrl)
+                    } else {
+                        compactArt.setImageResource(R.drawable.ic_music_note)
+                    }
+                }
+            } else {
+                ensurePlayerViewHost(compact = false)
+                compactPlayerCard.isVisible = false
+                compactRestoreChip.isVisible = true
+            }
+            return
+        }
+
+        ensurePlayerViewHost(compact = false)
+        compactPlayerCard.isVisible = false
+        compactRestoreChip.isVisible = false
+        videoContainer.isVisible = wantVideo
+        musicControlCard.isVisible = wantMusic
+        if (wantVideo) {
             mediaRoot.post { updateVideoContainerAspectHeight() }
         }
     }
@@ -2182,6 +2971,7 @@ class MediaHubFragment : Fragment() {
         statusText.text = "Starting: ${entry.title}$verTag..."
         musicTitle.text = entry.title
         musicArtist.text = entry.subtitle
+        if (::compactTitle.isInitialized) compactTitle.text = entry.title
         if (entry.sourceType == MediaSourceType.YT_MUSIC) loadSquareAlbumArt(entry.thumbUrl)
         if (entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) {
             AppConfig.addMediaHistory(requireContext(), entry)
@@ -2343,6 +3133,10 @@ class MediaHubFragment : Fragment() {
     }
 
     private fun toggleFullscreen() {
+        if (!isFullscreen && isFeedCompactMode) {
+            setFeedCompactMode(false, fromScroll = false)
+        }
+        ensurePlayerViewHost(compact = false)
         val fsContainer = requireActivity().findViewById<FrameLayout>(R.id.fullscreenContainer)
         (videoContainer.parent as? ViewGroup)?.removeView(videoContainer)
         isFullscreen = !isFullscreen
@@ -2544,7 +3338,7 @@ class MediaHubFragment : Fragment() {
                         }
                     }
                 } else {
-                    holder.sub.text = item.subtitle.ifBlank { "Hindi • DASH" }
+                    holder.sub.text = item.subtitle.ifBlank { "Kino" }
                     holder.sub.setTextColor(0xFFCBD5E1.toInt())
                     holder.progBar?.visibility = View.GONE
                 }

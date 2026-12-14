@@ -111,7 +111,10 @@ object KinoParser {
 
     private fun extractMpdDurationMs(xml: String): Long {
         val attr = Regex("mediaPresentationDuration\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-            .find(xml)?.groupValues?.getOrNull(1) ?: return 0L
+            .find(xml)?.groupValues?.getOrNull(1)
+            ?: Regex("<Period[^>]*\\bduration\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                .find(xml)?.groupValues?.getOrNull(1)
+            ?: return 0L
         return parseIso8601DurationMs(attr)
     }
 
@@ -452,7 +455,7 @@ object KinoParser {
                 val durPrefix = if (durLabel.isNotBlank()) "$durLabel • " else ""
                 "${durPrefix}${versions.size} Formats • ${versions.joinToString(" / ") { it.qualityLabel.substringBefore(" ") }.take(24)}"
             } else {
-                if (durLabel.isNotBlank()) "${primary.first.qualityLabel} • $durLabel" else "${primary.first.qualityLabel} • Hindi DASH"
+                if (durLabel.isNotBlank()) "${primary.first.qualityLabel} • $durLabel" else primary.first.qualityLabel
             }
 
             mergedItems.add(
@@ -820,7 +823,7 @@ object KinoParser {
                 rawList.add(
                     MediaEntry(
                         title = finalTitle,
-                        subtitle = "Kino Turbo • Hindi Priority",
+                        subtitle = "Hindi Priority",
                         url = o.optString("u"),
                         sourceType = MediaSourceType.KINO,
                         thumbUrl = o.optString("th"),
@@ -902,7 +905,8 @@ object KinoParser {
             val savedDur = AppConfig.getKinoCachedDurationMs(ctx, baseUrl)
             // Extract video duration in ms embedded near Google Photos video metadata block when present
             val inlineDur = if (savedDur >= 30_000L) savedDur else {
-                val dMatch = Regex("\\[\\d{3,4},\\s*\\d{3,4}\\],\\s*(\\d{5,8})\\b").find(window)
+                val dMatch = Regex("\"76647426\"\\s*:\\s*\\[(\\d{5,8})\\b").find(window)
+                    ?: Regex("\\[\\d{3,4},\\s*\\d{3,4}\\],\\s*(\\d{5,8})\\b").find(window)
                     ?: Regex("\"video/[a-z0-9+.-]+\"[^\\]]{0,120},(\\d{5,8})\\b", RegexOption.IGNORE_CASE).find(window)
                 val parsed = dMatch?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
                 if (parsed in 60_000L..21_600_000L) {
@@ -914,7 +918,7 @@ object KinoParser {
             rawResults.add(
                 MediaEntry(
                     title = finalTitle,
-                    subtitle = "Kino Turbo • Hindi Priority",
+                    subtitle = "Hindi Priority",
                     url = directVideo ?: "$baseUrl=m37",
                     sourceType = MediaSourceType.KINO,
                     thumbUrl = "$baseUrl=w480-h720-no",
@@ -933,10 +937,10 @@ object KinoParser {
         ctx: Context,
         entries: List<MediaEntry>,
         cookie: String = "",
-        limit: Int = 18,
+        limit: Int = 36,
         onDurationDiscovered: ((baseKey: String, durMs: Long) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
-        val sem = Semaphore(3)
+        val sem = Semaphore(4)
         val flatTargets = flattenAllKinoItems(entries).take(limit)
         coroutineScope {
             flatTargets.forEach { entry ->

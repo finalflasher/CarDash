@@ -1948,6 +1948,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         } else {
             mapView.overlayManager.tilesOverlay.setColorFilter(null)
         }
+        if (webMapView != null && activeProvider == MapProvider.OPEN_FREE_MAP) {
+            webMapView?.evaluateJavascript("window.setMapDarkTheme && window.setMapDarkTheme($dark);", null)
+        }
         updateHorizonFadeGradient()
     }
 
@@ -1982,6 +1985,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             <body>
               <div id="map"></div>
               <script>
+                let currentDarkStyle = $dark;
                 const map = new maplibregl.Map({
                   container: 'map',
                   style: '$styleUrl',
@@ -1994,33 +1998,61 @@ class OsmMapFragment : Fragment(), LocationListener {
                 });
 
                 let destMarker = null;
+                let destCoord = $initDestJs;
                 let lastLat = $currentLat, lastLon = $currentLon, lastBearing = $currentBearing;
                 let presetZoom = $initZoom, presetPitch = $initPitch;
                 let userExploring = false, relockTimer = null;
                 let trafficVisible = $trafficOn;
                 let pendingRouteGeoJson = $initRouteJson;
-                const initDestCoord = $initDestJs;
 
-                // ---- Vektor 3D WebGL Car Engine (Locked to Road Ground Plane & Real Meter Scale!) ----
-                let carMeshData = null; // Float32Array interleaved [x,y,z, nx,ny,nz, r,g,b, emissive]
-                let carVertCount = 0;
+                // ---- Vektor v3.1.0 Float64-Precision 3D WebGL Car Engine ----
+                // Computes MVP = ProjMatrix * ModelMatrix in 64-bit IEEE-754 double on CPU
+                // before uploading u_mvp, completely eliminating float32 Mercator vertex snapping/glitching!
+                let carBodyData = null;
+                let carBodyVertCount = 0;
+                let carShadowData = null;
+                let carShadowVertCount = 0;
                 let carMeshDirty = true;
+
+                function mat4Mul64(a, b) {
+                  const out = new Float64Array(16);
+                  for (let col = 0; col < 4; col++) {
+                    const c4 = col * 4;
+                    const b0 = b[c4], b1 = b[c4 + 1], b2 = b[c4 + 2], b3 = b[c4 + 3];
+                    out[c4]     = a[0]*b0 + a[4]*b1 + a[8]*b2  + a[12]*b3;
+                    out[c4 + 1] = a[1]*b0 + a[5]*b1 + a[9]*b2  + a[13]*b3;
+                    out[c4 + 2] = a[2]*b0 + a[6]*b1 + a[10]*b2 + a[14]*b3;
+                    out[c4 + 3] = a[3]*b0 + a[7]*b1 + a[11]*b2 + a[15]*b3;
+                  }
+                  return out;
+                }
+
+                function buildShadowQuad(halfW, halfL) {
+                  const sw = halfW * 1.12, sl = halfL * 1.08;
+                  const y = 0.025;
+                  const pts = [
+                    [-sw, y, -sl], [sw, y, -sl], [sw, y, sl],
+                    [-sw, y, -sl], [sw, y, sl], [-sw, y, sl]
+                  ];
+                  const out = new Float32Array(pts.length * 10);
+                  let o = 0;
+                  for (const pt of pts) {
+                    out[o++]=pt[0]; out[o++]=pt[1]; out[o++]=pt[2];
+                    out[o++]=0; out[o++]=1; out[o++]=0;
+                    out[o++]=0.02; out[o++]=0.04; out[o++]=0.08; out[o++]=1.0;
+                  }
+                  return { data: out, count: pts.length };
+                }
 
                 function buildArrowTriangles(paintRgb, isStock) {
                   const cr = isStock ? 0.22 : paintRgb[0] / 255;
                   const cg = isStock ? 0.74 : paintRgb[1] / 255;
                   const cb = isStock ? 0.97 : paintRgb[2] / 255;
                   const tris = [
-                    // Nose -> Left -> Top Crest
-                    [[0,0.08,1.5], [-1.05,0.08,-1.1], [0,0.48,0.1], [cr,cg,cb,0]],
-                    // Nose -> Top Crest -> Right
-                    [[0,0.08,1.5], [0,0.48,0.1], [1.05,0.08,-1.1], [cr,cg,cb,0]],
-                    // Left -> Rear Notch -> Top Crest
-                    [[-1.05,0.08,-1.1], [0,0.10,-0.45], [0,0.48,0.1], [cr*0.72,cg*0.72,cb*0.72,0]],
-                    // Rear Notch -> Right -> Top Crest
-                    [[0,0.10,-0.45], [1.05,0.08,-1.1], [0,0.48,0.1], [cr*0.72,cg*0.72,cb*0.72,0]],
-                    // Ground contact shadow
-                    [[-1.15,0.02,-1.15], [1.15,0.02,-1.15], [0,0.02,1.58], [0.03,0.05,0.1,1]]
+                    [[0,0.12,1.65], [-1.10,0.12,-1.15], [0,0.58,0.10], [cr,cg,cb,0]],
+                    [[0,0.12,1.65], [0,0.58,0.10], [1.10,0.12,-1.15], [cr,cg,cb,0]],
+                    [[-1.10,0.12,-1.15], [0,0.14,-0.48], [0,0.58,0.10], [cr*0.72,cg*0.72,cb*0.72,0]],
+                    [[0,0.14,-0.48], [1.10,0.12,-1.15], [0,0.58,0.10], [cr*0.72,cg*0.72,cb*0.72,0]]
                   ];
                   const out = new Float32Array(tris.length * 3 * 10);
                   let o = 0;
@@ -2031,14 +2063,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                     let nx = uy*vz - uz*vy, ny = uz*vx - ux*vz, nz = ux*vy - uy*vx;
                     const nl = Math.hypot(nx, ny, nz) || 1;
                     nx /= nl; ny /= nl; nz /= nl;
-                    if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
                     for (const pt of [a, b, c]) {
                       out[o++]=pt[0]; out[o++]=pt[1]; out[o++]=pt[2];
                       out[o++]=nx; out[o++]=ny; out[o++]=nz;
                       out[o++]=col[0]; out[o++]=col[1]; out[o++]=col[2]; out[o++]=col[3];
                     }
                   }
-                  return { data: out, count: tris.length * 3 };
+                  const sh = buildShadowQuad(1.10, 1.55);
+                  return { bodyData: out, bodyCount: tris.length * 3, shadowData: sh.data, shadowCount: sh.count };
                 }
 
                 function decodeVmeshBase64(b64, paintRgb, isStock) {
@@ -2054,29 +2086,18 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
                     const vc = dv.getUint16(4, true);
                     const tc = dv.getUint16(6, true);
-                    const halfW = dv.getFloat32(8, true) || 0.65;
-                    const halfL = dv.getFloat32(12, true) || 1.45;
+                    const halfW = dv.getFloat32(8, true) || 0.90;
+                    const halfL = dv.getFloat32(12, true) || 2.05;
                     const scale = 3.2 / 32767.0;
                     const vx = new Float32Array(vc), vy = new Float32Array(vc), vz = new Float32Array(vc);
                     let off = 48;
                     for (let i = 0; i < vc; i++) {
                       vx[i] = dv.getInt16(off, true) * scale; off += 2;
-                      vy[i] = dv.getInt16(off, true) * scale; off += 2;
+                      vy[i] = dv.getInt16(off, true) * scale + 0.05; off += 2;
                       vz[i] = dv.getInt16(off, true) * scale; off += 2;
                     }
-                    // +2 triangles for soft ground contact shadow quad right under tires
-                    const out = new Float32Array((tc + 2) * 3 * 10);
+                    const out = new Float32Array(tc * 3 * 10);
                     let o = 0;
-                    const sw = halfW * 1.12, sl = halfL * 1.06;
-                    const shQuad = [
-                      [-sw, 0.02, -sl], [sw, 0.02, -sl], [sw, 0.02, sl],
-                      [-sw, 0.02, -sl], [sw, 0.02, sl], [-sw, 0.02, sl]
-                    ];
-                    for (const pt of shQuad) {
-                      out[o++]=pt[0]; out[o++]=pt[1]; out[o++]=pt[2];
-                      out[o++]=0; out[o++]=1; out[o++]=0;
-                      out[o++]=0.04; out[o++]=0.06; out[o++]=0.10; out[o++]=0.85;
-                    }
                     const pr = paintRgb[0] / 255, pg = paintRgb[1] / 255, pb = paintRgb[2] / 255;
                     for (let t = 0; t < tc; t++) {
                       const i0 = dv.getUint16(off, true);
@@ -2100,12 +2121,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                       let nx = uy*wz - uz*wy, ny = uz*wx - ux*wz, nz = ux*wy - uy*wx;
                       const nl = Math.hypot(nx, ny, nz) || 1;
                       nx /= nl; ny /= nl; nz /= nl;
-                      if (ny < -0.15) { nx = -nx; ny = -ny; nz = -nz; }
                       out[o++]=x0; out[o++]=y0; out[o++]=z0; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
                       out[o++]=x1; out[o++]=y1; out[o++]=z1; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
                       out[o++]=x2; out[o++]=y2; out[o++]=z2; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
                     }
-                    return { data: out, count: (tc + 2) * 3 };
+                    const sh = buildShadowQuad(halfW, halfL);
+                    return { bodyData: out, bodyCount: tc * 3, shadowData: sh.data, shadowCount: sh.count };
                   } catch (e) {
                     return buildArrowTriangles(paintRgb, isStock);
                   }
@@ -2113,8 +2134,10 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                 window.setCarMesh = function(b64, paintRgb, isStock) {
                   const res = decodeVmeshBase64(b64, paintRgb, isStock);
-                  carMeshData = res.data;
-                  carVertCount = res.count;
+                  carBodyData = res.bodyData;
+                  carBodyVertCount = res.bodyCount;
+                  carShadowData = res.shadowData;
+                  carShadowVertCount = res.shadowCount;
                   carMeshDirty = true;
                   map.triggerRepaint();
                 };
@@ -2126,32 +2149,38 @@ class OsmMapFragment : Fragment(), LocationListener {
                   renderingMode: '3d',
                   onAdd: function(mapInst, gl) {
                     const vs = `
+                      precision highp float;
                       attribute vec3 a_pos;
                       attribute vec3 a_norm;
                       attribute vec3 a_col;
                       attribute float a_em;
-                      uniform mat4 u_matrix;
-                      uniform vec3 u_merc;
-                      uniform float u_scale;
-                      uniform float u_sin;
-                      uniform float u_cos;
+                      uniform mat4 u_mvp;
+                      varying vec3 v_norm;
                       varying vec3 v_col;
+                      varying float v_em;
                       void main() {
-                        float mx = u_merc.x + (a_pos.x * u_cos + a_pos.z * u_sin) * u_scale;
-                        float my = u_merc.y + (a_pos.x * u_sin - a_pos.z * u_cos) * u_scale;
-                        float mz = u_merc.z + a_pos.y * u_scale;
-                        gl_Position = u_matrix * vec4(mx, my, mz, 1.0);
-                        vec3 lightDir = normalize(vec3(0.45, 0.82, 0.35));
-                        float diff = max(dot(normalize(a_norm), lightDir), 0.0);
-                        float shade = mix(0.48 + 0.58 * diff, 1.0, a_em);
-                        v_col = min(a_col * shade, vec3(1.0));
+                        gl_Position = u_mvp * vec4(a_pos, 1.0);
+                        v_norm = a_norm;
+                        v_col = a_col;
+                        v_em = a_em;
                       }
                     `;
                     const fs = `
-                      precision mediump float;
+                      precision highp float;
+                      uniform float u_alpha;
+                      varying vec3 v_norm;
                       varying vec3 v_col;
+                      varying float v_em;
                       void main() {
-                        gl_FragColor = vec4(v_col, 1.0);
+                        vec3 n = normalize(v_norm);
+                        if (!gl_FrontFacing) n = -n;
+                        vec3 sunDir = normalize(vec3(0.38, 0.85, -0.36));
+                        vec3 rimDir = normalize(vec3(-0.45, 0.42, 0.72));
+                        float diff = max(dot(n, sunDir), 0.0);
+                        float rim = max(dot(n, rimDir), 0.0) * 0.22;
+                        float hemi = 0.50 + 0.14 * max(n.y, 0.0);
+                        float shade = mix(hemi + 0.50 * diff + rim, 1.0, v_em);
+                        gl_FragColor = vec4(min(v_col * shade, vec3(1.0)), u_alpha);
                       }
                     `;
                     function comp(type, src) {
@@ -2168,35 +2197,29 @@ class OsmMapFragment : Fragment(), LocationListener {
                     this.aNorm = gl.getAttribLocation(this.program, 'a_norm');
                     this.aCol = gl.getAttribLocation(this.program, 'a_col');
                     this.aEm = gl.getAttribLocation(this.program, 'a_em');
-                    this.uMatrix = gl.getUniformLocation(this.program, 'u_matrix');
-                    this.uMerc = gl.getUniformLocation(this.program, 'u_merc');
-                    this.uScale = gl.getUniformLocation(this.program, 'u_scale');
-                    this.uSin = gl.getUniformLocation(this.program, 'u_sin');
-                    this.uCos = gl.getUniformLocation(this.program, 'u_cos');
-                    this.vbo = gl.createBuffer();
+                    this.uMvp = gl.getUniformLocation(this.program, 'u_mvp');
+                    this.uAlpha = gl.getUniformLocation(this.program, 'u_alpha');
+                    this.bodyVbo = gl.createBuffer();
+                    this.shadowVbo = gl.createBuffer();
+                    this.hasVao = (typeof gl.createVertexArray === 'function');
+                    this.bodyVao = this.hasVao ? gl.createVertexArray() : null;
+                    this.shadowVao = this.hasVao ? gl.createVertexArray() : null;
+                    // Force fresh GPU buffer upload whenever style.load re-adds this layer!
+                    carMeshDirty = true;
                   },
-                  render: function(gl, matrix) {
-                    if (!this.program || !carMeshData || carVertCount <= 0) return;
-                    if (carMeshDirty) {
-                      gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-                      gl.bufferData(gl.ARRAY_BUFFER, carMeshData, gl.STATIC_DRAW);
-                      carMeshDirty = false;
+                  onRemove: function(mapInst, gl) {
+                    if (this.hasVao) {
+                      if (this.bodyVao) gl.deleteVertexArray(this.bodyVao);
+                      if (this.shadowVao) gl.deleteVertexArray(this.shadowVao);
                     }
-                    const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
-                    // Real road-width car scale: 1.62x model units = ~4.7m length x ~2.05m lane width!
-                    // Grows/shrinks 1-to-1 with real road width across EVERY zoom level!
-                    const worldScale = merc.meterInMercatorCoordinateUnits() * 1.62;
-                    const rad = lastBearing * Math.PI / 180.0;
-
-                    gl.useProgram(this.program);
-                    gl.uniformMatrix4fv(this.uMatrix, false, matrix);
-                    gl.uniform3f(this.uMerc, merc.x, merc.y, merc.z);
-                    gl.uniform1f(this.uScale, worldScale);
-                    gl.uniform1f(this.uSin, Math.sin(rad));
-                    gl.uniform1f(this.uCos, Math.cos(rad));
-
-                    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+                    if (this.bodyVbo) gl.deleteBuffer(this.bodyVbo);
+                    if (this.shadowVbo) gl.deleteBuffer(this.shadowVbo);
+                    if (this.program) gl.deleteProgram(this.program);
+                    this.program = null;
+                  },
+                  bindAttrs: function(gl, vbo) {
                     const stride = 10 * 4;
+                    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
                     gl.enableVertexAttribArray(this.aPos);
                     gl.vertexAttribPointer(this.aPos, 3, gl.FLOAT, false, stride, 0);
                     gl.enableVertexAttribArray(this.aNorm);
@@ -2205,18 +2228,84 @@ class OsmMapFragment : Fragment(), LocationListener {
                     gl.vertexAttribPointer(this.aCol, 3, gl.FLOAT, false, stride, 6 * 4);
                     gl.enableVertexAttribArray(this.aEm);
                     gl.vertexAttribPointer(this.aEm, 1, gl.FLOAT, false, stride, 9 * 4);
+                  },
+                  render: function(gl, matrix) {
+                    if (!this.program || !carBodyData || carBodyVertCount <= 0) return;
+                    const projMat = (matrix && matrix.defaultProjectionData && matrix.defaultProjectionData.mainMatrix)
+                      ? matrix.defaultProjectionData.mainMatrix
+                      : matrix;
+                    if (!projMat || projMat.length < 16) return;
+
+                    if (carMeshDirty) {
+                      if (this.hasVao) gl.bindVertexArray(this.bodyVao);
+                      gl.bindBuffer(gl.ARRAY_BUFFER, this.bodyVbo);
+                      gl.bufferData(gl.ARRAY_BUFFER, carBodyData, gl.STATIC_DRAW);
+                      if (this.hasVao) this.bindAttrs(gl, this.bodyVbo);
+
+                      if (carShadowData && carShadowVertCount > 0) {
+                        if (this.hasVao) gl.bindVertexArray(this.shadowVao);
+                        gl.bindBuffer(gl.ARRAY_BUFFER, this.shadowVbo);
+                        gl.bufferData(gl.ARRAY_BUFFER, carShadowData, gl.STATIC_DRAW);
+                        if (this.hasVao) this.bindAttrs(gl, this.shadowVbo);
+                      }
+                      if (this.hasVao) gl.bindVertexArray(null);
+                      carMeshDirty = false;
+                    }
+
+                    const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
+                    // .vmesh assets are in exact real meters (~4.2m long x ~1.9m wide); 1.15x = true road-lane proportion at EVERY zoom!
+                    const s = merc.meterInMercatorCoordinateUnits() * 1.15;
+                    const rad = lastBearing * Math.PI / 180.0;
+                    const cs = Math.cos(rad) * s;
+                    const sn = Math.sin(rad) * s;
+                    const modelMat64 = new Float64Array([
+                      cs,  sn,  0,   0,
+                      0,   0,   s,   0,
+                      sn, -cs,  0,   0,
+                      merc.x, merc.y, merc.z, 1
+                    ]);
+                    const mvp32 = new Float32Array(mat4Mul64(projMat, modelMat64));
+
+                    gl.useProgram(this.program);
+                    gl.uniformMatrix4fv(this.uMvp, false, mvp32);
 
                     gl.enable(gl.DEPTH_TEST);
                     gl.depthFunc(gl.LEQUAL);
-                    gl.depthMask(true);
+                    gl.disable(gl.STENCIL_TEST);
                     gl.disable(gl.CULL_FACE);
-                    gl.drawArrays(gl.TRIANGLES, 0, carVertCount);
+
+                    // Pass 1: Soft translucent ground contact shadow under tires
+                    if (carShadowData && carShadowVertCount > 0) {
+                      gl.enable(gl.BLEND);
+                      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                      gl.depthMask(false);
+                      gl.uniform1f(this.uAlpha, 0.42);
+                      if (this.hasVao) {
+                        gl.bindVertexArray(this.shadowVao);
+                      } else {
+                        this.bindAttrs(gl, this.shadowVbo);
+                      }
+                      gl.drawArrays(gl.TRIANGLES, 0, carShadowVertCount);
+                    }
+
+                    // Pass 2: Solid 3D car body mesh with crisp depth buffer & zero jitter
+                    gl.disable(gl.BLEND);
+                    gl.depthMask(true);
+                    gl.uniform1f(this.uAlpha, 1.0);
+                    if (this.hasVao) {
+                      gl.bindVertexArray(this.bodyVao);
+                    } else {
+                      this.bindAttrs(gl, this.bodyVbo);
+                    }
+                    gl.drawArrays(gl.TRIANGLES, 0, carBodyVertCount);
+
+                    if (this.hasVao) gl.bindVertexArray(null);
                     gl.bindBuffer(gl.ARRAY_BUFFER, null);
                   }
                 };
 
-                map.on('style.load', () => {
-                  const layers = map.getStyle().layers || [];
+                function attachCustomLayers() {
+                  const layers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : [];
                   let firstSymbolId = undefined;
                   for (const l of layers) {
                     if (l.type === 'symbol') { firstSymbolId = l.id; break; }
@@ -2252,7 +2341,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       type: 'line',
                       source: 'vektor-route',
                       layout: { 'line-join': 'round', 'line-cap': 'round' },
-                      paint: { 'line-color': '#0f172a', 'line-width': 11, 'line-opacity': 0.85 }
+                      paint: { 'line-color': currentDarkStyle ? '#0f172a' : '#ffffff', 'line-width': 11, 'line-opacity': 0.88 }
                     }, firstSymbolId);
                     map.addLayer({
                       id: 'vektor-route-line',
@@ -2263,15 +2352,32 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }, firstSymbolId);
                   }
 
-                  // 3. Road-Plane 3D WebGL Car Layer
+                  // 3. Road-Plane 3D WebGL Car Layer (Float64 MVP)
                   if (!map.getLayer('vektor-car-3d')) {
                     map.addLayer(car3DLayer);
                   }
 
-                  if (initDestCoord) {
-                    destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(initDestCoord).addTo(map);
+                  if (destCoord && !destMarker) {
+                    destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(destCoord).addTo(map);
                   }
-                });
+                }
+
+                map.on('style.load', attachCustomLayers);
+
+                window.setMapDarkTheme = function(isDark) {
+                  const wantDark = !!isDark;
+                  if (wantDark === currentDarkStyle) return;
+                  currentDarkStyle = wantDark;
+                  const bg = wantDark ? '#0b1120' : '#e2e8f0';
+                  document.documentElement.style.background = bg;
+                  document.body.style.background = bg;
+                  const el = document.getElementById('map');
+                  if (el) el.style.background = bg;
+                  const nextUrl = wantDark
+                    ? 'https://tiles.openfreemap.org/styles/dark'
+                    : 'https://tiles.openfreemap.org/styles/liberty';
+                  map.setStyle(nextUrl);
+                };
 
                 function scheduleRelock() {
                   if (relockTimer) clearTimeout(relockTimer);
@@ -2302,6 +2408,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   pendingRouteGeoJson = { type: 'FeatureCollection', features: [] };
                   const src = map.getSource('vektor-route');
                   if (src) src.setData(pendingRouteGeoJson);
+                  destCoord = null;
                   if (destMarker) { destMarker.remove(); destMarker = null; }
                 };
                 window.applyCamPreset = function(z, p, lat, lon) {
@@ -2321,8 +2428,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                   map.triggerRepaint();
                 };
                 window.flyToDest = function(lat, lon) {
+                  destCoord = [lon, lat];
                   if (destMarker) destMarker.remove();
-                  destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat([lon, lat]).addTo(map);
+                  destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(destCoord).addTo(map);
                   map.flyTo({ center: [lon, lat], zoom: 16.5, pitch: 50, duration: 900 });
                 };
               </script>
