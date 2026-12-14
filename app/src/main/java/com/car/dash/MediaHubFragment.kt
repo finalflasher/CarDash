@@ -23,6 +23,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
@@ -35,6 +36,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -219,6 +221,10 @@ class MediaHubFragment : Fragment() {
     private var suggestJob: Job? = null
     private var suppressSuggest = false
     private var isFullscreen = false
+    private var lastMediaSplitPct: Float = 50f
+    private var lastIsSplitMode: Boolean = true
+    private var isPanelTheatreMode: Boolean = false
+    private var panelTheatreAnim: ValueAnimator? = null
     private var playerPanelExpanded = false
     private lateinit var btnCollapseVideo: ImageButton
     private lateinit var btnCollapseMusic: ImageButton
@@ -275,11 +281,18 @@ class MediaHubFragment : Fragment() {
                 val totStr = if (player.duration > 0) formatTimeMs(dur) else "--:--"
                 val iconRes = if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media
                 if (musicControlCard.isVisible) {
-                    musicSeek.max = maxSec
-                    musicSeek.progress = posSec
-                    musicTimeCur.text = curStr
-                    musicTimeTotal.text = totStr
-                    btnMusicPlayPause.setImageResource(iconRes)
+                    if (currentPlayingEntry?.sourceType == MediaSourceType.YT_MUSIC) {
+                        musicSeek.max = maxSec
+                        musicSeek.progress = posSec
+                        musicTimeCur.text = curStr
+                        musicTimeTotal.text = totStr
+                        btnMusicPlayPause.setImageResource(iconRes)
+                    } else {
+                        musicSeek.progress = 0
+                        musicTimeCur.text = "0:00"
+                        musicTimeTotal.text = "--:--"
+                        btnMusicPlayPause.setImageResource(R.drawable.ic_media)
+                    }
                 }
                 if (compactPlayerCard.isVisible) {
                     compactSeek.max = maxSec
@@ -834,7 +847,7 @@ class MediaHubFragment : Fragment() {
 
         // Sync Fit, Audio, Version, Fullscreen & Close buttons automatically with ExoPlayer's play/pause & seek bar visibility!
         playerView.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-            setVideoOverlayControlsVisible(visibility == View.VISIBLE, animate = true)
+            setVideoOverlayControlsVisible(visibility == View.VISIBLE && !isPanelTheatreMode, animate = true)
         })
         setVideoOverlayControlsVisible(true, animate = false)
 
@@ -1322,6 +1335,221 @@ class MediaHubFragment : Fragment() {
         uiHandler.postDelayed(hideGestureHudRunnable, 950L)
     }
 
+    fun onMediaSplitWidthChanged(mediaWeightPct: Float, isSplitMode: Boolean) {
+        lastMediaSplitPct = mediaWeightPct
+        lastIsSplitMode = isSplitMode
+        if (!isAdded || !::mediaRoot.isInitialized) return
+        evaluatePanelTheatreMode(animate = true)
+    }
+
+    private fun shouldUsePanelTheatreMode(wantVideoOverride: Boolean? = null): Boolean {
+        if (isFullscreen || !lastIsSplitMode) return false
+        val activeEntry = currentPlayingEntry
+        val hasVideo = wantVideoOverride
+            ?: (playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC)
+        if (!hasVideo) return false
+        return if (isPanelTheatreMode) lastMediaSplitPct > 50.5f else lastMediaSplitPct > 51.0f
+    }
+
+    private fun evaluatePanelTheatreMode(animate: Boolean) {
+        if (!isAdded || !::mediaRoot.isInitialized) return
+        val shouldEnter = shouldUsePanelTheatreMode()
+        if (shouldEnter != isPanelTheatreMode) {
+            setPanelTheatreMode(shouldEnter, animate)
+        }
+    }
+
+    private fun getPanelTheatreChromeViews(): List<View> {
+        if (!::mediaRoot.isInitialized) return emptyList()
+        val out = mutableListOf<View>()
+        for (i in 0 until mediaRoot.childCount) {
+            val child = mediaRoot.getChildAt(i)
+            if (child !== videoContainer) out.add(child)
+        }
+        return out
+    }
+
+    private fun makeTheatreSurfaceBg(ctx: Context, fillColor: Int, strokeColor: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = AppConfig.dp(ctx, 24, false).toFloat()
+            setColor(fillColor)
+            setStroke(AppConfig.dp(ctx, 1, false), strokeColor)
+        }
+    }
+
+    private fun glideVideoVerticallyFrom(oldTop: Int) {
+        if (!isAdded || !::mediaRoot.isInitialized || !::videoContainer.isInitialized || oldTop < 0) return
+        val observer = mediaRoot.viewTreeObserver
+        observer.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (mediaRoot.viewTreeObserver.isAlive) {
+                    mediaRoot.viewTreeObserver.removeOnPreDrawListener(this)
+                }
+                if (!isAdded || !videoContainer.isVisible) return true
+                val dy = (oldTop - videoContainer.top).toFloat()
+                if (abs(dy) > 2f) {
+                    videoContainer.animate().cancel()
+                    videoContainer.translationY = dy
+                    videoContainer.animate()
+                        .translationY(0f)
+                        .setDuration(260L)
+                        .setInterpolator(PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f))
+                        .start()
+                }
+                return true
+            }
+        })
+    }
+
+    private fun setPanelTheatreMode(enter: Boolean, animate: Boolean) {
+        if (!isAdded || !::mediaRoot.isInitialized || !::videoContainer.isInitialized) return
+        panelTheatreAnim?.cancel()
+        panelTheatreAnim = null
+        compactSlideAnim?.cancel()
+        compactSlideAnim = null
+        videoContainer.animate().cancel()
+
+        val chromeViews = getPanelTheatreChromeViews()
+        chromeViews.forEach { it.animate().cancel() }
+
+        isPanelTheatreMode = enter
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val allowAnim = animate && AppConfig.isSmoothAnimations(ctx) && mediaRoot.width > 0
+
+        if (enter) {
+            ensurePlayerViewHost(compact = false)
+            videoContainer.isVisible = true
+            videoContainer.alpha = 1f
+            playerView.controllerAutoShow = false
+            playerView.hideController()
+            setVideoOverlayControlsVisible(false, animate = allowAnim)
+            if (::kinoUpNextCapsule.isInitialized) kinoUpNextCapsule.isVisible = false
+            if (::gestureHudText.isInitialized) gestureHudText.isVisible = false
+
+            fun applyFinalTheatreLayout(oldTop: Int, glide: Boolean) {
+                if (!isAdded || !isPanelTheatreMode) return
+                chromeViews.forEach { v ->
+                    v.isVisible = false
+                    v.alpha = 1f
+                }
+                mediaRoot.gravity = Gravity.CENTER_VERTICAL
+                mediaRoot.setPadding(0, 0, 0, 0)
+                mediaRoot.clipToOutline = true
+                mediaRoot.background = makeTheatreSurfaceBg(ctx, Color.BLACK, Color.TRANSPARENT)
+                videoContainer.background = ColorDrawable(Color.BLACK)
+                updateVideoContainerAspectHeight()
+                if (glide && oldTop >= 0) {
+                    glideVideoVerticallyFrom(oldTop)
+                } else {
+                    videoContainer.translationY = 0f
+                }
+            }
+
+            if (!allowAnim) {
+                applyFinalTheatreLayout(-1, glide = false)
+                return
+            }
+
+            val visibleChrome = chromeViews.filter { it.isVisible }
+            val startPadH = mediaRoot.paddingLeft
+            val startPadV = mediaRoot.paddingTop
+            val argb = ArgbEvaluator()
+            var cancelled = false
+            panelTheatreAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 240L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { anim ->
+                    if (!isAdded) return@addUpdateListener
+                    val t = anim.animatedValue as Float
+                    val inv = 1f - t
+                    val fill = argb.evaluate(t, p.surface, Color.BLACK) as Int
+                    val stroke = argb.evaluate(t, p.outline, Color.TRANSPARENT) as Int
+                    mediaRoot.background = makeTheatreSurfaceBg(ctx, fill, stroke)
+                    val curPadH = (startPadH * inv).roundToInt()
+                    val curPadV = (startPadV * inv).roundToInt()
+                    mediaRoot.setPadding(curPadH, curPadV, curPadH, curPadV)
+                    visibleChrome.forEach { it.alpha = inv }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (panelTheatreAnim === animation) panelTheatreAnim = null
+                        if (cancelled || !isAdded || !isPanelTheatreMode) return
+                        val oldTop = videoContainer.top
+                        applyFinalTheatreLayout(oldTop, glide = true)
+                    }
+                })
+                start()
+            }
+        } else {
+            val oldTop = if (videoContainer.isVisible) videoContainer.top else -1
+            playerView.controllerAutoShow = true
+            mediaRoot.gravity = Gravity.TOP
+            val pad = AppConfig.dp(ctx, 10)
+            val padV = AppConfig.dp(ctx, 8)
+            mediaRoot.setPadding(pad, padV, pad, padV)
+            videoContainer.background = AppConfig.roundedBg(ctx, Color.BLACK, 18)
+
+            tabBar.isVisible = true
+            collapsibleHeaderWrap.isVisible = !isFeedCompactMode
+            collapsibleShelfWrap.isVisible = !isFeedCompactMode
+            if (::kinoBreadcrumbRow.isInitialized) {
+                kinoBreadcrumbRow.isVisible = (currentTab == MediaSourceType.KINO && isKinoDrilledIn())
+            }
+            updateMusicModeView()
+            updatePlayerPanelVisibility(animate = false, syncTheatre = false)
+            if (videoContainer.isVisible) {
+                updateVideoContainerAspectHeight()
+            }
+
+            if (!allowAnim) {
+                mediaRoot.background = AppConfig.surfaceBg(ctx, p, 24)
+                chromeViews.forEach { it.alpha = 1f }
+                videoContainer.translationY = 0f
+                return
+            }
+
+            val visibleChrome = chromeViews.filter { it.isVisible }
+            visibleChrome.forEach { it.alpha = 0f }
+            if (oldTop >= 0 && videoContainer.isVisible) {
+                glideVideoVerticallyFrom(oldTop)
+            } else {
+                videoContainer.translationY = 0f
+            }
+
+            val argb = ArgbEvaluator()
+            var cancelled = false
+            panelTheatreAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 240L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { anim ->
+                    if (!isAdded) return@addUpdateListener
+                    val t = anim.animatedValue as Float
+                    val fill = argb.evaluate(t, Color.BLACK, p.surface) as Int
+                    val stroke = argb.evaluate(t, Color.TRANSPARENT, p.outline) as Int
+                    mediaRoot.background = makeTheatreSurfaceBg(ctx, fill, stroke)
+                    visibleChrome.forEach { it.alpha = t }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (panelTheatreAnim === animation) panelTheatreAnim = null
+                        if (cancelled || !isAdded || isPanelTheatreMode) return
+                        mediaRoot.background = AppConfig.surfaceBg(ctx, p, 24)
+                        chromeViews.forEach { it.alpha = 1f }
+                    }
+                })
+                start()
+            }
+        }
+    }
+
     private fun computeTargetVideoHeightPx(): Int {
         if (!isAdded || !::mediaRoot.isInitialized) return 0
         val panelW = (mediaRoot.width - mediaRoot.paddingLeft - mediaRoot.paddingRight)
@@ -1331,7 +1559,11 @@ class MediaHubFragment : Fragment() {
         val ratio = currentVideoAspectRatio.coerceIn(0.65f, 3.2f)
         val exactH = (panelW.toFloat() / ratio).roundToInt()
         val minH = AppConfig.dp(ctx, 104, false)
-        val maxH = (panelH * 0.62f).roundToInt().coerceAtLeast(minH + 24)
+        val maxH = if (isPanelTheatreMode) {
+            panelH.coerceAtLeast(minH + 24)
+        } else {
+            (panelH * 0.62f).roundToInt().coerceAtLeast(minH + 24)
+        }
         return exactH.coerceIn(minH, maxH)
     }
 
@@ -1342,14 +1574,15 @@ class MediaHubFragment : Fragment() {
         if (panelW <= 0) return
         val ctx = requireContext()
         val targetH = computeTargetVideoHeightPx()
+        val targetBottomMargin = if (isPanelTheatreMode) 0 else AppConfig.dp(ctx, 4, false)
         val lp = videoContainer.layoutParams as? LinearLayout.LayoutParams
-        if (lp == null || lp.height != targetH || lp.weight != 0f) {
+        if (lp == null || lp.height != targetH || lp.weight != 0f || lp.bottomMargin != targetBottomMargin) {
             videoContainer.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 targetH,
                 0f
             ).apply {
-                bottomMargin = AppConfig.dp(ctx, 4, false)
+                bottomMargin = targetBottomMargin
             }
         }
         applyAdaptiveVideoResolutionCap(allowVariantReload = true)
@@ -1860,7 +2093,9 @@ class MediaHubFragment : Fragment() {
             previewMusicEntry = candidate
             musicTitle.text = candidate.title
             musicArtist.text = candidate.subtitle.ifBlank { "Tap Play to start Music Radio" }
-            if (::compactTitle.isInitialized) compactTitle.text = candidate.title
+            if (::compactTitle.isInitialized && (active == null || active.sourceType == MediaSourceType.YT_MUSIC)) {
+                compactTitle.text = candidate.title
+            }
             loadSquareAlbumArt(candidate.thumbUrl)
         } else {
             musicTitle.text = "Tap any song or search"
@@ -1976,8 +2211,13 @@ class MediaHubFragment : Fragment() {
         val btnPadH = AppConfig.dp(ctx, 12)
         val btnPadV = AppConfig.dp(ctx, 4)
 
-        mediaRoot.background = AppConfig.surfaceBg(ctx, p, 24)
-        mediaRoot.setPadding(pad, AppConfig.dp(ctx, 8), pad, AppConfig.dp(ctx, 8))
+        if (isPanelTheatreMode) {
+            mediaRoot.background = makeTheatreSurfaceBg(ctx, Color.BLACK, Color.TRANSPARENT)
+            mediaRoot.setPadding(0, 0, 0, 0)
+        } else {
+            mediaRoot.background = AppConfig.surfaceBg(ctx, p, 24)
+            mediaRoot.setPadding(pad, AppConfig.dp(ctx, 8), pad, AppConfig.dp(ctx, 8))
+        }
 
         listOf(btnMusic, btnYt, btnKino, actionBtn).forEach { b ->
             b.textSize = AppConfig.sp(ctx, 13.5f)
@@ -1998,7 +2238,7 @@ class MediaHubFragment : Fragment() {
         inputBox.textSize = AppConfig.sp(ctx, 14f)
         inputBox.typeface = tf
 
-        videoContainer.background = AppConfig.roundedBg(ctx, Color.BLACK, 18)
+        videoContainer.background = if (isPanelTheatreMode) ColorDrawable(Color.BLACK) else AppConfig.roundedBg(ctx, Color.BLACK, 18)
 
         musicControlCard.background = AppConfig.surfaceBg(ctx, p, 20)
         musicControlCard.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 8))
@@ -2305,7 +2545,7 @@ class MediaHubFragment : Fragment() {
             btnCompactPlayPause.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
         }
         val lp = compactThumbSlot.layoutParams as LinearLayout.LayoutParams
-        if (wantVideo && isYtTab) {
+        if (wantVideo) {
             lp.width = AppConfig.dp(ctx, 114, false)
             lp.height = AppConfig.dp(ctx, 64, false)
             compactThumbSlot.layoutParams = lp
@@ -2328,7 +2568,7 @@ class MediaHubFragment : Fragment() {
     }
 
     private fun setFeedCompactMode(compact: Boolean, fromScroll: Boolean = false) {
-        if (!isAdded || !::mediaRoot.isInitialized) return
+        if (!isAdded || !::mediaRoot.isInitialized || isPanelTheatreMode) return
         val now = System.currentTimeMillis()
         if (fromScroll && now - lastCompactToggleMs < 380L) return
         if (isFeedCompactMode == compact) return
@@ -2344,12 +2584,12 @@ class MediaHubFragment : Fragment() {
         val isYtTab = (currentTab == MediaSourceType.YOUTUBE)
         val isKinoTab = (currentTab == MediaSourceType.KINO)
         val displayMusicEntry = if (activeEntry?.sourceType == MediaSourceType.YT_MUSIC) activeEntry else previewMusicEntry
-        val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
-        val wantMusic = isMusicTab && (playerPanelExpanded || activeEntry?.sourceType == MediaSourceType.YT_MUSIC)
+        val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC
+        val wantMusic = isMusicTab && !wantVideo && (playerPanelExpanded || activeEntry?.sourceType == MediaSourceType.YT_MUSIC)
         val crossTabMusicMini = !isMusicTab && !wantVideo && activeEntry?.sourceType == MediaSourceType.YT_MUSIC
         // On Kino, keep the video window playing smoothly at the top while Search & shelves slide away!
         val keepKinoVideoVisible = isKinoTab && wantVideo
-        val showCompactCard = (!isKinoTab && (wantMusic || (wantVideo && isYtTab))) || crossTabMusicMini
+        val showCompactCard = (!isKinoTab && (wantMusic || wantVideo)) || crossTabMusicMini
         val showRestoreChip = !showCompactCard
 
         val animDurMs = AppConfig.getSwipeAnimDurationMs(ctx)
@@ -2397,7 +2637,7 @@ class MediaHubFragment : Fragment() {
             val startMusicH = if (musicControlCard.isVisible) musicControlCard.height.coerceAtLeast(0) else 0
             val startVidH = if (!keepKinoVideoVisible && videoContainer.isVisible) videoContainer.height.coerceAtLeast(0) else 0
 
-            val shownEntry = if (isMusicTab || crossTabMusicMini) displayMusicEntry else activeEntry
+            val shownEntry = if (wantVideo) activeEntry else if (isMusicTab || crossTabMusicMini) displayMusicEntry else activeEntry
             val alreadyPinnedMusicMini = crossTabMusicMini && compactPlayerCard.isVisible
             if (showCompactCard) {
                 configureCompactMiniBarContent(isMusicTab || crossTabMusicMini, isYtTab, wantVideo, shownEntry)
@@ -2596,7 +2836,7 @@ class MediaHubFragment : Fragment() {
     }
 
     private fun updateMusicModeView() {
-        if (!isAdded || !::musicModeRow.isInitialized) return
+        if (!isAdded || !::musicModeRow.isInitialized || isPanelTheatreMode) return
         musicModeRow.isVisible = false
         activePlaylistHeaderRow.isVisible = false
         val isMusic = (currentTab == MediaSourceType.YT_MUSIC)
@@ -2847,9 +3087,13 @@ class MediaHubFragment : Fragment() {
         if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
         searchBar.isVisible = true
         showTransientStatus(null)
-        btnAudioTrack.isVisible = isKino
-        if (!isKino) btnVersionSwitch.isVisible = false
+        val isPlayingKino = currentPlayingEntry?.sourceType == MediaSourceType.KINO
+        btnAudioTrack.isVisible = isKino || isPlayingKino
+        if (!isKino && !isPlayingKino) btnVersionSwitch.isVisible = false
         if (tab == MediaSourceType.YT_MUSIC) {
+            if (!playerPanelExpanded && currentPlayingEntry != null && currentPlayingEntry?.sourceType != MediaSourceType.YT_MUSIC) {
+                currentPlayingEntry = null
+            }
             playerPanelExpanded = true
             populateDefaultMusicPlayerIfNeeded()
         }
@@ -3098,7 +3342,7 @@ class MediaHubFragment : Fragment() {
         val pos = player.currentPosition
         val rem = dur - pos
 
-        if (isKinoEp && hasNext && player.isPlaying && videoContainer.isVisible &&
+        if (!isPanelTheatreMode && isKinoEp && hasNext && player.isPlaying && videoContainer.isVisible &&
             dur >= 30_000L && rem in 1_000L..15_000L && upNextDismissedForUrl != currentPlayingUrl
         ) {
             val nextEp = currentPlayingList[currentPlayingIndex + 1]
@@ -4046,15 +4290,31 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    private fun updatePlayerPanelVisibility(animate: Boolean) {
+    private fun updatePlayerPanelVisibility(animate: Boolean, syncTheatre: Boolean = true) {
         if (!isAdded || !::mediaRoot.isInitialized) return
         val activeEntry = currentPlayingEntry
         val isMusicTab = (currentTab == MediaSourceType.YT_MUSIC)
         val isYtTab = (currentTab == MediaSourceType.YOUTUBE)
         val displayMusicEntry = if (activeEntry?.sourceType == MediaSourceType.YT_MUSIC) activeEntry else previewMusicEntry
-        val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC && !isMusicTab
-        val wantMusic = isMusicTab && (playerPanelExpanded || activeEntry?.sourceType == MediaSourceType.YT_MUSIC)
+        val wantVideo = playerPanelExpanded && activeEntry != null && activeEntry.sourceType != MediaSourceType.YT_MUSIC
+        val wantMusic = isMusicTab && !wantVideo && (playerPanelExpanded || activeEntry?.sourceType == MediaSourceType.YT_MUSIC)
         val crossTabMusicMini = !isMusicTab && !wantVideo && activeEntry?.sourceType == MediaSourceType.YT_MUSIC
+
+        if (syncTheatre) {
+            val shouldTheatre = shouldUsePanelTheatreMode(wantVideo)
+            if (shouldTheatre != isPanelTheatreMode) {
+                setPanelTheatreMode(shouldTheatre, animate)
+                if (shouldTheatre) return
+            } else if (isPanelTheatreMode) {
+                ensurePlayerViewHost(compact = false)
+                videoContainer.isVisible = true
+                videoContainer.alpha = 1f
+                playerView.hideController()
+                setVideoOverlayControlsVisible(false, animate = false)
+                mediaRoot.post { updateVideoContainerAspectHeight() }
+                return
+            }
+        }
 
         if (isFeedCompactMode && currentTab == MediaSourceType.KINO && !isFullscreen) {
             ensurePlayerViewHost(compact = false)
@@ -4082,12 +4342,12 @@ class MediaHubFragment : Fragment() {
         if (isFeedCompactMode && (isMusicTab || isYtTab) && !isFullscreen) {
             videoContainer.isVisible = false
             musicControlCard.isVisible = false
-            if (wantMusic || crossTabMusicMini || (wantVideo && isYtTab)) {
+            if (wantMusic || crossTabMusicMini || wantVideo) {
                 compactPlayerCard.isVisible = true
                 compactPlayerCard.translationY = 0f
                 setAnimatedHeight(compactPlayerCard, ViewGroup.LayoutParams.WRAP_CONTENT)
                 compactRestoreChip.isVisible = false
-                val shownEntry = if (isMusicTab || crossTabMusicMini) displayMusicEntry else activeEntry
+                val shownEntry = if (wantVideo) activeEntry else if (isMusicTab || crossTabMusicMini) displayMusicEntry else activeEntry
                 configureCompactMiniBarContent(isMusicTab || crossTabMusicMini, isYtTab, wantVideo, shownEntry)
             } else {
                 ensurePlayerViewHost(compact = false)
@@ -4148,7 +4408,12 @@ class MediaHubFragment : Fragment() {
                 videoContainer.alpha = 1f
                 mediaRoot.post { updateVideoContainerAspectHeight() }
             }
-            playerView.showController()
+            if (!isPanelTheatreMode) {
+                playerView.showController()
+            } else {
+                playerView.hideController()
+                setVideoOverlayControlsVisible(false, animate = false)
+            }
         } else {
             videoContainer.isVisible = false
         }
@@ -4188,10 +4453,10 @@ class MediaHubFragment : Fragment() {
 
         val verTag = entry.versions.getOrNull(entry.activeVersionIdx)?.qualityLabel?.let { " [$it]" }.orEmpty()
         showTransientStatus("Starting: ${entry.title}$verTag...")
-        musicTitle.text = entry.title
-        musicArtist.text = entry.subtitle
         if (::compactTitle.isInitialized) compactTitle.text = entry.title
         if (entry.sourceType == MediaSourceType.YT_MUSIC) {
+            musicTitle.text = entry.title
+            musicArtist.text = entry.subtitle
             previewMusicEntry = entry
             loadSquareAlbumArt(entry.thumbUrl)
             populateUpNextMusicQueue(entry)
@@ -4387,6 +4652,9 @@ class MediaHubFragment : Fragment() {
     }
 
     private fun toggleFullscreen() {
+        if (!isFullscreen && isPanelTheatreMode) {
+            setPanelTheatreMode(false, animate = false)
+        }
         if (!isFullscreen && (isFeedCompactMode || compactSlideAnim != null)) {
             isFeedCompactMode = false
             resetCollapsibleWrappersImmediate()
@@ -4411,6 +4679,7 @@ class MediaHubFragment : Fragment() {
             val insertIdx = mediaRoot.indexOfChild(musicControlCard).coerceAtLeast(0)
             mediaRoot.addView(videoContainer, insertIdx, LinearLayout.LayoutParams(-1, AppConfig.dp(requireContext(), 210, false)))
             mediaRoot.post {
+                evaluatePanelTheatreMode(animate = false)
                 updateVideoContainerAspectHeight()
                 applyAdaptiveVideoResolutionCap(allowVariantReload = true)
             }
@@ -4424,6 +4693,8 @@ class MediaHubFragment : Fragment() {
 
     override fun onDestroy() {
         super.onDestroy()
+        panelTheatreAnim?.cancel()
+        panelTheatreAnim = null
         compactSlideAnim?.cancel()
         compactSlideAnim = null
         activePlayJob?.cancel()

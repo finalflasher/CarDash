@@ -87,12 +87,10 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.7.0"
+    const val APP_VERSION = "3.8.0"
     const val CURRENT_CHANGELOG =
-        "• Single Unified Map Engine: Removed Google Road, Google Satellite & osmdroid for a leaner, faster OpenFreeMap experience\n" +
-        "• Performance Mode (2D Top-Down, Default ON): Flat 2D map with zero tilt & lower GPU load; 1-tap 2D/3D switch anytime\n" +
-        "• Liquid Glass Removed: Stripped all blur loops & sliders for snappier rendering\n" +
-        "• Minimalist Modern Material You UI + 6 Color Palettes: Cobalt Blue, Emerald Mint, Sunset Amber, Crimson GT, Violet Dusk & OLED Mono"
+        "• Music Tab Active Video Playback Fix: Active YouTube or Kino videos stay playing live inside the video window when switching to the Music tab (no frozen music thumbnail), and switch cleanly back to the Music player card the moment you pick or search a song\n" +
+        "• Media Panel Dim-to-Black Theatre Mode (>50% Split Swipe): Dragging the split divider past half screen smoothly fades all surrounding media UI and video controls to pure black and vertically centers the video while the Map keeps running normally beside it"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"

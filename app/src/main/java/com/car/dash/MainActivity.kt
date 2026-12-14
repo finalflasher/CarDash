@@ -184,6 +184,7 @@ class MainActivity : AppCompatActivity() {
             divider.isVisible = false
             (panelA.layoutParams as LinearLayout.LayoutParams).weight = 100f
             splitRoot.requestLayout()
+            notifyMediaPanelSplitState()
             refreshMiniPlayerVisibility()
             resetDockTimer()
         }
@@ -194,6 +195,7 @@ class MainActivity : AppCompatActivity() {
             divider.isVisible = false
             (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f
             splitRoot.requestLayout()
+            notifyMediaPanelSplitState()
             refreshMiniPlayerVisibility()
             resetDockTimer()
         }
@@ -366,6 +368,18 @@ class MainActivity : AppCompatActivity() {
         (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f - leftWeight
         splitRoot.requestLayout()
         (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.refreshMap()
+        notifyMediaPanelSplitState()
+    }
+
+    private fun notifyMediaPanelSplitState() {
+        val isSplit = panelA.isVisible && panelB.isVisible
+        val mediaPct = when {
+            isSplit -> 100f - leftWeight
+            panelB.isVisible -> 100f
+            else -> 0f
+        }
+        (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)
+            ?.onMediaSplitWidthChanged(mediaPct, isSplit)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
