@@ -1,6 +1,8 @@
 package com.car.dash
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -236,6 +238,9 @@ class MainActivity : AppCompatActivity() {
         var dividerDownX = 0f
         var dividerMoved = false
         var dividerDoubleTapped = false
+        var lastDragLayoutMs = 0L
+        var lastAppliedDragWeight = leftWeight
+        val splitLocBuf = IntArray(2)
         val dividerGesture = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -251,24 +256,33 @@ class MainActivity : AppCompatActivity() {
                     dividerDownX = ev.rawX
                     dividerMoved = false
                     dividerDoubleTapped = false
+                    splitRoot.getLocationOnScreen(splitLocBuf)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (!dividerDoubleTapped && splitRoot.width > 0) {
                         if (!dividerMoved && kotlin.math.abs(ev.rawX - dividerDownX) > dividerTouchSlop) {
                             dividerMoved = true
+                            lastAppliedDragWeight = leftWeight
+                            (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setPanelResizing(true)
                         }
                         if (dividerMoved) {
-                            val loc = IntArray(2)
-                            splitRoot.getLocationOnScreen(loc)
-                            val relX = (ev.rawX - loc[0]).coerceIn(0f, splitRoot.width.toFloat())
+                            val relX = (ev.rawX - splitLocBuf[0]).coerceIn(0f, splitRoot.width.toFloat())
                             val rawPct = (relX / splitRoot.width.toFloat()) * 100f
-                            leftWeight = (if (panelsSwapped) 100f - rawPct else rawPct).coerceIn(25f, 75f)
-                            applySplitState()
+                            val nextWeight = (if (panelsSwapped) 100f - rawPct else rawPct).coerceIn(25f, 75f)
+                            leftWeight = nextWeight
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (kotlin.math.abs(nextWeight - lastAppliedDragWeight) >= 0.8f && (now - lastDragLayoutMs) >= 32L) {
+                                lastDragLayoutMs = now
+                                lastAppliedDragWeight = nextWeight
+                                applySplitState(deferHeavyRefresh = true)
+                            }
                         }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dividerMoved) {
+                        applySplitState(deferHeavyRefresh = false)
+                        (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setPanelResizing(false)
                         AppConfig.setSplitWeight(this, leftWeight)
                     }
                     dividerMoved = false
@@ -285,11 +299,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun updateMiniPlayer(title: String, isPlaying: Boolean, hasMedia: Boolean) {
+        if (title == lastMiniTitle && isPlaying == lastMiniPlaying && hasMedia == lastMiniHasMedia) return
+        val titleChanged = title != lastMiniTitle
+        val playChanged = isPlaying != lastMiniPlaying
         lastMiniTitle = title
         lastMiniPlaying = isPlaying
         lastMiniHasMedia = hasMedia
-        miniPlayerTitle.text = title.ifBlank { "Now Playing" }
-        btnMiniPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
+        if (titleChanged) miniPlayerTitle.text = title.ifBlank { "Now Playing" }
+        if (playChanged) btnMiniPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
         refreshMiniPlayerVisibility()
     }
 
@@ -338,8 +355,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setPanelResizing(true)
         dockAnimator = ValueAnimator.ofInt(startWidth, targetWidth).apply {
-            duration = 250L
+            duration = 220L
             interpolator = FastOutSlowInInterpolator()
             addUpdateListener { anim ->
                 val w = anim.animatedValue as Int
@@ -348,6 +366,14 @@ class MainActivity : AppCompatActivity() {
                 leftDock.layoutParams = lp
                 if (w == 0 && !open) edgePill.isVisible = true
             }
+            addListener(object : AnimatorListenerAdapter() {
+                private fun finish() {
+                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.refreshMap()
+                    (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setPanelResizing(false)
+                }
+                override fun onAnimationEnd(animation: Animator) = finish()
+                override fun onAnimationCancel(animation: Animator) = finish()
+            })
             start()
         }
     }
@@ -371,12 +397,17 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
-    private fun applySplitState() {
-        splitRoot.layoutDirection = if (panelsSwapped) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+    private fun applySplitState(deferHeavyRefresh: Boolean = false) {
+        val wantDir = if (panelsSwapped) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        if (splitRoot.layoutDirection != wantDir) {
+            splitRoot.layoutDirection = wantDir
+        }
         (panelA.layoutParams as LinearLayout.LayoutParams).weight = leftWeight
         (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f - leftWeight
         splitRoot.requestLayout()
-        (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.refreshMap()
+        if (!deferHeavyRefresh) {
+            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.refreshMap()
+        }
         notifyMediaPanelSplitState()
     }
 

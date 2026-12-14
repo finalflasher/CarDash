@@ -190,6 +190,23 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var hazardOsmJob: Job? = null
     private var cngSearchJob: Job? = null
     private var suppressSearchWatch = false
+    private var lastGpsDotColor: Int = 0
+    private var lastGpsBadgeText: String = ""
+    private var lastGpsBadgeVisible: Boolean = true
+    private var lastGpsBadgeColor: Int = 0
+    private var lastSavedLocMs: Long = 0L
+    private var lastSavedLocLat: Double = Double.NaN
+    private var lastSavedLocLon: Double = Double.NaN
+    private var lastJsCarPushMs: Long = 0L
+    private var lastJsCarLat: Double = Double.NaN
+    private var lastJsCarLon: Double = Double.NaN
+    private var lastJsCarBearing: Float = -999f
+    private var lastJsCarZoom: Double = -1.0
+    private val mapResizeDebouncedRunnable = Runnable {
+        if (isAdded) {
+            webMapView?.evaluateJavascript("window.triggerResize && window.triggerResize();", null)
+        }
+    }
 
     // Turn-by-Turn Navigation + TTS + Auto-Reroute + Camera Presets
     private var tts: TextToSpeech? = null
@@ -1605,6 +1622,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                   pitchWithRotate: ${!perfMode},
                   bearing: $currentBearing,
                   maxZoom: 22.0,
+                  maxTileCacheSize: 28,
+                  pixelRatio: Math.min(window.devicePixelRatio || 1, perfMode2D ? 1.5 : 2.0),
                   fadeDuration: ${if (perfMode) 0 else 200},
                   antialias: $initAntialias,
                   attributionControl: false
@@ -2981,11 +3000,28 @@ class OsmMapFragment : Fragment(), LocationListener {
     // ==================== STRICT HARDWARE + iPHONE NMEA GPS ENGINE ====================
 
     private fun setGpsDotColor(col: Int) {
-        if (!::gpsStatusDot.isInitialized) return
+        if (!::gpsStatusDot.isInitialized || lastGpsDotColor == col) return
+        lastGpsDotColor = col
         gpsStatusDot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(col)
         }
+    }
+
+    private fun applyGpsBadgeState(text: String, visible: Boolean, dotCol: Int, textCol: Int = 0) {
+        if (text != lastGpsBadgeText) {
+            lastGpsBadgeText = text
+            gpsBadge.text = text
+        }
+        if (textCol != 0 && textCol != lastGpsBadgeColor) {
+            lastGpsBadgeColor = textCol
+            gpsBadge.setTextColor(textCol)
+        }
+        if (visible != lastGpsBadgeVisible || gpsBadge.isVisible != visible) {
+            lastGpsBadgeVisible = visible
+            gpsBadge.isVisible = visible
+        }
+        setGpsDotColor(dotCol)
     }
 
     private fun updateGpsBadgeUi() {
@@ -2998,34 +3034,23 @@ class OsmMapFragment : Fragment(), LocationListener {
         val hasFreshNet = (now - lastNonHwGpsMs) < 30_000L
         when {
             hasFreshNmea -> {
-                gpsBadge.text = "iPhone NMEA"
-                gpsBadge.isVisible = false
-                setGpsDotColor(0xFF22C55E.toInt())
+                applyGpsBadgeState("iPhone NMEA", visible = false, dotCol = 0xFF22C55E.toInt())
             }
             !locEnabled -> {
-                gpsBadge.text = "Location OFF • Tap"
-                gpsBadge.setTextColor(0xFFEF4444.toInt())
-                gpsBadge.isVisible = true
-                setGpsDotColor(0xFFEF4444.toInt())
+                applyGpsBadgeState("Location OFF • Tap", visible = true, dotCol = 0xFFEF4444.toInt(), textCol = 0xFFEF4444.toInt())
             }
             hasFreshHwGps -> {
                 val accStr = if (lastGpsAccuracyM < 200f) "${lastGpsAccuracyM.roundToInt()}m" else ""
                 val satStr = if (gnssSatUsed > 0) "${gnssSatUsed} sat" else accStr
-                gpsBadge.text = if (satStr.isNotBlank()) "GPS • $satStr" else "GPS Lock"
-                gpsBadge.isVisible = false
-                setGpsDotColor(0xFF22C55E.toInt())
+                applyGpsBadgeState(if (satStr.isNotBlank()) "GPS • $satStr" else "GPS Lock", visible = false, dotCol = 0xFF22C55E.toInt())
             }
             hasFreshNet -> {
                 val accStr = if (lastGpsAccuracyM < 1000f) "±${lastGpsAccuracyM.roundToInt()}m" else "Locked"
-                gpsBadge.text = "$currentLocSource • $accStr"
-                gpsBadge.isVisible = false
-                setGpsDotColor(0xFF22C55E.toInt())
+                applyGpsBadgeState("$currentLocSource • $accStr", visible = false, dotCol = 0xFF22C55E.toInt())
             }
             else -> {
-                gpsBadge.text = if (gnssSatTotal > 0) "GPS Locking ($gnssSatTotal)..." else currentLocSource
-                gpsBadge.setTextColor(0xFFF59E0B.toInt())
-                gpsBadge.isVisible = true
-                setGpsDotColor(0xFFF59E0B.toInt())
+                val lbl = if (gnssSatTotal > 0) "GPS Locking ($gnssSatTotal)..." else currentLocSource
+                applyGpsBadgeState(lbl, visible = true, dotCol = 0xFFF59E0B.toInt(), textCol = 0xFFF59E0B.toInt())
             }
         }
     }
@@ -3056,7 +3081,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         currentLon = lon
         currentLocSource = source
         if (cleanSpeedKmh != null) currentSpeedKmh = cleanSpeedKmh
-        AppConfig.saveLastLocation(requireContext(), lat, lon, source)
+        val movedFromSavedKm = if (lastSavedLocLat.isNaN()) 999.0 else haversineKm(lastSavedLocLat, lastSavedLocLon, lat, lon)
+        if (now - lastSavedLocMs >= 15_000L || movedFromSavedKm >= 0.1) {
+            lastSavedLocMs = now
+            lastSavedLocLat = lat
+            lastSavedLocLon = lon
+            AppConfig.saveLastLocation(requireContext(), lat, lon, source)
+        }
 
         val effectiveBearing = when {
             bearingDeg != null && bearingDeg > 0f && (cleanSpeedKmh == null || cleanSpeedKmh >= 3) -> bearingDeg
@@ -3080,10 +3111,20 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val brg = if (isNavigating || currentSpeedKmh >= 4) effectiveBearing else 0f
         val (zoom, _) = computeCameraParams(currentSpeedKmh)
-        webMapView?.evaluateJavascript(
-            "window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg, $zoom);",
-            null
-        )
+        val movedM = if (lastJsCarLat.isNaN()) 999.0 else haversineKm(lastJsCarLat, lastJsCarLon, lat, lon) * 1000.0
+        val brgDiff = kotlin.math.abs(brg - lastJsCarBearing)
+        val zoomDiff = kotlin.math.abs(zoom - lastJsCarZoom)
+        if (movedM >= 1.2 || brgDiff >= 1.5f || zoomDiff >= 0.08 || (now - lastJsCarPushMs) >= 2_000L) {
+            lastJsCarPushMs = now
+            lastJsCarLat = lat
+            lastJsCarLon = lon
+            lastJsCarBearing = brg
+            lastJsCarZoom = zoom
+            webMapView?.evaluateJavascript(
+                "window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg, $zoom);",
+                null
+            )
+        }
         if (isNavigating) {
             updateTurnByTurnProgress(MapPt(lat, lon))
         }
@@ -4517,7 +4558,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     fun refreshMap() {
-        webMapView?.evaluateJavascript("window.triggerResize && window.triggerResize();", null)
+        autoRelockHandler.removeCallbacks(mapResizeDebouncedRunnable)
+        autoRelockHandler.postDelayed(mapResizeDebouncedRunnable, 60L)
     }
 
     fun onLocationPermissionGranted() {

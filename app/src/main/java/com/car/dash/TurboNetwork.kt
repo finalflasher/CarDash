@@ -20,6 +20,7 @@ import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
@@ -32,11 +33,23 @@ import kotlin.coroutines.resumeWithException
  * while preserving IPv6 fallback on IPv6-only networks.
  */
 object Ipv4FirstDns : Dns {
+    private const val TTL_MS = 60_000L
+    private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
+
     override fun lookup(hostname: String): List<InetAddress> {
+        val now = System.currentTimeMillis()
+        cache[hostname]?.let { (exp, addrs) ->
+            if (now < exp && addrs.isNotEmpty()) return addrs
+        }
         val all = Dns.SYSTEM.lookup(hostname)
         val v4 = all.filterIsInstance<Inet4Address>()
         val v6 = all.filterNot { it is Inet4Address }
-        return if (v4.isNotEmpty()) v4 + v6 else all
+        val sorted = if (v4.isNotEmpty()) v4 + v6 else all
+        if (sorted.isNotEmpty()) {
+            if (cache.size > 128) cache.clear()
+            cache[hostname] = (now + TTL_MS) to sorted
+        }
+        return sorted
     }
 }
 

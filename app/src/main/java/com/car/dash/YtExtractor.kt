@@ -21,6 +21,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.net.URLEncoder
+import java.util.Locale
 import java.security.MessageDigest
 
 enum class MediaSourceType { YT_MUSIC, YOUTUBE, KINO }
@@ -1193,6 +1194,38 @@ object YtExtractor {
             }
         }
 
+    /**
+     * Always selects the absolute highest-fidelity audio stream for music & video playback:
+     * Priority: 256k Opus (itag 774) > 256k AAC (itag 141) > 160k Opus (itag 251) > 128k AAC (itag 140) > lower tiers.
+     * Avoids artificial MP4 bias that previously caused 48k/128k AAC to beat 160k/256k Opus, and avoids DRC-compressed tracks.
+     */
+    private fun scoreAudioFormat(
+        bitrateBps: Int,
+        mimeType: String,
+        itag: Int = 0,
+        audioQuality: String = "",
+        isDrc: Boolean = false
+    ): Int {
+        val m = mimeType.lowercase(Locale.US)
+        val q = audioQuality.uppercase(Locale.US)
+        var score = bitrateBps.coerceAtLeast(0)
+        // Prefer Opus (48kHz transparent) over equivalent-bitrate AAC
+        if (m.contains("opus") || m.contains("webm")) score += 22_000
+        // Explicit studio/high-tier YouTube itag bonuses
+        when (itag) {
+            774 -> score += 120_000 // 256 kbps Opus (YT Music High)
+            141 -> score += 100_000 // 256 kbps AAC-LC (YT Music High)
+            251 -> score += 45_000  // 160 kbps Opus 48kHz (Highest Free Tier)
+            258, 327, 328 -> score += 90_000 // 384k/256k surround AAC/EC-3
+            140 -> score += 15_000  // 128 kbps AAC-LC
+        }
+        if (q.contains("HIGH")) score += 30_000
+        else if (q.contains("MEDIUM")) score += 10_000
+        // Keep full dynamic range on car audio: avoid DRC-squashed copies when non-DRC exists
+        if (isDrc || m.contains("-drc")) score -= 40_000
+        return score
+    }
+
     private suspend fun fetchViaInnertube(
         ctx: Context,
         videoId: String,
@@ -1206,7 +1239,21 @@ object YtExtractor {
         val cookies = activeGoogleCookies.ifBlank { AppConfig.getGoogleCookies(ctx) }
         val sapisid = activeSapisid.ifBlank { AppConfig.getGoogleSapisid(ctx) }
         val hasAnyAuth = bearer.isNotBlank() || (cookies.isNotBlank() && sapisid.isNotBlank())
-        val orderedClients = clients.filter { !it.musicOnly || audioOnly }
+        val baseClients = clients.filter { !it.musicOnly || audioOnly }
+        // For Music: prioritize ANDROID_MUSIC (unlocks 256k Premium / 160k Opus) & ANDROID_VR (160k Opus) ahead of iOS AAC-only clients!
+        val orderedClients = if (audioOnly) {
+            baseClients.sortedBy { c ->
+                when {
+                    c.name == "ANDROID_MUSIC" && hasAnyAuth -> 0
+                    c.name == "ANDROID_VR" -> 1
+                    c.name == "ANDROID_MUSIC" -> 2
+                    c.name == "WEB_EMBEDDED_PLAYER" -> 3
+                    else -> 4
+                }
+            }
+        } else {
+            baseClients
+        }
 
         for (c in orderedClients) {
             val authModes = when {
@@ -1287,7 +1334,8 @@ object YtExtractor {
                         }
 
                         var bestAudioUrl = ""
-                        var bestAudioScore = -1
+                        var bestAudioScore = Int.MIN_VALUE
+                        var bestAudioTag = "HQ"
                         val variantsByHeight = LinkedHashMap<Int, Pair<Int, String>>() // height -> (codecScore, url)
                         val adaptive = streaming.optJSONArray("adaptiveFormats")
                         if (adaptive != null) {
@@ -1296,12 +1344,18 @@ object YtExtractor {
                                 val mime = f.optString("mimeType", "")
                                 val u = f.optString("url", "")
                                 if (u.isBlank()) continue
-                                val br = f.optInt("bitrate", 0)
+                                val br = maxOf(f.optInt("averageBitrate", 0), f.optInt("bitrate", 0))
                                 if (mime.startsWith("audio/")) {
-                                    val bonus = if (mime.contains("mp4")) 500_000 else 0
-                                    if (br + bonus > bestAudioScore) {
-                                        bestAudioScore = br + bonus
+                                    val itag = f.optInt("itag", 0)
+                                    val aq = f.optString("audioQuality", "")
+                                    val isDrc = f.optBoolean("isDrc", false) || f.optJSONObject("audioTrack")?.optString("id", "")?.contains("drc", ignoreCase = true) == true
+                                    val score = scoreAudioFormat(br, mime, itag, aq, isDrc)
+                                    if (score > bestAudioScore) {
+                                        bestAudioScore = score
                                         bestAudioUrl = u
+                                        val kbps = (br / 1000).coerceAtLeast(0)
+                                        val codec = if (mime.contains("opus", ignoreCase = true)) "Opus" else "AAC"
+                                        bestAudioTag = "${kbps}k $codec"
                                     }
                                 } else if (!audioOnly && mime.startsWith("video/")) {
                                     val h = f.optInt("height", 0)
@@ -1324,7 +1378,7 @@ object YtExtractor {
                         val bestVideoUrl = cleanVariants[chosenHeight].orEmpty()
 
                         if (audioOnly && bestAudioUrl.isNotBlank()) {
-                            candidates.add(YtPlayableStream(videoUrl = bestAudioUrl, userAgent = c.userAgent, sourceLabel = "${c.name}:Audio"))
+                            candidates.add(YtPlayableStream(videoUrl = bestAudioUrl, userAgent = c.userAgent, sourceLabel = "${c.name}:Audio ($bestAudioTag)"))
                         } else if (!audioOnly && bestVideoUrl.isNotBlank() && bestAudioUrl.isNotBlank()) {
                             candidates.add(
                                 YtPlayableStream(
@@ -1406,14 +1460,18 @@ object YtExtractor {
                     val json = JSONObject(resp.body?.string().orEmpty())
                     val audioArr = json.optJSONArray("audioStreams")
                     var bestAudio = ""
-                    var bestBr = -1
+                    var bestScore = Int.MIN_VALUE
                     if (audioArr != null) {
                         for (i in 0 until audioArr.length()) {
                             val a = audioArr.getJSONObject(i)
                             val u = a.optString("url")
                             val br = a.optInt("bitrate", 0)
-                            if (u.isNotBlank() && br > bestBr) {
-                                bestBr = br
+                            val mime = a.optString("mimeType", "") + " " + a.optString("codec", "")
+                            val itag = a.optInt("itag", 0)
+                            val qual = a.optString("quality", "")
+                            val sc = scoreAudioFormat(br, mime, itag, qual)
+                            if (u.isNotBlank() && sc > bestScore) {
+                                bestScore = sc
                                 bestAudio = u
                             }
                         }
@@ -1450,13 +1508,25 @@ object YtExtractor {
                     if (!audioOnly && hls.isNotBlank()) return@use YtPlayableStream(videoUrl = hls, isHls = true, sourceLabel = "Invidious:HLS")
                     val af = json.optJSONArray("adaptiveFormats")
                     if (audioOnly && af != null) {
+                        var bestInvUrl = ""
+                        var bestInvScore = Int.MIN_VALUE
                         for (i in 0 until af.length()) {
                             val f = af.getJSONObject(i)
                             val u = f.optString("url")
                             val type = f.optString("type")
                             if (u.isNotBlank() && type.startsWith("audio/")) {
-                                return@use YtPlayableStream(videoUrl = u, userAgent = inferUserAgentForUrl(u), sourceLabel = "Invidious:Audio")
+                                val br = f.optString("bitrate").toIntOrNull() ?: f.optInt("bitrate", 0)
+                                val itag = f.optString("itag").toIntOrNull() ?: f.optInt("itag", 0)
+                                val aq = f.optString("audioQuality", "")
+                                val sc = scoreAudioFormat(br, type, itag, aq)
+                                if (sc > bestInvScore) {
+                                    bestInvScore = sc
+                                    bestInvUrl = u
+                                }
                             }
+                        }
+                        if (bestInvUrl.isNotBlank()) {
+                            return@use YtPlayableStream(videoUrl = bestInvUrl, userAgent = inferUserAgentForUrl(bestInvUrl), sourceLabel = "Invidious:Audio HQ")
                         }
                     }
                     val fs = json.optJSONArray("formatStreams")
@@ -1499,9 +1569,15 @@ object YtExtractor {
                 npCandidates.add(YtPlayableStream(videoUrl = hls, userAgent = ua, isHls = true, sourceLabel = "NPE:HLS"))
             }
 
+            val itagRe = Regex("[?&]itag=(\\d+)")
             val bestAudio = info.audioStreams
                 .filter { !it.content.isNullOrBlank() }
-                .maxByOrNull { it.averageBitrate + if (it.format?.mimeType?.contains("mp4") == true) 500_000 else 0 }
+                .maxByOrNull { st ->
+                    val bps = if (st.averageBitrate in 1..2000) st.averageBitrate * 1000 else st.averageBitrate
+                    val mime = st.format?.mimeType.orEmpty()
+                    val itag = itagRe.find(st.content.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    scoreAudioFormat(bps, mime, itag)
+                }
                 ?.content
 
             if (audioOnly) {

@@ -97,13 +97,14 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.9.0"
+    const val APP_VERSION = "3.9.2"
     const val CURRENT_CHANGELOG =
-        "• Pin+ Square Icon Grid & Nested Groups: Tap Pin+ on Map for a clean square icon grid with nested Cameras & Road Hazards sub-menus\n" +
-        "• Kino Auto-Best Quality (IMAX Preferred): Multi-upload movies and episodes start playing the best version automatically (IMAX > 4K > 1080p)\n" +
-        "• Simplified Media Panels: Unified single-pill Search + Mic bar and one collapsed shelf pill row (Continue Watching, Fits Your Drive & Recent minimised by default)\n" +
-        "• Decluttered OEM Map Layout: Home/Work/CNG moved into Search tap dropdown, sleek vertical right-edge Map rail, tiny GPS status dot inside speedometer, and single unified bottom Telemetry bar (Trip • CNG • OBD)\n" +
-        "• Custom Minimal Flat Dialogs & Symmetric Left Dock: Replaced all stock Android popups with Vektor flat dialogs and balanced the dock (Clock top, Modes center, Settings bottom)"
+        "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
+        "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
+        "• Hardened Audio Pipeline: Expanded Media3 audio buffer + back-buffer, network wake lock, and audio-becoming-noisy handling for glitch-free playback\n" +
+        "• Full-App Speed Engine: In-memory caching for Typeface, Palette, UI scales, and 60s IPv4 DNS TTL cache for instant responsiveness\n" +
+        "• 6–8x Lighter Thumbnails & Smooth Scrolling: 2-pass BitmapFactory inSampleSize downsampling, URL deduplication, and RecyclerView drawable reuse\n" +
+        "• Lean GPS & Map Pipeline: Throttled GPS preference writes, eliminated per-tick GradientDrawable allocations, and skipped idle map IPC calls"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -111,14 +112,50 @@ object AppConfig {
     private const val PREF_NAME = "cardash_prefs"
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-    fun getUiScale(ctx: Context): Float = prefs(ctx).getFloat("ui_scale", 1.0f).coerceIn(0.75f, 1.40f)
-    fun setUiScale(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("ui_scale", v.coerceIn(0.75f, 1.40f)).apply()
+    // Hot-path volatile memory caches (eliminates repeated SharedPreferences, JNI Typeface.create, Calendar & Color.parseColor overhead)
+    @Volatile private var cachedUiScale: Float = -1f
+    @Volatile private var cachedFontScale: Float = -1f
+    @Volatile private var cachedFontWeight: Int = -1
+    @Volatile private var cachedThemeMode: ThemeMode? = null
+    @Volatile private var cachedColorPalette: ColorPalette? = null
+    @Volatile private var cachedNightAutoMs: Long = 0L
+    @Volatile private var cachedNightAutoVal: Boolean = true
+    @Volatile private var cachedPaletteKey: Int = -1
+    @Volatile private var cachedPaletteVal: Palette? = null
+    private val typefaceCache = arrayOfNulls<Typeface>(6)
 
-    fun getFontScale(ctx: Context): Float = prefs(ctx).getFloat("font_scale", 1.0f).coerceIn(0.80f, 1.50f)
-    fun setFontScale(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("font_scale", v.coerceIn(0.80f, 1.50f)).apply()
+    fun getUiScale(ctx: Context): Float {
+        val c = cachedUiScale
+        if (c > 0f) return c
+        return prefs(ctx).getFloat("ui_scale", 1.0f).coerceIn(0.75f, 1.40f).also { cachedUiScale = it }
+    }
+    fun setUiScale(ctx: Context, v: Float) {
+        val cl = v.coerceIn(0.75f, 1.40f)
+        cachedUiScale = cl
+        prefs(ctx).edit().putFloat("ui_scale", cl).apply()
+    }
 
-    fun getFontWeightLevel(ctx: Context): Int = prefs(ctx).getInt("font_weight", 1).coerceIn(0, 2)
-    fun setFontWeightLevel(ctx: Context, level: Int) = prefs(ctx).edit().putInt("font_weight", level.coerceIn(0, 2)).apply()
+    fun getFontScale(ctx: Context): Float {
+        val c = cachedFontScale
+        if (c > 0f) return c
+        return prefs(ctx).getFloat("font_scale", 1.0f).coerceIn(0.80f, 1.50f).also { cachedFontScale = it }
+    }
+    fun setFontScale(ctx: Context, v: Float) {
+        val cl = v.coerceIn(0.80f, 1.50f)
+        cachedFontScale = cl
+        prefs(ctx).edit().putFloat("font_scale", cl).apply()
+    }
+
+    fun getFontWeightLevel(ctx: Context): Int {
+        val c = cachedFontWeight
+        if (c >= 0) return c
+        return prefs(ctx).getInt("font_weight", 1).coerceIn(0, 2).also { cachedFontWeight = it }
+    }
+    fun setFontWeightLevel(ctx: Context, level: Int) {
+        val cl = level.coerceIn(0, 2)
+        cachedFontWeight = cl
+        prefs(ctx).edit().putInt("font_weight", cl).apply()
+    }
 
     fun getDividerWidthDp(ctx: Context): Int = prefs(ctx).getInt("divider_dp", 16).coerceIn(8, 40)
     fun setDividerWidthDp(ctx: Context, dpVal: Int) = prefs(ctx).edit().putInt("divider_dp", dpVal.coerceIn(8, 40)).apply()
@@ -137,11 +174,18 @@ object AppConfig {
     fun isNavBannerAtBottom(ctx: Context): Boolean = prefs(ctx).getBoolean("nav_banner_bottom", false)
     fun setNavBannerAtBottom(ctx: Context, bottom: Boolean) = prefs(ctx).edit().putBoolean("nav_banner_bottom", bottom).apply()
 
-    fun getColorPalette(ctx: Context): ColorPalette =
-        ColorPalette.fromId(prefs(ctx).getInt("color_palette_v1", ColorPalette.COBALT_BLUE.id))
+    fun getColorPalette(ctx: Context): ColorPalette {
+        cachedColorPalette?.let { return it }
+        return ColorPalette.fromId(prefs(ctx).getInt("color_palette_v1", ColorPalette.COBALT_BLUE.id)).also {
+            cachedColorPalette = it
+        }
+    }
 
-    fun setColorPalette(ctx: Context, palette: ColorPalette) =
+    fun setColorPalette(ctx: Context, palette: ColorPalette) {
+        cachedColorPalette = palette
+        cachedPaletteKey = -1
         prefs(ctx).edit().putInt("color_palette_v1", palette.id).apply()
+    }
 
     // Performance Mode (Default ON = 2D flat top-down map with zero tilt; OFF = 3D chase camera + 3D buildings)
     fun isMapPerformanceMode(ctx: Context): Boolean = prefs(ctx).getBoolean("map_perf_mode_2d", true)
@@ -350,25 +394,41 @@ object AppConfig {
     }
 
     fun getTypeface(ctx: Context, extraBold: Boolean = false): Typeface {
-        val weight = when (getFontWeightLevel(ctx)) {
+        val lvl = getFontWeightLevel(ctx)
+        val slot = lvl * 2 + (if (extraBold) 1 else 0)
+        typefaceCache[slot]?.let { return it }
+        val weight = when (lvl) {
             0 -> if (extraBold) 500 else 400
             1 -> if (extraBold) 700 else 500
             else -> if (extraBold) 800 else 700
         }
-        return Typeface.create(Typeface.DEFAULT, weight, false)
+        return Typeface.create(Typeface.DEFAULT, weight, false).also { typefaceCache[slot] = it }
     }
 
-    fun getThemeMode(ctx: Context): ThemeMode = ThemeMode.fromId(prefs(ctx).getInt("theme_mode", 0))
-    fun setThemeMode(ctx: Context, mode: ThemeMode) = prefs(ctx).edit().putInt("theme_mode", mode.id).apply()
+    fun getThemeMode(ctx: Context): ThemeMode {
+        cachedThemeMode?.let { return it }
+        return ThemeMode.fromId(prefs(ctx).getInt("theme_mode", 0)).also { cachedThemeMode = it }
+    }
+    fun setThemeMode(ctx: Context, mode: ThemeMode) {
+        cachedThemeMode = mode
+        cachedPaletteKey = -1
+        cachedNightAutoMs = 0L
+        prefs(ctx).edit().putInt("theme_mode", mode.id).apply()
+    }
 
     fun isNightNow(ctx: Context): Boolean {
         return when (getThemeMode(ctx)) {
             ThemeMode.DARK -> true
             ThemeMode.LIGHT -> false
             ThemeMode.AUTO -> {
+                val now = System.currentTimeMillis()
+                if (now - cachedNightAutoMs < 30_000L) return cachedNightAutoVal
                 val cal = Calendar.getInstance()
                 val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-                minutes >= 1110 || minutes < 360
+                (minutes >= 1110 || minutes < 360).also {
+                    cachedNightAutoVal = it
+                    cachedNightAutoMs = now
+                }
             }
         }
     }
@@ -376,22 +436,23 @@ object AppConfig {
     fun getPalette(ctx: Context): Palette {
         val dark = isNightNow(ctx)
         val cp = getColorPalette(ctx)
-        // Ultra-minimal, plain, professional neutral canvas & surfaces; palette accents stay disciplined on active elements only.
-        return if (dark) {
+        val key = (if (dark) 100 else 0) + cp.id
+        cachedPaletteVal?.let { if (cachedPaletteKey == key) return it }
+        val built = if (dark) {
             val isOled = (cp == ColorPalette.OLED_MONO)
-            val bgRoot = Color.parseColor(if (isOled) "#000000" else "#090A0C")
-            val surface = Color.parseColor(if (isOled) "#0C0D0F" else "#111316")
-            val surfaceContainer = Color.parseColor(if (isOled) "#16181C" else "#1A1D22")
-            val textPrimary = Color.parseColor("#F4F5F7")
-            val textSecondary = Color.parseColor("#8A909B")
-            val outline = Color.parseColor(if (isOled) "#1F2228" else "#22262E")
+            val bgRoot = if (isOled) 0xFF000000.toInt() else 0xFF090A0C.toInt()
+            val surface = if (isOled) 0xFF0C0D0F.toInt() else 0xFF111316.toInt()
+            val surfaceContainer = if (isOled) 0xFF16181C.toInt() else 0xFF1A1D22.toInt()
+            val textPrimary = 0xFFF4F5F7.toInt()
+            val textSecondary = 0xFF8A909B.toInt()
+            val outline = if (isOled) 0xFF1F2228.toInt() else 0xFF22262E.toInt()
             val (primary, onPrimary) = when (cp) {
-                ColorPalette.EMERALD_MINT -> Color.parseColor("#34D399") to Color.parseColor("#042319")
-                ColorPalette.SUNSET_AMBER -> Color.parseColor("#F59E0B") to Color.parseColor("#241502")
-                ColorPalette.CRIMSON_GT -> Color.parseColor("#EF4444") to Color.parseColor("#FFFFFF")
-                ColorPalette.VIOLET_DUSK -> Color.parseColor("#A78BFA") to Color.parseColor("#180D36")
-                ColorPalette.OLED_MONO -> Color.parseColor("#F4F5F7") to Color.parseColor("#090A0C")
-                else -> Color.parseColor("#3B82F6") to Color.parseColor("#FFFFFF")
+                ColorPalette.EMERALD_MINT -> 0xFF34D399.toInt() to 0xFF042319.toInt()
+                ColorPalette.SUNSET_AMBER -> 0xFFF59E0B.toInt() to 0xFF241502.toInt()
+                ColorPalette.CRIMSON_GT -> 0xFFEF4444.toInt() to 0xFFFFFFFF.toInt()
+                ColorPalette.VIOLET_DUSK -> 0xFFA78BFA.toInt() to 0xFF180D36.toInt()
+                ColorPalette.OLED_MONO -> 0xFFF4F5F7.toInt() to 0xFF090A0C.toInt()
+                else -> 0xFF3B82F6.toInt() to 0xFFFFFFFF.toInt()
             }
             Palette(
                 isDark = true,
@@ -405,32 +466,29 @@ object AppConfig {
                 outline = outline
             )
         } else {
-            val bgRoot = Color.parseColor("#F3F4F6")
-            val surface = Color.parseColor("#FFFFFF")
-            val surfaceContainer = Color.parseColor("#F0F1F4")
-            val textPrimary = Color.parseColor("#111317")
-            val textSecondary = Color.parseColor("#636975")
-            val outline = Color.parseColor("#E2E5EA")
             val primary = when (cp) {
-                ColorPalette.EMERALD_MINT -> Color.parseColor("#059669")
-                ColorPalette.SUNSET_AMBER -> Color.parseColor("#D97706")
-                ColorPalette.CRIMSON_GT -> Color.parseColor("#DC2626")
-                ColorPalette.VIOLET_DUSK -> Color.parseColor("#6D28D9")
-                ColorPalette.OLED_MONO -> Color.parseColor("#111317")
-                else -> Color.parseColor("#2563EB")
+                ColorPalette.EMERALD_MINT -> 0xFF059669.toInt()
+                ColorPalette.SUNSET_AMBER -> 0xFFD97706.toInt()
+                ColorPalette.CRIMSON_GT -> 0xFFDC2626.toInt()
+                ColorPalette.VIOLET_DUSK -> 0xFF6D28D9.toInt()
+                ColorPalette.OLED_MONO -> 0xFF111317.toInt()
+                else -> 0xFF2563EB.toInt()
             }
             Palette(
                 isDark = false,
-                bgRoot = bgRoot,
-                surface = surface,
-                surfaceContainer = surfaceContainer,
+                bgRoot = 0xFFF3F4F6.toInt(),
+                surface = 0xFFFFFFFF.toInt(),
+                surfaceContainer = 0xFFF0F1F4.toInt(),
                 primary = primary,
                 onPrimary = Color.WHITE,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                outline = outline
+                textPrimary = 0xFF111317.toInt(),
+                textSecondary = 0xFF636975.toInt(),
+                outline = 0xFFE2E5EA.toInt()
             )
         }
+        cachedPaletteVal = built
+        cachedPaletteKey = key
+        return built
     }
 
     fun roundedBg(ctx: Context, color: Int, radiusDp: Int, strokeColor: Int = 0): GradientDrawable {
