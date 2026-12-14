@@ -181,15 +181,14 @@ class FrostedGlassDrawable(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.4.0"
+    const val APP_VERSION = "3.5.0"
     const val CURRENT_CHANGELOG =
-        "• Tap 3D Car on Map to open Quick 3D Car Model & Paint Picker\n" +
-        "• Kino Inline Thumbnail Drill-Down: Series → Seasons → Episodes right in the grid\n" +
-        "• Double-Tap Middle Divider + Left Dock Swap Button to swap Maps & Media\n" +
-        "• Left Dock Auto-Update Button lights up when a new Vektor release is ready\n" +
-        "• Slimmer, subtle green traffic lines in Overview & zoomed-out map views\n" +
-        "• Tap anywhere outside search box to auto-hide soft keyboard\n" +
-        "• Cleaner YouTube & Music UI: unified chips, no username clutter or duplicate bars"
+        "• Kino TV-Grade Posters & Episodes: Official Season posters, real Episode titles & stills, Wikipedia/Wikidata IMDb bridge, Story-Themed fallbacks & clean duration-only cards\n" +
+        "• Per-Tab Scroll Memory: Music, YouTube & Kino restore your exact scroll spot & open Season when switching tabs\n" +
+        "• 3-Layer India Speed Camera Detector: Ghaziabad + Delhi-NCR/Expressways pack + live OSM cameras + 1-tap Pin Cam with 500m HUD & voice alerts\n" +
+        "• 1-Tap Nearby CNG Finder: Instantly locate & route to nearest CNG stations from the map\n" +
+        "• Kino Up Next Capsule (Last 15s) & Long-Press Remove from Continue Watching\n" +
+        "• Mini Resettable Trip Meter (km / avg speed / time) & optional Auto-Resume Last Media toggle"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -794,6 +793,141 @@ object AppConfig {
             if (durMs > 10_000L) ed.putLong("resume_dur_${u.hashCode()}", durMs)
         }
         ed.apply()
+    }
+
+    fun clearSharedResumePosition(ctx: Context, groupKey: String, urls: List<String>) {
+        val ed = prefs(ctx).edit()
+        if (groupKey.isNotBlank()) {
+            ed.remove("resume_grp_${groupKey.hashCode()}")
+            ed.remove("resume_grp_dur_${groupKey.hashCode()}")
+        }
+        for (u in urls) {
+            if (u.isBlank()) continue
+            ed.remove("resume_${u.hashCode()}")
+            ed.remove("resume_dur_${u.hashCode()}")
+        }
+        ed.apply()
+    }
+
+    // Kino Series Metadata Disk Cache (TVMaze Season Posters + Official Episode Titles & Stills)
+    fun getKinoSeriesMetaJson(ctx: Context, cleanShowTitle: String): String? {
+        val norm = cleanShowTitle.lowercase().replace(Regex("[^a-z0-9]+"), "").trim()
+        if (norm.isBlank()) return null
+        return prefs(ctx).getString("kino_series_meta_$norm", null)
+    }
+
+    fun saveKinoSeriesMetaJson(ctx: Context, cleanShowTitle: String, json: String) {
+        val norm = cleanShowTitle.lowercase().replace(Regex("[^a-z0-9]+"), "").trim()
+        if (norm.isBlank()) return
+        prefs(ctx).edit().putString("kino_series_meta_$norm", json).apply()
+    }
+
+    // Speed Camera Detector Settings & Storage
+    fun isSpeedCamAlertsEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("speed_cam_alerts", true)
+
+    fun setSpeedCamAlertsEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("speed_cam_alerts", on).apply()
+
+    fun isSpeedCamVoiceEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("speed_cam_voice", true)
+
+    fun setSpeedCamVoiceEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("speed_cam_voice", on).apply()
+
+    fun getCustomSpeedCamerasJson(ctx: Context): String =
+        prefs(ctx).getString("custom_speed_cams_json", "[]") ?: "[]"
+
+    fun saveCustomSpeedCamerasJson(ctx: Context, json: String) =
+        prefs(ctx).edit().putString("custom_speed_cams_json", json).apply()
+
+    fun getOsmSpeedCamerasJson(ctx: Context): String =
+        prefs(ctx).getString("osm_speed_cams_json", "[]") ?: "[]"
+
+    fun saveOsmSpeedCamerasJson(ctx: Context, json: String) =
+        prefs(ctx).edit().putString("osm_speed_cams_json", json).apply()
+
+    // Mini Trip Meter Settings & Persisted Counters (for CNG Mileage & Drive Tracking)
+    fun isTripMeterEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("trip_meter_enabled", true)
+
+    fun setTripMeterEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("trip_meter_enabled", on).apply()
+
+    fun getTripDistanceMeters(ctx: Context): Float =
+        prefs(ctx).getFloat("trip_dist_m", 0f)
+
+    fun getTripActiveMs(ctx: Context): Long =
+        prefs(ctx).getLong("trip_active_ms", 0L)
+
+    fun getTripMaxSpeedKmh(ctx: Context): Int =
+        prefs(ctx).getInt("trip_max_kmh", 0)
+
+    fun saveTripStats(ctx: Context, distMeters: Float, activeMs: Long, maxKmh: Int) {
+        prefs(ctx).edit()
+            .putFloat("trip_dist_m", distMeters.coerceAtLeast(0f))
+            .putLong("trip_active_ms", activeMs.coerceAtLeast(0L))
+            .putInt("trip_max_kmh", maxKmh.coerceAtLeast(0))
+            .apply()
+    }
+
+    fun resetTripStats(ctx: Context) {
+        prefs(ctx).edit()
+            .putFloat("trip_dist_m", 0f)
+            .putLong("trip_active_ms", 0L)
+            .putInt("trip_max_kmh", 0)
+            .apply()
+    }
+
+    // Auto-Resume Last Media on App Launch (Optional)
+    fun isAutoResumeEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("auto_resume_last_media", false)
+
+    fun setAutoResumeEnabled(ctx: Context, on: Boolean) =
+        prefs(ctx).edit().putBoolean("auto_resume_last_media", on).apply()
+
+    fun saveLastPlayedMedia(ctx: Context, entry: MediaEntry) {
+        if (entry.url.isBlank() || entry.title.isBlank()) return
+        val o = JSONObject().apply {
+            put("title", entry.title)
+            put("sub", entry.subtitle)
+            put("url", entry.url)
+            put("src", entry.sourceType.name)
+            put("thumb", entry.thumbUrl)
+            put("base", entry.baseMediaUrl)
+            put("gk", entry.groupKey)
+            put("durMs", entry.durationMs)
+            put("durLbl", entry.durationLabel)
+            put("s", entry.seasonNum)
+            put("e", entry.episodeNum)
+        }
+        prefs(ctx).edit().putString("last_played_media_json", o.toString()).apply()
+    }
+
+    fun getLastPlayedMedia(ctx: Context): MediaEntry? {
+        val raw = prefs(ctx).getString("last_played_media_json", null) ?: return null
+        return try {
+            val o = JSONObject(raw)
+            val url = o.optString("url")
+            val title = o.optString("title")
+            if (url.isBlank() || title.isBlank()) return null
+            val st = try { MediaSourceType.valueOf(o.optString("src", "YT_MUSIC")) } catch (_: Exception) { MediaSourceType.YT_MUSIC }
+            MediaEntry(
+                title = title,
+                subtitle = o.optString("sub", ""),
+                url = url,
+                sourceType = st,
+                thumbUrl = o.optString("thumb", ""),
+                baseMediaUrl = o.optString("base", ""),
+                groupKey = o.optString("gk", ""),
+                durationMs = o.optLong("durMs", 0L),
+                durationLabel = o.optString("durLbl", ""),
+                seasonNum = o.optInt("s", 0),
+                episodeNum = o.optInt("e", 0)
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun dp(ctx: Context, dpVal: Int, applyUiScale: Boolean = true): Int {

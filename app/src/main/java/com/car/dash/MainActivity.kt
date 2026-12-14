@@ -739,6 +739,17 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.setMapZoomButtonsEnabled(ctx, it)
                 applyGlobalAppearance()
             }
+            addToggle(guidanceCard, "Speed Camera Alerts (Ghaziabad/NCR + OSM)", AppConfig.isSpeedCamAlertsEnabled(ctx)) {
+                AppConfig.setSpeedCamAlertsEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
+            addToggle(guidanceCard, "Speed Camera Voice Warnings (TTS)", AppConfig.isSpeedCamVoiceEnabled(ctx)) {
+                AppConfig.setSpeedCamVoiceEnabled(ctx, it)
+            }
+            addToggle(guidanceCard, "Show Mini Trip Meter (Distance / Avg Speed)", AppConfig.isTripMeterEnabled(ctx)) {
+                AppConfig.setTripMeterEnabled(ctx, it)
+                mapFragment()?.applyAppearance()
+            }
             addToggle(guidanceCard, "Auto-Unload Previous Map Cache", AppConfig.isAutoUnloadPreviousMap(ctx)) {
                 AppConfig.setAutoUnloadPreviousMap(ctx, it)
             }
@@ -979,8 +990,20 @@ class MainActivity : AppCompatActivity() {
                 text = "Filters Suno, Udio, AI voice clones & synthetic tracks across Music feed, search, radio & playlists."
                 textSize = 11.5f
                 setTextColor(p.textSecondary)
-                setPadding(0, 2, 0, 2)
+                setPadding(0, 2, 0, 6)
             })
+            addToggle(
+                musicFilterCard,
+                "Auto-Resume Last Media on Launch",
+                AppConfig.isAutoResumeEnabled(ctx)
+            ) { on ->
+                AppConfig.setAutoResumeEnabled(ctx, on)
+                Toast.makeText(
+                    ctx,
+                    if (on) "Auto-Resume on Launch: ON" else "Auto-Resume on Launch: OFF",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
 
             val kinoCard = addCard(rightPane, "Kino Movie Library")
             val kinoInput = EditText(ctx).apply {

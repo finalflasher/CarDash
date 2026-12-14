@@ -1,9 +1,7 @@
-## Vektor v3.4.0
-
-- **Tap 3D Car to Switch Models**: Tap the 3D car directly on OpenFreeMap 3D or Google Road/Satellite to open the quick 3D Car Garage & Paint Picker.
-- **Kino Inline Thumbnail Drill-Down (TV-Style)**: Tapping a Series (like *Love, Death + Robots*) or Movie Collection now opens Season and Episode thumbnail cards directly inside the Kino grid with a slim back breadcrumb—no center popup window.
-- **Double-Tap Divider & Dock Swap Button**: Double-tapping the middle split slider swaps Maps & Media instantly, plus the Swap Panels (`⇄`) button is back in the left auto-hide dock.
-- **Auto-Checked Dock Update Button**: Vektor checks for updates automatically in the background and lights up an Update button right inside the left dock when a new version is available.
-- **Slimmer Traffic Lines on Overview**: Softened Google's zoomed-out green traffic lines so Overview stays crisp and uncluttered while keeping your traffic-colored route clear.
-- **Tap Outside to Hide Keyboard**: Tapping anywhere outside the active search box automatically dismisses the keyboard without needing the Back button.
-- **Cleaner YouTube & Music Layout**: Removed the redundant `"For You • Username"` status line, removed the duplicate `For You | Your Playlists` row above Music search, unified Music chips into one strip, and removed the redundant `← Back | Liked Songs` header bar.
+### What's New in Vektor v3.5.0
+- **Kino TV-Grade Posters, Season Posters & Official Episode Titles**: Ported Kino TV's smart poster waterfall (IMDb + TVMaze + iTunes + Wikipedia `pilicense=any` + Wikidata `P345` IMDb bridge), official Season posters, real Episode titles & thumbnails, Story-Themed fallback posters, and clean duration-only cards (zero `WEB-DL`/`1080p` format clutter).
+- **Per-Tab Scroll & Drill-Down Memory**: Music, YouTube, and Kino now remember your exact scroll position (and open Kino Series/Season) when switching tabs — tap the already-active tab again to jump back to top.
+- **India / Ghaziabad–NCR 3-Layer Speed Camera Detector**: Combines built-in Ghaziabad (16 roads) + Delhi–Meerut Expressway / Delhi Ring Road / Noida / Yamuna / EPE camera zones, live OpenStreetMap (`highway=speed_camera`) sync, and a 1-tap `Pin Cam` button on Maps with 500m visual HUD & voice alerts.
+- **1-Tap Nearby CNG Pump Finder**: Instantly find & navigate to the nearest IGL / Adani / GAIL CNG stations right from the map bar.
+- **Kino Web Series Last-15s Up Next + Long-Press Remove**: Hands-free auto-play Up Next capsule with official next episode title in the final 15 seconds, plus long-press Continue Watching cards to remove them cleanly.
+- **Mini Resettable Trip Meter & Auto-Resume Media**: Live Trip km / Avg Speed / Drive Time pill on Maps (persisted across restarts) and optional Auto-Resume Last Media toggle in Settings.

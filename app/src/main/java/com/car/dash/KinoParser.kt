@@ -42,6 +42,19 @@ data class ParsedKinoMeta(
     val isUnresolvedNoise: Boolean
 )
 
+data class KinoEpisodeMeta(
+    val title: String,
+    val thumbUrl: String,
+    val runtimeMin: Int = 0
+)
+
+data class KinoSeriesMeta(
+    val showTitle: String,
+    val showPoster: String,
+    val seasonPosters: Map<Int, String>,
+    val episodes: Map<String, KinoEpisodeMeta> // key: "S01E01"
+)
+
 /**
  * Vektor v2.4.0 Kino v4.6.0-Class Engine:
  * - Exact Kino Multi-Version Grouper: merges 4K Remux / 1080p / 720p / Extended copies of the same
@@ -436,9 +449,10 @@ object KinoParser {
                 }
             }
             val badge = when {
-                versions.size >= 2 -> "$topRes • ${versions.size}"
-                durLabel.isNotBlank() -> "$topRes • $durLabel"
-                else -> topRes
+                meta.seasonNum > 0 && meta.episodeNum > 0 -> String.format(Locale.US, "E%02d", meta.episodeNum)
+                versions.size >= 2 -> "${versions.size} Versions"
+                durLabel.isNotBlank() -> durLabel
+                else -> ""
             }
 
             val cachedPoster = AppConfig.getKinoCachedPoster(ctx, groupKey)
@@ -450,12 +464,11 @@ object KinoParser {
             }
             val finalThumb = cachedPoster ?: existingHd ?: baseThumb
 
-            // Show DURATION instead of file size (never display GB/MB!)
-            val subLabel = if (versions.size >= 2) {
-                val durPrefix = if (durLabel.isNotBlank()) "$durLabel • " else ""
-                "${durPrefix}${versions.size} Formats • ${versions.joinToString(" / ") { it.qualityLabel.substringBefore(" ") }.take(24)}"
-            } else {
-                if (durLabel.isNotBlank()) "${primary.first.qualityLabel} • $durLabel" else primary.first.qualityLabel
+            // Clean duration-only subtitle (zero WEB-DL / 1080p / codec clutter!)
+            val subLabel = when {
+                durLabel.isNotBlank() -> durLabel
+                meta.year.isNotBlank() -> meta.year
+                else -> ""
             }
 
             mergedItems.add(
@@ -530,10 +543,10 @@ object KinoParser {
                     }
                     val avgLbl = formatDurationLabel(avgDurMs)
                     val sWord = if (seasons.size == 1) "1 Season" else "${seasons.size} Seasons"
-                    val badge = if (seasons.size > 1) "${seasons.size}S • ${sortedEps.size} Ep" else "${sortedEps.size} Ep"
+                    val badge = if (seasons.size > 1) "${seasons.size} Seasons" else "${sortedEps.size} Episodes"
                     val sub = buildString {
-                        append("Series • $sWord • ${sortedEps.size} Ep")
-                        if (avgLbl.isNotBlank()) append(" • ~$avgLbl/ep")
+                        append("$sWord • ${sortedEps.size} Episodes")
+                        if (avgLbl.isNotBlank()) append(" • ~$avgLbl")
                     }
                     out.add(
                         MediaEntry(
@@ -573,7 +586,7 @@ object KinoParser {
                         val totalDurMs = sortedParts.sumOf { it.durationMs }
                         val firstDurLbl = formatDurationLabel(firstPart.durationMs)
                         val sub = buildString {
-                            append("Collection • ${sortedParts.size} Parts")
+                            append("${sortedParts.size} Movies")
                             if (firstDurLbl.isNotBlank()) append(" • ~$firstDurLbl")
                         }
                         out.add(
@@ -618,49 +631,67 @@ object KinoParser {
      */
     suspend fun resolveHdPoster(ctx: Context, entry: MediaEntry): String? = withContext(Dispatchers.IO) {
         val meta = parseKinoMeta(entry.versions.firstOrNull()?.rawTitle ?: entry.title, entry.baseMediaUrl)
-        if (meta.isUnresolvedNoise || meta.cleanTitle.length < 2) return@withContext null
+        val cleanTitle = if (entry.isSeriesCollection || entry.isMovieCollection) {
+            entry.title.trim()
+        } else {
+            meta.cleanTitle
+        }
+        if ((meta.isUnresolvedNoise && !entry.isSeriesCollection && !entry.isMovieCollection) || cleanTitle.length < 2) {
+            return@withContext null
+        }
 
+        val isSeries = entry.isSeriesCollection || meta.seasonEp.isNotBlank() || entry.seasonNum > 0
         val gKey = entry.groupKey.ifBlank { meta.groupKey }
         AppConfig.getKinoCachedPoster(ctx, gKey)?.let { return@withContext it }
-        AppConfig.getKinoCachedPoster(ctx, meta.cleanTitle)?.let { cached ->
+        AppConfig.getKinoCachedPoster(ctx, cleanTitle)?.let { cached ->
             AppConfig.saveKinoCachedPoster(ctx, gKey, cached)
             return@withContext cached
         }
 
         posterResolveSemaphore.withPermit {
             try {
-                // 1. IMDb Suggestion API (fastest + best Bollywood/Hollywood/TV coverage!)
-                val imdbPoster = fetchImdbSuggestionPoster(meta.cleanTitle, meta.year, isSeries = meta.seasonEp.isNotBlank())
+                // 1. For Web Series: TVMaze first for rock-solid official show poster + season/episode metadata!
+                if (isSeries) {
+                    val sMeta = resolveSeriesMetadata(ctx, cleanTitle)
+                    if (sMeta != null && sMeta.showPoster.isNotBlank()) {
+                        AppConfig.saveKinoCachedPoster(ctx, gKey, sMeta.showPoster)
+                        AppConfig.saveKinoCachedPoster(ctx, cleanTitle, sMeta.showPoster)
+                        return@withPermit sMeta.showPoster
+                    }
+                }
+
+                // 2. IMDb Suggestion API (best Hollywood + Bollywood + Anime + TV coverage!)
+                val imdbPoster = fetchImdbSuggestionPoster(cleanTitle, meta.year, isSeries = isSeries)
                 if (!imdbPoster.isNullOrBlank()) {
                     AppConfig.saveKinoCachedPoster(ctx, gKey, imdbPoster)
-                    AppConfig.saveKinoCachedPoster(ctx, meta.cleanTitle, imdbPoster)
+                    AppConfig.saveKinoCachedPoster(ctx, cleanTitle, imdbPoster)
                     return@withPermit imdbPoster
                 }
 
-                // 2. TVMaze for series/episodes
-                if (meta.seasonEp.isNotBlank()) {
-                    val tvPoster = fetchTvMazePoster(meta.cleanTitle)
+                // 3. TVMaze fallback if not tried yet
+                if (!isSeries) {
+                    val tvPoster = fetchTvMazePoster(cleanTitle)
                     if (!tvPoster.isNullOrBlank()) {
                         AppConfig.saveKinoCachedPoster(ctx, gKey, tvPoster)
-                        AppConfig.saveKinoCachedPoster(ctx, meta.cleanTitle, tvPoster)
+                        AppConfig.saveKinoCachedPoster(ctx, cleanTitle, tvPoster)
                         return@withPermit tvPoster
                     }
                 }
 
-                // 3. Apple iTunes Search API (India first, then US)
-                val itunesPoster = fetchItunesPoster(meta.cleanTitle, "IN")
-                    ?: fetchItunesPoster(meta.cleanTitle, "US")
+                // 4. Apple iTunes Search API (India first, then US)
+                val itunesPoster = fetchItunesPoster(cleanTitle, "IN", isSeries)
+                    ?: fetchItunesPoster(cleanTitle, "US", isSeries)
                 if (!itunesPoster.isNullOrBlank()) {
                     AppConfig.saveKinoCachedPoster(ctx, gKey, itunesPoster)
-                    AppConfig.saveKinoCachedPoster(ctx, meta.cleanTitle, itunesPoster)
+                    AppConfig.saveKinoCachedPoster(ctx, cleanTitle, itunesPoster)
                     return@withPermit itunesPoster
                 }
 
-                // 4. Wikipedia PageImages fallback
-                val wikiPoster = fetchWikipediaPoster(meta.cleanTitle, meta.year)
+                // 5. Kino TV v4.9.0 Wikipedia pilicense=any + Wikidata P345 -> IMDb ID Bridge!
+                val wikiPoster = fetchWikipediaOrWikidataPoster(cleanTitle, meta.year, isSeries)
                 if (!wikiPoster.isNullOrBlank()) {
                     AppConfig.saveKinoCachedPoster(ctx, gKey, wikiPoster)
-                    AppConfig.saveKinoCachedPoster(ctx, meta.cleanTitle, wikiPoster)
+                    AppConfig.saveKinoCachedPoster(ctx, cleanTitle, wikiPoster)
                     return@withPermit wikiPoster
                 }
 
@@ -671,6 +702,173 @@ object KinoParser {
                 null
             }
         }
+    }
+
+    /**
+     * Ported from Kino TV v4.9.0:
+     * Fetches & disk-caches official Show Poster, Season Posters (Vol 1/2/3/4...),
+     * and Episode Titles + Episode Stills + Runtimes from TVMaze in a single embedded call!
+     */
+    suspend fun resolveSeriesMetadata(ctx: Context, rawShowTitle: String): KinoSeriesMeta? = withContext(Dispatchers.IO) {
+        val cleanTitle = rawShowTitle.trim()
+        if (cleanTitle.length < 2) return@withContext null
+
+        // Check permanent disk cache first
+        AppConfig.getKinoSeriesMetaJson(ctx, cleanTitle)?.let { cachedJson ->
+            parseSeriesMetaJson(cachedJson)?.let { return@withContext it }
+        }
+
+        val candidates = linkedSetOf(
+            cleanTitle,
+            cleanTitle.replace("&", "and").replace("+", " ").replace(Regex("\s+"), " ").trim(),
+            cleanTitle.replace(Regex("[^A-Za-z0-9\s]"), " ").replace(Regex("\s+"), " ").trim()
+        ).filter { it.length >= 2 }
+
+        for (q in candidates) {
+            try {
+                val encoded = URLEncoder.encode(q.take(60), "UTF-8")
+                val url = "https://api.tvmaze.com/singlesearch/shows?q=$encoded&embed[]=seasons&embed[]=episodes"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+                    .header("Accept", "application/json")
+                    .build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.backgroundClient, req)
+                val parsed = respObj.use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return@use null
+                    parseTvMazeShowObject(JSONObject(body), cleanTitle)
+                }
+                if (parsed != null) {
+                    AppConfig.saveKinoSeriesMetaJson(ctx, cleanTitle, serializeSeriesMetaJson(parsed))
+                    return@withContext parsed
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        null
+    }
+
+    private fun parseTvMazeShowObject(root: JSONObject, fallbackTitle: String): KinoSeriesMeta? {
+        val showTitle = root.optString("name", "").ifBlank { fallbackTitle }
+        val showImg = root.optJSONObject("image")
+        val showPoster = showImg?.optString("original", "").orEmpty()
+            .ifBlank { showImg?.optString("medium", "").orEmpty() }
+            .replace("http://", "https://")
+
+        val embedded = root.optJSONObject("_embedded")
+        val seasonPosters = LinkedHashMap<Int, String>()
+        val seasonsArr = embedded?.optJSONArray("seasons")
+        if (seasonsArr != null) {
+            for (i in 0 until seasonsArr.length()) {
+                val sObj = seasonsArr.optJSONObject(i) ?: continue
+                val sNum = sObj.optInt("number", 0)
+                if (sNum <= 0) continue
+                val sImg = sObj.optJSONObject("image")
+                val sUrl = sImg?.optString("original", "").orEmpty()
+                    .ifBlank { sImg?.optString("medium", "").orEmpty() }
+                    .replace("http://", "https://")
+                if (sUrl.isNotBlank()) seasonPosters[sNum] = sUrl
+            }
+        }
+
+        val episodesMap = LinkedHashMap<String, KinoEpisodeMeta>()
+        val epsArr = embedded?.optJSONArray("episodes")
+        if (epsArr != null) {
+            for (i in 0 until epsArr.length()) {
+                val eObj = epsArr.optJSONObject(i) ?: continue
+                val sNum = eObj.optInt("season", 0)
+                val eNum = eObj.optInt("number", 0)
+                if (sNum <= 0 || eNum <= 0) continue
+                val key = String.format(Locale.US, "S%02dE%02d", sNum, eNum)
+                val eName = eObj.optString("name", "").trim()
+                val eImg = eObj.optJSONObject("image")
+                val eUrl = eImg?.optString("medium", "").orEmpty()
+                    .ifBlank { eImg?.optString("original", "").orEmpty() }
+                    .replace("http://", "https://")
+                val runtime = eObj.optInt("runtime", 0)
+                episodesMap[key] = KinoEpisodeMeta(eName, eUrl, runtime)
+            }
+        }
+
+        if (showPoster.isBlank() && seasonPosters.isEmpty() && episodesMap.isEmpty()) return null
+        return KinoSeriesMeta(showTitle, showPoster, seasonPosters, episodesMap)
+    }
+
+    private fun serializeSeriesMetaJson(meta: KinoSeriesMeta): String {
+        val sp = JSONObject()
+        meta.seasonPosters.forEach { (k, v) -> sp.put(k.toString(), v) }
+        val eps = JSONObject()
+        meta.episodes.forEach { (k, v) ->
+            eps.put(k, JSONObject().apply {
+                put("t", v.title)
+                put("i", v.thumbUrl)
+                put("r", v.runtimeMin)
+            })
+        }
+        return JSONObject().apply {
+            put("title", meta.showTitle)
+            put("poster", meta.showPoster)
+            put("seasons", sp)
+            put("episodes", eps)
+        }.toString()
+    }
+
+    private fun parseSeriesMetaJson(raw: String): KinoSeriesMeta? {
+        return try {
+            val o = JSONObject(raw)
+            val sp = LinkedHashMap<Int, String>()
+            val spObj = o.optJSONObject("seasons")
+            if (spObj != null) {
+                val keys = spObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val num = k.toIntOrNull() ?: continue
+                    val u = spObj.optString(k, "")
+                    if (u.isNotBlank()) sp[num] = u
+                }
+            }
+            val eps = LinkedHashMap<String, KinoEpisodeMeta>()
+            val epObj = o.optJSONObject("episodes")
+            if (epObj != null) {
+                val keys = epObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val eo = epObj.optJSONObject(k) ?: continue
+                    eps[k] = KinoEpisodeMeta(
+                        title = eo.optString("t", ""),
+                        thumbUrl = eo.optString("i", ""),
+                        runtimeMin = eo.optInt("r", 0)
+                    )
+                }
+            }
+            KinoSeriesMeta(
+                showTitle = o.optString("title", ""),
+                showPoster = o.optString("poster", ""),
+                seasonPosters = sp,
+                episodes = eps
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Extracts a clean episode title from raw filename if present (strips S01E01, 1080p, WEB-DL, codecs, etc.) */
+    fun extractCleanEpisodeNameFromRaw(rawTitle: String, showTitle: String): String {
+        val cleaned = cleanRawFilename(rawTitle)
+        val m = Regex("(?i)\b(?:S\d{1,2}\s*[._-]?\s*E\d{1,3}|\d{1,2}x\d{1,3}|Episode\s*\d{1,3}|Ep\.?\s*\d{1,3})\b").find(cleaned)
+            ?: return ""
+        var tail = cleaned.substring(m.range.last + 1).trim(' ', '-', '_', '.', '•', ':')
+        val stopIdx = Regex(
+            "(?i)\b(2160p|1080p|720p|480p|4k|uhd|hdr|hdr10|dv|dolby|web[- ]?dl|webrip|bluray|blu[- ]?ray|remux|brrip|hdtv|x264|x265|h264|h265|hevc|av1|aac|ddp|atmos|10bit|dual|hindi|english|eng|esub|msub|nf|amzn|dsnp|hmax|atvp)\b"
+        ).find(tail)?.range?.first
+        if (stopIdx != null) tail = tail.substring(0, stopIdx)
+        tail = tail.replace(Regex("[._]+"), " ").replace(Regex("\s+"), " ").trim(' ', '-', ':', '•')
+        if (tail.equals(showTitle, ignoreCase = true)) return ""
+        return if (tail.length in 2..65) tail else ""
     }
 
     private suspend fun fetchImdbSuggestionPoster(cleanTitle: String, year: String, isSeries: Boolean): String? {
@@ -755,10 +953,11 @@ object KinoParser {
         }
     }
 
-    private suspend fun fetchItunesPoster(cleanTitle: String, country: String): String? {
+    private suspend fun fetchItunesPoster(cleanTitle: String, country: String, isSeries: Boolean = false): String? {
         return try {
             val encoded = URLEncoder.encode(cleanTitle.take(50), "UTF-8")
-            val url = "https://itunes.apple.com/search?term=$encoded&media=movie&entity=movie&country=$country&limit=3"
+            val media = if (isSeries) "tvShow&entity=tvSeason" else "movie&entity=movie"
+            val url = "https://itunes.apple.com/search?term=$encoded&media=$media&country=$country&limit=3"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
@@ -779,25 +978,115 @@ object KinoParser {
         }
     }
 
-    private suspend fun fetchWikipediaPoster(cleanTitle: String, year: String): String? {
+    private suspend fun fetchImdbPosterById(ttId: String): String? {
+        if (!ttId.startsWith("tt")) return null
         return try {
-            val q = if (year.isNotBlank()) "$cleanTitle ($year film)" else cleanTitle
-            val encoded = URLEncoder.encode(q.replace(' ', '_'), "UTF-8")
+            val url = "https://v3.sg.media-imdb.com/suggestion/t/${URLEncoder.encode(ttId, "UTF-8")}.json"
             val req = Request.Builder()
-                .url("https://en.wikipedia.org/api/rest_v1/page/summary/$encoded")
-                .header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)")
+                .url(url)
+                .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+                .header("Accept", "application/json")
                 .build()
             val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.backgroundClient, req)
             respObj.use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val obj = JSONObject(resp.body?.string().orEmpty())
-                obj.optJSONObject("thumbnail")?.optString("source", "")?.ifBlank { null }
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("d") ?: return@use null
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    if (item.optString("id") == ttId) {
+                        val img = item.optJSONObject("i")?.optString("imageUrl", "").orEmpty().trim()
+                        if (img.isNotBlank()) {
+                            return@use img.replace(Regex("_V1_.*\.jpg$", RegexOption.IGNORE_CASE), "_V1_SX540.jpg")
+                        }
+                    }
+                }
+                null
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
         }
+    }
+
+    private suspend fun fetchWikidataImdbId(qid: String): String? {
+        if (!qid.startsWith("Q")) return null
+        return try {
+            val req = Request.Builder()
+                .url("https://www.wikidata.org/wiki/Special:EntityData/$qid.json")
+                .header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)")
+                .build()
+            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.backgroundClient, req)
+            respObj.use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val ent = JSONObject(resp.body?.string().orEmpty())
+                    .optJSONObject("entities")?.optJSONObject(qid) ?: return@use null
+                val p345 = ent.optJSONObject("claims")?.optJSONArray("P345") ?: return@use null
+                val tt = p345.optJSONObject(0)
+                    ?.optJSONObject("mainsnak")
+                    ?.optJSONObject("datavalue")
+                    ?.optString("value", "")
+                    .orEmpty()
+                if (tt.startsWith("tt")) tt else null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Ported from Kino TV v4.9.0 MetadataClient:
+     * Wikipedia `pilicense=any` theatrical poster + `pageprops` Wikidata QID -> P345 IMDb ID bridge
+     * (handles dual-title / Indian festival releases cleanly).
+     */
+    private suspend fun fetchWikipediaOrWikidataPoster(cleanTitle: String, year: String, isSeries: Boolean): String? {
+        val searchQueries = linkedSetOf(
+            if (year.isNotBlank()) "$cleanTitle $year ${if (isSeries) "TV series" else "film"}" else "$cleanTitle ${if (isSeries) "TV series" else "film"}",
+            cleanTitle
+        )
+        for (sq in searchQueries) {
+            try {
+                val enc = URLEncoder.encode(sq.take(70), "UTF-8")
+                val url = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=$enc&gsrlimit=3" +
+                    "&prop=pageimages|pageprops&piprop=thumbnail&pithumbsize=540&pilicense=any&format=json"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)")
+                    .build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.backgroundClient, req)
+                var wikiThumbFallback: String? = null
+                val qids = mutableListOf<String>()
+                respObj.use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val pages = JSONObject(resp.body?.string().orEmpty())
+                        .optJSONObject("query")?.optJSONObject("pages") ?: return@use
+                    val keys = pages.keys()
+                    while (keys.hasNext()) {
+                        val page = pages.optJSONObject(keys.next()) ?: continue
+                        val qid = page.optJSONObject("pageprops")?.optString("wikibase_item", "").orEmpty()
+                        if (qid.startsWith("Q")) qids.add(qid)
+                        if (wikiThumbFallback == null) {
+                            val srcUrl = page.optJSONObject("thumbnail")?.optString("source", "").orEmpty()
+                            if (srcUrl.isNotBlank()) wikiThumbFallback = srcUrl
+                        }
+                    }
+                }
+                for (qid in qids.take(2)) {
+                    val ttId = fetchWikidataImdbId(qid)
+                    if (!ttId.isNullOrBlank()) {
+                        val imdbUrl = fetchImdbPosterById(ttId)
+                        if (!imdbUrl.isNullOrBlank()) return imdbUrl
+                    }
+                }
+                if (!wikiThumbFallback.isNullOrBlank()) return wikiThumbFallback
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        return null
     }
 
     fun getPrewarmedStream(baseKey: String): KinoResolvedStream? {
@@ -823,7 +1112,7 @@ object KinoParser {
                 rawList.add(
                     MediaEntry(
                         title = finalTitle,
-                        subtitle = "Hindi Priority",
+                        subtitle = "",
                         url = o.optString("u"),
                         sourceType = MediaSourceType.KINO,
                         thumbUrl = o.optString("th"),
@@ -862,7 +1151,7 @@ object KinoParser {
             val name = cleanRawFilename(clean.substringAfterLast("/").ifBlank { "Kino Stream" })
             val single = MediaEntry(
                 title = name,
-                subtitle = "Direct / DASH • Hindi Priority",
+                subtitle = "",
                 url = clean,
                 sourceType = MediaSourceType.KINO,
                 baseMediaUrl = clean
@@ -918,7 +1207,7 @@ object KinoParser {
             rawResults.add(
                 MediaEntry(
                     title = finalTitle,
-                    subtitle = "Hindi Priority",
+                    subtitle = "",
                     url = directVideo ?: "$baseUrl=m37",
                     sourceType = MediaSourceType.KINO,
                     thumbUrl = "$baseUrl=w480-h720-no",

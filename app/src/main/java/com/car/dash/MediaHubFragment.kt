@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Parcelable
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -165,6 +166,15 @@ class MediaHubFragment : Fragment() {
     private lateinit var kinoBreadcrumbRow: LinearLayout
     private lateinit var btnKinoBack: Button
     private lateinit var kinoBreadcrumbTitle: TextView
+    private val kinoSeriesMetaCache = mutableMapOf<String, KinoSeriesMeta>()
+    private val tabScrollStates = mutableMapOf<MediaSourceType, Parcelable?>()
+    private var kinoRootScrollState: Parcelable? = null
+    private var kinoSeasonsScrollState: Parcelable? = null
+    private var hasInitializedTab = false
+    private lateinit var kinoUpNextCapsule: LinearLayout
+    private lateinit var kinoUpNextTitle: TextView
+    private lateinit var kinoUpNextPlayBtn: Button
+    private var upNextDismissedForUrl: String? = null
 
     private lateinit var mediaRoot: LinearLayout
     private lateinit var tabBarRef: LinearLayout
@@ -288,6 +298,7 @@ class MediaHubFragment : Fragment() {
                     saveEntryResume(activeEntry, player.currentPosition, player.duration.coerceAtLeast(0L))
                 }
             }
+            updateKinoUpNextCapsule()
             notifyMiniPlayerState()
             uiHandler.postDelayed(this, 800L)
         }
@@ -348,8 +359,10 @@ class MediaHubFragment : Fragment() {
                                             val regrouped = KinoParser.groupMultiVersions(requireContext(), list)
                                             tabCache[MediaSourceType.KINO] = regrouped
                                             if (currentTab == MediaSourceType.KINO) {
-                                                listAdapter.submit(regrouped)
-                                                refreshDriveFitShelf()
+                                                val st = recycler.layoutManager?.onSaveInstanceState()
+                                                syncActiveKinoDrillDown(regrouped)
+                                                if (kinoSearchQuery.isBlank()) renderKinoGridState(scrollToTop = false)
+                                                if (st != null) recycler.post { if (isAdded && currentTab == MediaSourceType.KINO) recycler.layoutManager?.onRestoreInstanceState(st) }
                                             }
                                         }
                                     }
@@ -758,6 +771,64 @@ class MediaHubFragment : Fragment() {
             FrameLayout.LayoutParams(AppConfig.dp(ctx, 38, false), AppConfig.dp(ctx, 38, false), Gravity.BOTTOM or Gravity.END).apply {
                 val m = AppConfig.dp(ctx, 10, false)
                 setMargins(m, m, m, m)
+            }
+        )
+
+        // Kino TV v4.9.0 Web Series Last-15s "Up Next" Auto-Play Capsule
+        kinoUpNextCapsule = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = AppConfig.roundedBg(ctx, 0xE60F172A.toInt(), 16, 0x8838BDF8.toInt())
+            val ph = AppConfig.dp(ctx, 10, false)
+            val pv = AppConfig.dp(ctx, 6, false)
+            setPadding(ph, pv, ph, pv)
+        }
+        kinoUpNextTitle = TextView(ctx).apply {
+            setTextColor(Color.WHITE)
+            textSize = 11.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        kinoUpNextPlayBtn = Button(ctx).apply {
+            text = "Play Now"
+            isAllCaps = false
+            textSize = 11f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setTextColor(Color.WHITE)
+            background = AppConfig.roundedBg(ctx, 0xFF2563EB.toInt(), 10)
+            setPadding(AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 4, false))
+            setOnClickListener {
+                kinoUpNextCapsule.isVisible = false
+                swcNext()
+            }
+        }
+        val btnUpNextCancel = Button(ctx).apply {
+            text = "✕"
+            isAllCaps = false
+            textSize = 11f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setTextColor(0xFFCBD5E1.toInt())
+            background = AppConfig.roundedBg(ctx, 0x44FFFFFF, 10)
+            setPadding(AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 4, false))
+            setOnClickListener {
+                upNextDismissedForUrl = currentPlayingUrl
+                kinoUpNextCapsule.isVisible = false
+            }
+        }
+        kinoUpNextCapsule.addView(kinoUpNextTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        kinoUpNextCapsule.addView(kinoUpNextPlayBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        kinoUpNextCapsule.addView(btnUpNextCancel, LinearLayout.LayoutParams(-2, -2))
+        videoContainer.addView(
+            kinoUpNextCapsule,
+            FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+                setMargins(AppConfig.dp(ctx, 12, false), 0, AppConfig.dp(ctx, 56, false), AppConfig.dp(ctx, 12, false))
             }
         )
 
@@ -1230,6 +1301,16 @@ class MediaHubFragment : Fragment() {
         applyAppearance()
         switchTab(MediaSourceType.KINO)
         uiHandler.post(seekTick)
+        if (AppConfig.isAutoResumeEnabled(ctx)) {
+            uiHandler.postDelayed({
+                if (!isAdded || currentPlayingEntry != null) return@postDelayed
+                val last = AppConfig.getLastPlayedMedia(requireContext()) ?: return@postDelayed
+                if (currentTab != last.sourceType) switchTab(last.sourceType)
+                currentPlayingList = listOf(last)
+                currentPlayingIndex = 0
+                playEntry(last)
+            }, 1800L)
+        }
         return mediaRoot
     }
 
@@ -2723,14 +2804,30 @@ class MediaHubFragment : Fragment() {
 
     private fun switchTab(tab: MediaSourceType) {
         if (::inputBox.isInitialized) hideKeyboard(inputBox)
+
+        // Tapping the ALREADY active tab smoothly returns to top (or exits Kino drill-down)
+        if (hasInitializedTab && tab == currentTab) {
+            if (tab == MediaSourceType.KINO && isKinoDrilledIn()) {
+                kinoActiveSeries = null
+                kinoActiveSeasonNum = null
+                kinoActiveMovieCollection = null
+                renderKinoGridState(scrollToTop = true)
+            } else if (::recycler.isInitialized) {
+                recycler.smoothScrollToPosition(0)
+            }
+            return
+        }
+
+        // Save exact scroll position of the tab we are leaving!
+        if (hasInitializedTab && ::recycler.isInitialized) {
+            tabScrollStates[currentTab] = recycler.layoutManager?.onSaveInstanceState()
+        }
+        hasInitializedTab = true
+
         currentTab = tab
         activePlaylistBrowseId = null
         musicShowHistoryChip = false
         kinoSearchQuery = ""
-        kinoActiveSeries = null
-        kinoActiveSeasonNum = null
-        kinoActiveMovieCollection = null
-        if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = false
         if (isFeedCompactMode || compactSlideAnim != null) {
             isFeedCompactMode = false
             resetCollapsibleWrappersImmediate()
@@ -2741,7 +2838,11 @@ class MediaHubFragment : Fragment() {
         val isKino = (tab == MediaSourceType.KINO)
         recycler.layoutManager = if (isKino) GridLayoutManager(requireContext(), 2) else LinearLayoutManager(requireContext())
         val cached = tabCache[tab].orEmpty()
-        listAdapter.submit(cached)
+
+        if (!isKino) {
+            if (::kinoBreadcrumbRow.isInitialized) kinoBreadcrumbRow.isVisible = false
+            listAdapter.submit(cached)
+        }
 
         if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
         searchBar.isVisible = true
@@ -2783,16 +2884,27 @@ class MediaHubFragment : Fragment() {
                 inputBox.setText("")
                 inputBox.hint = "Search Kino movies, series, episodes..."
                 if (cached.isEmpty()) {
+                    listAdapter.submit(emptyList())
                     showTransientStatus("Loading Kino Library...")
                     loadKinoLibrary()
                 } else {
                     showTransientStatus(null)
-                    refreshKinoContinueWatching(cached)
+                    renderKinoGridState(scrollToTop = false)
                 }
             }
         }
         suppressSuggest = false
         refreshDriveFitShelf()
+
+        // Restore exact saved scroll position for this tab!
+        val savedScroll = tabScrollStates[tab]
+        if (savedScroll != null) {
+            recycler.post {
+                if (isAdded && currentTab == tab) {
+                    recycler.layoutManager?.onRestoreInstanceState(savedScroll)
+                }
+            }
+        }
     }
 
     private fun refreshHistoryShelf(isMusic: Boolean) {
@@ -2977,31 +3089,85 @@ class MediaHubFragment : Fragment() {
         return false
     }
 
+    private fun updateKinoUpNextCapsule() {
+        if (!isAdded || !::kinoUpNextCapsule.isInitialized || !::player.isInitialized) return
+        val active = currentPlayingEntry
+        val isKinoEp = active != null && active.sourceType == MediaSourceType.KINO && (active.seasonNum > 0 || active.episodeNum > 0)
+        val hasNext = currentPlayingIndex in 0 until (currentPlayingList.size - 1)
+        val dur = player.duration
+        val pos = player.currentPosition
+        val rem = dur - pos
+
+        if (isKinoEp && hasNext && player.isPlaying && videoContainer.isVisible &&
+            dur >= 30_000L && rem in 1_000L..15_000L && upNextDismissedForUrl != currentPlayingUrl
+        ) {
+            val nextEp = currentPlayingList[currentPlayingIndex + 1]
+            val sec = (rem / 1000L).coerceAtLeast(1L)
+            kinoUpNextTitle.text = "Up Next: ${nextEp.title}"
+            kinoUpNextPlayBtn.text = "Play (${sec}s)"
+            kinoUpNextCapsule.isVisible = true
+        } else if (kinoUpNextCapsule.isVisible) {
+            kinoUpNextCapsule.isVisible = false
+        }
+    }
+
+    private fun ensureSeriesMetaLoaded(series: MediaEntry) {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val key = series.title.lowercase(Locale.US).trim()
+        if (kinoSeriesMetaCache.containsKey(key)) return
+        lifecycleScope.launch {
+            val meta = KinoParser.resolveSeriesMetadata(ctx, series.title) ?: return@launch
+            if (!isAdded) return@launch
+            kinoSeriesMetaCache[key] = meta
+            if (meta.showPoster.isNotBlank()) {
+                series.thumbUrl = meta.showPoster
+                if (currentTab == MediaSourceType.KINO && !isKinoDrilledIn()) {
+                    listAdapter.updateThumbByGroup(series.groupKey, series.url, meta.showPoster)
+                }
+            }
+            if (currentTab == MediaSourceType.KINO && kinoActiveSeries?.title?.equals(series.title, ignoreCase = true) == true) {
+                val curState = recycler.layoutManager?.onSaveInstanceState()
+                renderKinoGridState(scrollToTop = false)
+                if (curState != null) {
+                    recycler.post { if (isAdded && currentTab == MediaSourceType.KINO) recycler.layoutManager?.onRestoreInstanceState(curState) }
+                }
+            }
+        }
+    }
+
     private fun navigateKinoBack() {
         val series = kinoActiveSeries
         if (series != null && kinoActiveSeasonNum != null) {
             val distinctSeasons = series.collectionItems.map { it.seasonNum.coerceAtLeast(1) }.distinct()
             if (distinctSeasons.size >= 2) {
                 kinoActiveSeasonNum = null
-                renderKinoGridState()
+                renderKinoGridState(scrollToTop = false)
+                kinoSeasonsScrollState?.let { st ->
+                    recycler.post { if (isAdded && currentTab == MediaSourceType.KINO) recycler.layoutManager?.onRestoreInstanceState(st) }
+                }
                 return
             }
         }
         kinoActiveSeries = null
         kinoActiveSeasonNum = null
         kinoActiveMovieCollection = null
-        renderKinoGridState()
+        renderKinoGridState(scrollToTop = false)
+        kinoRootScrollState?.let { st ->
+            recycler.post { if (isAdded && currentTab == MediaSourceType.KINO) recycler.layoutManager?.onRestoreInstanceState(st) }
+        }
     }
 
     private fun isKinoDrilledIn(): Boolean =
         currentTab == MediaSourceType.KINO && (kinoActiveSeries != null || kinoActiveMovieCollection != null)
 
-    private fun renderKinoGridState() {
+    private fun renderKinoGridState(scrollToTop: Boolean = true) {
         if (!isAdded || currentTab != MediaSourceType.KINO) return
         val series = kinoActiveSeries
         val movieCol = kinoActiveMovieCollection
 
         if (series != null) {
+            ensureSeriesMetaLoaded(series)
             continueWatchingBox.isVisible = false
             driveFitBox.isVisible = false
             if (::kinoContinuePill.isInitialized) kinoContinuePill.isVisible = false
@@ -3010,43 +3176,72 @@ class MediaHubFragment : Fragment() {
             val episodes = series.collectionItems
             val seasons = episodes.map { it.seasonNum.coerceAtLeast(1) }.distinct().sorted()
             val activeS = kinoActiveSeasonNum
+            val sMeta = kinoSeriesMetaCache[series.title.lowercase(Locale.US).trim()]
 
             if (activeS == null && seasons.size >= 2) {
                 kinoBreadcrumbTitle.text = "${series.title}  •  ${seasons.size} Seasons"
                 val seasonCards = seasons.map { sNum ->
                     val sEps = episodes.filter { it.seasonNum.coerceAtLeast(1) == sNum }.sortedBy { it.episodeNum }
-                    val bestThumb = sEps.firstOrNull { it.thumbUrl.isNotBlank() }?.thumbUrl ?: series.thumbUrl
+                    // Priority: Official TVMaze Season Poster -> Show Official Poster -> Episode HD Poster
+                    val seasonThumb = sMeta?.seasonPosters?.get(sNum)?.takeIf { it.isNotBlank() }
+                        ?: sMeta?.showPoster?.takeIf { it.isNotBlank() }
+                        ?: series.thumbUrl.takeIf { KinoParser.isHdPosterUrl(it) }
+                        ?: sEps.firstOrNull { it.thumbUrl.isNotBlank() }?.thumbUrl
+                        ?: series.thumbUrl
                     MediaEntry(
                         title = "Season $sNum",
                         subtitle = "${sEps.size} Episode${if (sEps.size == 1) "" else "s"}",
                         url = "__kino_season__:$sNum",
                         sourceType = MediaSourceType.KINO,
-                        thumbUrl = bestThumb,
+                        thumbUrl = seasonThumb,
                         groupKey = "${series.groupKey}__s$sNum",
-                        qualityBadge = "S$sNum • ${sEps.size} EP",
+                        qualityBadge = "Season $sNum",
                         isSeriesCollection = true,
                         seasonNum = sNum
                     )
                 }
                 listAdapter.submit(seasonCards)
-                recycler.scrollToPosition(0)
+                if (scrollToTop) recycler.scrollToPosition(0)
             } else {
                 val targetS = activeS ?: seasons.firstOrNull() ?: 1
                 kinoActiveSeasonNum = targetS
                 val sEps = episodes.filter { it.seasonNum.coerceAtLeast(1) == targetS }.sortedBy { it.episodeNum }
                 kinoBreadcrumbTitle.text = "${series.title}  •  Season $targetS (${sEps.size} EP)"
+                val seasonPosterFallback = sMeta?.seasonPosters?.get(targetS)?.takeIf { it.isNotBlank() }
+                    ?: sMeta?.showPoster?.takeIf { it.isNotBlank() }
+                    ?: series.thumbUrl
                 val displayEps = sEps.mapIndexed { idx, ep ->
                     val epNum = if (ep.episodeNum > 0) ep.episodeNum else (idx + 1)
+                    val epKey = String.format(Locale.US, "S%02dE%02d", targetS, epNum)
+                    val epMeta = sMeta?.episodes?.get(epKey)
                     val epBadge = String.format(Locale.US, "E%02d", epNum)
+
+                    // Official Episode Title (TVMaze -> clean parsed filename -> Episode N)
+                    val rawEpName = epMeta?.title?.takeIf { it.isNotBlank() }
+                        ?: KinoParser.extractCleanEpisodeNameFromRaw(ep.versions.firstOrNull()?.rawTitle ?: ep.title, series.title)
+                    val displayTitle = if (rawEpName.isNotBlank()) "$epBadge • $rawEpName" else "Episode $epNum"
+
+                    // Official Episode Still Thumbnail -> Season Poster -> Show Poster
+                    val epThumb = epMeta?.thumbUrl?.takeIf { it.isNotBlank() }
+                        ?: ep.thumbUrl.takeIf { KinoParser.isHdPosterUrl(it) }
+                        ?: seasonPosterFallback.ifBlank { ep.thumbUrl }
+
+                    // Pure clean Duration only (NO WEB-DL / 1080p / codec clutter!)
+                    val cleanDur = ep.durationLabel.ifBlank {
+                        if ((epMeta?.runtimeMin ?: 0) > 0) "${epMeta!!.runtimeMin}m" else ""
+                    }
                     ep.copy(
-                        thumbUrl = ep.thumbUrl.ifBlank { series.thumbUrl },
-                        qualityBadge = ep.qualityBadge.ifBlank { epBadge },
+                        title = displayTitle,
+                        subtitle = cleanDur,
+                        thumbUrl = epThumb,
+                        qualityBadge = epBadge,
+                        durationLabel = cleanDur,
                         isSeriesCollection = false,
                         isMovieCollection = false
                     )
                 }
                 listAdapter.submit(displayEps)
-                recycler.scrollToPosition(0)
+                if (scrollToTop) recycler.scrollToPosition(0)
             }
             return
         }
@@ -3065,7 +3260,7 @@ class MediaHubFragment : Fragment() {
             }
             kinoBreadcrumbTitle.text = "${movieCol.title}  •  ${movies.size} Movies"
             listAdapter.submit(movies)
-            recycler.scrollToPosition(0)
+            if (scrollToTop) recycler.scrollToPosition(0)
             return
         }
 
@@ -3074,6 +3269,7 @@ class MediaHubFragment : Fragment() {
         listAdapter.submit(full)
         refreshKinoContinueWatching(full)
         refreshDriveFitShelf()
+        if (scrollToTop) recycler.scrollToPosition(0)
     }
 
     private fun openKinoEntry(entry: MediaEntry) {
@@ -3081,22 +3277,25 @@ class MediaHubFragment : Fragment() {
             entry.url.startsWith("__kino_season__:") -> {
                 val sNum = entry.url.substringAfter(":").toIntOrNull()
                 if (sNum != null && kinoActiveSeries != null) {
+                    kinoSeasonsScrollState = recycler.layoutManager?.onSaveInstanceState()
                     kinoActiveSeasonNum = sNum
-                    renderKinoGridState()
+                    renderKinoGridState(scrollToTop = true)
                 }
             }
             entry.isSeriesCollection && entry.collectionItems.isNotEmpty() -> {
+                kinoRootScrollState = recycler.layoutManager?.onSaveInstanceState()
                 kinoActiveSeries = entry
                 kinoActiveMovieCollection = null
                 val seasons = entry.collectionItems.map { it.seasonNum.coerceAtLeast(1) }.distinct().sorted()
                 kinoActiveSeasonNum = if (seasons.size <= 1) seasons.firstOrNull() else null
-                renderKinoGridState()
+                renderKinoGridState(scrollToTop = true)
             }
             entry.isMovieCollection && entry.collectionItems.isNotEmpty() -> {
+                kinoRootScrollState = recycler.layoutManager?.onSaveInstanceState()
                 kinoActiveMovieCollection = entry
                 kinoActiveSeries = null
                 kinoActiveSeasonNum = null
-                renderKinoGridState()
+                renderKinoGridState(scrollToTop = true)
             }
             entry.versions.size >= 2 -> showKinoVersionPicker(entry, switchAtPosMs = null)
             else -> playEntry(entry)
@@ -3476,6 +3675,20 @@ class MediaHubFragment : Fragment() {
                     currentPlayingIndex = idx
                     openKinoEntry(entry)
                 }
+                setOnLongClickListener {
+                    AlertDialog.Builder(ctx)
+                        .setTitle("Remove from Continue Watching?")
+                        .setMessage(entry.title)
+                        .setPositiveButton("Remove") { _, _ ->
+                            AppConfig.clearSharedResumePosition(ctx, entry.groupKey, getAllVersionUrls(entry))
+                            tabCache[MediaSourceType.KINO]?.let { refreshKinoContinueWatching(it) }
+                            listAdapter.notifyDataSetChanged()
+                            Toast.makeText(ctx, "Removed from Continue Watching", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                    true
+                }
             }
             val thumbWrap = FrameLayout(ctx).apply {
                 clipToOutline = true
@@ -3556,12 +3769,15 @@ class MediaHubFragment : Fragment() {
                     val regrouped = KinoParser.groupMultiVersions(ctx, cur)
                     tabCache[MediaSourceType.KINO] = regrouped
                     if (currentTab == MediaSourceType.KINO) {
+                        val savedPos = recycler.layoutManager?.onSaveInstanceState()
+                        syncActiveKinoDrillDown(regrouped)
                         if (kinoSearchQuery.isNotBlank()) {
                             filterKinoLibrary(kinoSearchQuery)
                         } else {
-                            listAdapter.submit(regrouped)
-                            refreshKinoContinueWatching(regrouped)
-                            refreshDriveFitShelf()
+                            renderKinoGridState(scrollToTop = false)
+                        }
+                        if (savedPos != null) {
+                            recycler.post { if (isAdded && currentTab == MediaSourceType.KINO) recycler.layoutManager?.onRestoreInstanceState(savedPos) }
                         }
                     }
                 }, 900L)
@@ -3617,6 +3833,31 @@ class MediaHubFragment : Fragment() {
                                         if (getEntryResumePosition(ctx, probeTarget) > 5000L) {
                                             tabCache[MediaSourceType.KINO]?.let { refreshKinoContinueWatching(it) }
                                         }
+                                    }
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    // Prefetch official Season Posters + Episode Titles & Stills for Web Series!
+                    if (entry.isSeriesCollection) {
+                        launch {
+                            try {
+                                val sMeta = KinoParser.resolveSeriesMetadata(ctx, entry.title)
+                                if (sMeta != null && isAdded) {
+                                    kinoSeriesMetaCache[entry.title.lowercase(Locale.US).trim()] = sMeta
+                                    if (sMeta.showPoster.isNotBlank()) {
+                                        entry.thumbUrl = sMeta.showPoster
+                                        if (currentTab == MediaSourceType.KINO && !isKinoDrilledIn()) {
+                                            listAdapter.updateThumbByGroup(entry.groupKey, entry.url, sMeta.showPoster)
+                                        }
+                                    }
+                                    if (currentTab == MediaSourceType.KINO && kinoActiveSeries?.title?.equals(entry.title, ignoreCase = true) == true) {
+                                        val st = recycler.layoutManager?.onSaveInstanceState()
+                                        renderKinoGridState(scrollToTop = false)
+                                        if (st != null) recycler.post { if (isAdded && currentTab == MediaSourceType.KINO) recycler.layoutManager?.onRestoreInstanceState(st) }
                                     }
                                 }
                             } catch (ce: CancellationException) {
@@ -3934,6 +4175,9 @@ class MediaHubFragment : Fragment() {
         activePlayJob?.cancel()
         saveCurrentResume()
         currentPlayingEntry = entry
+        upNextDismissedForUrl = null
+        if (::kinoUpNextCapsule.isInitialized) kinoUpNextCapsule.isVisible = false
+        AppConfig.saveLastPlayedMedia(requireContext(), entry)
         playerPanelExpanded = true
         failedStreamUrls.clear()
         lastLoadedStream = null
@@ -4314,8 +4558,10 @@ class MediaHubFragment : Fragment() {
 
             if (holder.isKinoGrid) {
                 holder.itemView.background = AppConfig.roundedBg(ctx, 0xFF0F172A.toInt(), 14, if (p.isGlass) p.outline else 0x33FFFFFF)
-                holder.thumb.setImageResource(R.drawable.ic_media)
-                loadThumbIntoView(scope, thumbCache, holder.thumb, item.thumbUrl)
+                holder.thumb.setImageDrawable(StoryPosterDrawable(item.title, item.qualityBadge))
+                if (item.thumbUrl.isNotBlank()) {
+                    loadThumbIntoView(scope, thumbCache, holder.thumb, item.thumbUrl)
+                }
 
                 holder.title.text = item.title
                 holder.title.textSize = AppConfig.sp(ctx, 12.5f)
@@ -4347,6 +4593,7 @@ class MediaHubFragment : Fragment() {
                     val sec = (resumeMs / 1000L).coerceAtLeast(0L)
                     val ts = String.format(Locale.US, "%d:%02d", sec / 60L, sec % 60L)
                     val verSuffix = if (item.versions.size >= 2) " • ${item.versions.size} Formats" else ""
+                    holder.sub.isVisible = true
                     holder.sub.text = "▶ Resume $ts$verSuffix"
                     holder.sub.setTextColor(0xFF38BDF8.toInt())
                     holder.progBar?.apply {
@@ -4359,7 +4606,9 @@ class MediaHubFragment : Fragment() {
                         }
                     }
                 } else {
-                    holder.sub.text = item.subtitle.ifBlank { "Kino" }
+                    val cleanSub = item.subtitle.trim()
+                    holder.sub.text = cleanSub
+                    holder.sub.isVisible = cleanSub.isNotBlank()
                     holder.sub.setTextColor(0xFFCBD5E1.toInt())
                     holder.progBar?.visibility = View.GONE
                 }
