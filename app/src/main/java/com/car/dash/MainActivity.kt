@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -96,6 +97,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         enableImmersiveMode()
+        enableHighRefreshRate()
         requestLocationPermissions()
 
         rootFrame = findViewById(R.id.rootFrame)
@@ -207,8 +209,22 @@ class MainActivity : AppCompatActivity() {
         miniPlayerPill.isVisible = mapOnlyMode && lastMiniHasMedia
     }
 
-    fun requestGoogleAccountLogin(onDone: (Boolean) -> Unit = {}) {
-        GoogleAuthManager.showGoogleSignInDialog(this) { loggedIn ->
+    var activeNavEtaMinutes: Int = 0
+        private set
+    var activeNavDestName: String = ""
+        private set
+
+    fun updateNavigationEta(remainingMinutes: Int, destName: String) {
+        val cleanMin = remainingMinutes.coerceAtLeast(0)
+        if (cleanMin == activeNavEtaMinutes && destName == activeNavDestName) return
+        activeNavEtaMinutes = cleanMin
+        activeNavDestName = destName
+        (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)
+            ?.onNavigationEtaUpdated(cleanMin, destName)
+    }
+
+    fun requestGoogleAccountLogin(forceSwitch: Boolean = false, onDone: (Boolean) -> Unit = {}) {
+        GoogleAuthManager.showGoogleSignInDialog(this, forceSwitchAccount = forceSwitch) { loggedIn ->
             (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.onGoogleLoginUpdated()
             onDone(loggedIn)
         }
@@ -847,16 +863,18 @@ class MainActivity : AppCompatActivity() {
             kinoBtnRow.addView(btnClearKino, LinearLayout.LayoutParams(-2, -2))
             kinoCard.addView(kinoBtnRow)
 
-            // Google Account (YouTube & Music Personalized Sync — Zero UnregisteredOnApiConsole Error!)
-            val authCard = addCard(rightPane, "Google Account (YouTube & Music)")
+            // Google Account + microG Status (Fixed Switch Account + Playlists/Feed Sync)
+            val authCard = addCard(rightPane, "Google Account & microG (YouTube & Music)")
             val hasCookieAuth = AppConfig.hasYouTubeCookieAuth(ctx)
             val loggedIn = AppConfig.isGoogleLoggedIn(ctx)
             val accName = AppConfig.getGoogleAccountName(ctx)
+            val microG = GoogleAuthManager.detectMicroG(ctx)
             authCard.addView(TextView(ctx).apply {
+                val mgSuffix = if (microG.installed && microG.isMicroG) " • ${microG.label} detected" else ""
                 text = if (hasCookieAuth) {
-                    "Synced: ${accName.ifBlank { "Google Account" }} • Your Playlists & For You feed active"
+                    "Synced: ${accName.ifBlank { "Google Account" }}$mgSuffix"
                 } else {
-                    "Guest mode • Sign in to load your Playlists, Liked Songs & Suggested Feed"
+                    "Guest mode$mgSuffix • Sign in to load Playlists & Suggested Feed"
                 }
                 textSize = 12f
                 setTextColor(if (hasCookieAuth) 0xFF22C55E.toInt() else p.textSecondary)
@@ -871,10 +889,25 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(p.onPrimary)
                 setOnClickListener {
                     dialog.dismiss()
-                    requestGoogleAccountLogin()
+                    requestGoogleAccountLogin(forceSwitch = hasCookieAuth)
                 }
             }
             authBtnRow.addView(btnLogin, LinearLayout.LayoutParams(0, -2, 1f))
+            if (microG.installed && microG.isMicroG) {
+                val btnMicroG = Button(ctx).apply {
+                    text = "microG"
+                    isAllCaps = false
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                    setTextColor(p.textPrimary)
+                    setOnClickListener {
+                        if (!GoogleAuthManager.openMicroGSettings(ctx)) {
+                            Toast.makeText(ctx, "Could not open ${microG.label}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                authBtnRow.addView(btnMicroG, LinearLayout.LayoutParams(-2, -2).apply { marginStart = 6 })
+            }
             if (loggedIn) {
                 val btnSignOut = Button(ctx).apply {
                     text = "Sign Out"
@@ -890,7 +923,7 @@ class MainActivity : AppCompatActivity() {
                         showSettingsDialog(3)
                     }
                 }
-                authBtnRow.addView(btnSignOut, LinearLayout.LayoutParams(-2, -2).apply { marginStart = 8 })
+                authBtnRow.addView(btnSignOut, LinearLayout.LayoutParams(-2, -2).apply { marginStart = 6 })
             }
             authCard.addView(authBtnRow)
 
@@ -1038,9 +1071,43 @@ class MainActivity : AppCompatActivity() {
             )
     }
 
+    @Suppress("DEPRECATION")
+    private fun enableHighRefreshRate() {
+        try {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                windowManager.defaultDisplay
+            } ?: return
+            val curMode = activeDisplay.mode
+            val modes = activeDisplay.supportedModes ?: return
+            // Pick highest refresh rate matching current physical resolution (120Hz/144Hz on Pad 6, 60Hz on headunit)
+            val bestMode = modes
+                .filter { it.physicalWidth == curMode.physicalWidth && it.physicalHeight == curMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: modes.maxByOrNull { it.refreshRate }
+                ?: return
+            val lp = window.attributes
+            if (lp.preferredDisplayModeId != bestMode.modeId || lp.preferredRefreshRate != bestMode.refreshRate) {
+                lp.preferredDisplayModeId = bestMode.modeId
+                lp.preferredRefreshRate = bestMode.refreshRate
+                window.attributes = lp
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enableHighRefreshRate()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) enableImmersiveMode()
+        if (hasFocus) {
+            enableImmersiveMode()
+            enableHighRefreshRate()
+        }
     }
 
     override fun onDestroy() {

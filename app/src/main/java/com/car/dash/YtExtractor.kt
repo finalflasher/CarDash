@@ -31,12 +31,14 @@ data class KinoVersion(
     val baseMediaUrl: String,
     var qualityLabel: String = "HD",
     var qualityRank: Int = 200,
-    var fileSizeLabel: String = ""
+    var fileSizeLabel: String = "",
+    var durationMs: Long = 0L,
+    var durationLabel: String = ""
 )
 
 data class MediaEntry(
     var title: String,
-    val subtitle: String,
+    var subtitle: String,
     val url: String,
     val sourceType: MediaSourceType,
     var thumbUrl: String = "",
@@ -44,7 +46,14 @@ data class MediaEntry(
     var groupKey: String = "",
     var qualityBadge: String = "",
     var versions: List<KinoVersion> = emptyList(),
-    var activeVersionIdx: Int = 0
+    var activeVersionIdx: Int = 0,
+    var durationMs: Long = 0L,
+    var durationLabel: String = "",
+    var collectionItems: List<MediaEntry> = emptyList(),
+    var isSeriesCollection: Boolean = false,
+    var isMovieCollection: Boolean = false,
+    var seasonNum: Int = 0,
+    var episodeNum: Int = 0
 )
 
 data class MediaPlaylist(
@@ -429,6 +438,52 @@ object YtExtractor {
         scan(root)
     }
 
+    fun parseClockDurationMs(raw: String): Long {
+        val clean = raw.trim()
+        if (clean.isBlank() || !clean.contains(":")) return 0L
+        val parts = clean.split(":").mapNotNull { it.trim().toLongOrNull() }
+        if (parts.size < 2 || parts.size > 3) return 0L
+        return when (parts.size) {
+            2 -> (parts[0] * 60L + parts[1]) * 1000L
+            3 -> (parts[0] * 3600L + parts[1] * 60L + parts[2]) * 1000L
+            else -> 0L
+        }
+    }
+
+    fun formatDurationShort(ms: Long): String {
+        if (ms < 1000L) return ""
+        val totalMin = ((ms + 30_000L) / 60_000L).toInt()
+        if (totalMin < 1) return "${(ms / 1000L).coerceAtLeast(1L)}s"
+        val h = totalMin / 60
+        val m = totalMin % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
+        }
+    }
+
+    private fun extractLockupDurationText(lv: JSONObject): String {
+        try {
+            val overlays = lv.optJSONObject("contentImage")
+                ?.optJSONObject("thumbnailViewModel")
+                ?.optJSONArray("overlays") ?: return ""
+            for (i in 0 until overlays.length()) {
+                val badges = overlays.optJSONObject(i)
+                    ?.optJSONObject("thumbnailOverlayBadgeViewModel")
+                    ?.optJSONArray("thumbnailBadges") ?: continue
+                for (j in 0 until badges.length()) {
+                    val txt = badges.optJSONObject(j)
+                        ?.optJSONObject("thumbnailBadgeViewModel")
+                        ?.optString("text", "").orEmpty().trim()
+                    if (txt.contains(":")) return txt
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return ""
+    }
+
     private fun parseYouTubeEntriesAndPlaylists(
         root: JSONObject?,
         outVideos: MutableList<MediaEntry>,
@@ -455,6 +510,8 @@ object YtExtractor {
                             .ifBlank { extractRunsText(vidObj.optJSONObject("longBylineText")) }
                             .ifBlank { "YouTube" }
                         val len = extractRunsText(vidObj.optJSONObject("lengthText"))
+                        val durMs = parseClockDurationMs(len)
+                        val durLbl = if (durMs > 0L) formatDurationShort(durMs) else len
                         val sub = if (len.isNotBlank()) "$chan • $len" else chan
                         if (vid.length == 11 && title.isNotBlank() && seenVids.add(vid)) {
                             outVideos.add(
@@ -463,7 +520,9 @@ object YtExtractor {
                                     subtitle = sub,
                                     url = "https://www.youtube.com/watch?v=$vid",
                                     sourceType = MediaSourceType.YOUTUBE,
-                                    thumbUrl = "https://i.ytimg.com/vi/$vid/sddefault.jpg"
+                                    thumbUrl = "https://i.ytimg.com/vi/$vid/sddefault.jpg",
+                                    durationMs = durMs,
+                                    durationLabel = durLbl
                                 )
                             )
                         }
@@ -480,13 +539,19 @@ object YtExtractor {
                             ?.optJSONObject(0)?.optJSONObject("text")?.optString("content", "").orEmpty()
                             .ifBlank { "YouTube" }
                         if (contentType.contains("VIDEO", ignoreCase = true) && contentId.length == 11 && title.isNotBlank() && seenVids.add(contentId)) {
+                            val lvLen = extractLockupDurationText(lv)
+                            val lvDurMs = parseClockDurationMs(lvLen)
+                            val lvDurLbl = if (lvDurMs > 0L) formatDurationShort(lvDurMs) else lvLen
+                            val finalSub = if (lvLen.isNotBlank() && !sub.contains(lvLen)) "$sub • $lvLen" else sub
                             outVideos.add(
                                 MediaEntry(
                                     title = title,
-                                    subtitle = sub,
+                                    subtitle = finalSub,
                                     url = "https://www.youtube.com/watch?v=$contentId",
                                     sourceType = MediaSourceType.YOUTUBE,
-                                    thumbUrl = "https://i.ytimg.com/vi/$contentId/sddefault.jpg"
+                                    thumbUrl = "https://i.ytimg.com/vi/$contentId/sddefault.jpg",
+                                    durationMs = lvDurMs,
+                                    durationLabel = lvDurLbl
                                 )
                             )
                         } else if (contentType.contains("PLAYLIST", ignoreCase = true) && contentId.isNotBlank() && title.isNotBlank()) {
@@ -828,12 +893,17 @@ object YtExtractor {
             .take(18)
             .map { item ->
                 val vid = extractVideoId(item.url).orEmpty()
+                val durMs = if (item.duration > 0L) item.duration * 1000L else 0L
+                val durLbl = if (durMs > 0L) formatDurationShort(durMs) else ""
+                val baseSub = item.uploaderName ?: if (isMusic) "Music" else "YouTube"
                 MediaEntry(
                     title = item.name ?: "Untitled",
-                    subtitle = item.uploaderName ?: if (isMusic) "Music" else "YouTube",
+                    subtitle = if (durLbl.isNotBlank() && !isMusic) "$baseSub • $durLbl" else baseSub,
                     url = item.url,
                     sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE,
-                    thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else ""
+                    thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else "",
+                    durationMs = durMs,
+                    durationLabel = durLbl
                 )
             }
     }
@@ -848,12 +918,17 @@ object YtExtractor {
                     .take(12)
                     .map { item ->
                         val vid = extractVideoId(item.url).orEmpty()
+                        val durMs = if (item.duration > 0L) item.duration * 1000L else 0L
+                        val durLbl = if (durMs > 0L) formatDurationShort(durMs) else ""
+                        val baseSub = item.uploaderName ?: if (isMusic) "Music Radio" else "Up Next"
                         MediaEntry(
                             title = item.name ?: "Untitled",
-                            subtitle = item.uploaderName ?: if (isMusic) "Music Radio" else "Up Next",
+                            subtitle = if (durLbl.isNotBlank() && !isMusic) "$baseSub • $durLbl" else baseSub,
                             url = item.url,
                             sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE,
-                            thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else ""
+                            thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else "",
+                            durationMs = durMs,
+                            durationLabel = durLbl
                         )
                     }
             } catch (e: CancellationException) {

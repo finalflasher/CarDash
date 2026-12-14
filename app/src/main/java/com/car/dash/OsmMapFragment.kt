@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
@@ -31,6 +32,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -54,6 +56,9 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -92,6 +97,9 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.tan
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -220,7 +228,13 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var myLocationOverlay: MyLocationNewOverlay? = null
     private var transparentDotBmp: Bitmap? = null
     private var routeLine: Polyline? = null
+    private var routeCasingLine: Polyline? = null
+    private val trafficRouteLines = mutableListOf<Polyline>()
     private val alternateRouteLines = mutableListOf<Polyline>()
+    private var routeTrafficJob: Job? = null
+    private var routeTrafficRefreshJob: Job? = null
+    private var lastTrafficRouteGeoJson: String = ""
+    private var lastBroadcastEtaMin: Int = -1
     private var previewRoutes: List<ActiveRouteData> = emptyList()
     private var selectedRouteIndex = 0
     private var destMarker: Marker? = null
@@ -329,6 +343,34 @@ class OsmMapFragment : Fragment(), LocationListener {
             applyTiltAngle(userTiltDeg, animate = false)
         }
         mapView.invalidate()
+        pushCarMeshToOpenFreeMap()
+    }
+
+    private fun buildCarMeshJsPayload(): Triple<String, String, Boolean> {
+        val ctx = context ?: return Triple("", "229,57,53", true)
+        val style = AppConfig.getCarAvatarStyle(ctx)
+        val paint = AppConfig.getCarPaintColor(ctx)
+        val r = (paint.hex shr 16) and 0xFF
+        val g = (paint.hex shr 8) and 0xFF
+        val b = paint.hex and 0xFF
+        val rgb = "$r,$g,$b"
+        val b64 = if (style.assetFile != null) {
+            try {
+                ctx.assets.open("cars/${style.assetFile}").use { inp ->
+                    Base64.encodeToString(inp.readBytes(), Base64.NO_WRAP)
+                }
+            } catch (_: Exception) {
+                ""
+            }
+        } else ""
+        return Triple(b64, rgb, paint.isStock)
+    }
+
+    private fun pushCarMeshToOpenFreeMap() {
+        val wv = webMapView ?: return
+        if (!wv.isVisible || activeProvider != MapProvider.OPEN_FREE_MAP) return
+        val (b64, rgb, isStock) = buildCarMeshJsPayload()
+        wv.evaluateJavascript("window.setCarMesh && window.setCarMesh('$b64', [$rgb], $isStock);", null)
     }
 
     private fun applyFlatMapCarBitmap() {
@@ -481,6 +523,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapView = MapView(ctx).apply {
             setMultiTouchControls(true)
             isTilesScaledToDpi = true
+            maxZoomLevel = 21.5
             controller.setZoom(cameraPresets[activeCamPresetIdx].baseZoom)
             controller.setCenter(GeoPoint(currentLat, currentLon))
         }
@@ -516,9 +559,10 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                 val density = resources.displayMetrics.density
                 val mapScale = mapView.scaleX.coerceAtLeast(0.5f)
-                val realCarLenPx = projection.metersToPixels(5.0f)
-                val minPx = (13f * density) / mapScale
-                val maxPx = (44f * density) / mapScale
+                // Locked 1:1 to real car length (4.9m = ~2.0m lane width) on ground plane across ALL zoom levels!
+                val realCarLenPx = projection.metersToPixels(4.9f)
+                val minPx = (10f * density) / mapScale
+                val maxPx = (520f * density) / mapScale
                 val carScalePx = (realCarLenPx / 1.58f).coerceIn(minPx, maxPx)
 
                 val needsAnim = car3DRoadRenderer.drawOnRoadPlane(
@@ -954,7 +998,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnClickListener {
                 val next = !AppConfig.isTrafficLayerEnabled(ctx)
                 AppConfig.setTrafficLayerEnabled(ctx, next)
-                if (activeProvider == MapProvider.GOOGLE_TRAFFIC || activeProvider == MapProvider.GOOGLE_SATELLITE) {
+                if (activeProvider == MapProvider.OPEN_FREE_MAP) {
+                    webMapView?.evaluateJavascript("window.setTrafficVisible && window.setTrafficVisible($next);", null)
+                } else if (activeProvider == MapProvider.GOOGLE_TRAFFIC || activeProvider == MapProvider.GOOGLE_SATELLITE) {
                     applyMapProvider(activeProvider!!, forceReload = true)
                 }
                 updateTrafficChipLabel()
@@ -1553,6 +1599,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         lastRoadLimitFetchMs = now
 
         roadLimitJob?.cancel()
+        routeTrafficJob?.cancel()
+        routeTrafficRefreshJob?.cancel()
         roadLimitJob = lifecycleScope.launch(Dispatchers.IO) {
             val resolved = queryOsmRoadSpeedLimit(lat, lon)
             if (resolved != null && isAdded) {
@@ -1853,7 +1901,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val isWebMap = provider == MapProvider.OPEN_FREE_MAP
         val trafficOn = AppConfig.isTrafficLayerEnabled(ctx)
-        btnTrafficToggle.isVisible = !isWebMap
+        btnTrafficToggle.isVisible = true
         btnSatToggle.isVisible = true
         updateSatChipStyle()
 
@@ -1904,9 +1952,21 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun loadOpenFreeMap3DHtml(wv: WebView) {
-        val dark = AppConfig.isNightNow(requireContext())
-        val styleUrl = if (dark) "https://tiles.openfreemap.org/styles/positron" else "https://tiles.openfreemap.org/styles/liberty"
-        val filterCss = if (dark) "filter: invert(92%) hue-rotate(180deg) brightness(95%) contrast(92%);" else ""
+        val ctx = requireContext()
+        val dark = AppConfig.isNightNow(ctx)
+        val trafficOn = AppConfig.isTrafficLayerEnabled(ctx)
+        val styleUrl = if (dark) {
+            "https://tiles.openfreemap.org/styles/dark"
+        } else {
+            "https://tiles.openfreemap.org/styles/liberty"
+        }
+        val (carB64, carRgb, carIsStock) = buildCarMeshJsPayload()
+        val initPreset = cameraPresets[activeCamPresetIdx]
+        val initZoom = initPreset.baseZoom.coerceIn(14.5, 19.5)
+        val initPitch = if (initPreset.tiltDeg > 5f) 52.0 else 0.0
+        val initRouteJson = if (lastTrafficRouteGeoJson.isNotBlank()) lastTrafficRouteGeoJson else "{\"type\":\"FeatureCollection\",\"features\":[]}"
+        val initDestJs = pendingRoute?.destPoint?.let { "[${it.longitude}, ${it.latitude}]" } ?: "null"
+
         val html = """
             <!doctype html>
             <html>
@@ -1916,25 +1976,303 @@ class OsmMapFragment : Fragment(), LocationListener {
               <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
               <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
               <style>
-                html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#0f172a;overflow:hidden;}
-                #map canvas{$filterCss}
-                .car-dot{width:18px;height:18px;border-radius:50%;background:#2563eb;border:3px solid #fff;box-shadow:0 0 14px rgba(37,99,235,0.95);}
+                html,body,#map{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b1120" else "#e2e8f0"};overflow:hidden;}
               </style>
             </head>
             <body>
               <div id="map"></div>
               <script>
                 const map = new maplibregl.Map({
-                  container: 'map', style: '$styleUrl',
-                  center: [$currentLon, $currentLat], zoom: 18.2, pitch: 48, bearing: 0, antialias: true
+                  container: 'map',
+                  style: '$styleUrl',
+                  center: [$currentLon, $currentLat],
+                  zoom: $initZoom,
+                  pitch: $initPitch,
+                  bearing: $currentBearing,
+                  maxZoom: 21.5,
+                  antialias: true
                 });
-                const dotEl = document.createElement('div');
-                dotEl.className = 'car-dot';
-                const carMarker = new maplibregl.Marker({ element: dotEl }).setLngLat([$currentLon, $currentLat]).addTo(map);
+
                 let destMarker = null;
-                let lastLat = $currentLat, lastLon = $currentLon, lastBearing = 0;
-                let presetZoom = 18.2, presetPitch = 48;
+                let lastLat = $currentLat, lastLon = $currentLon, lastBearing = $currentBearing;
+                let presetZoom = $initZoom, presetPitch = $initPitch;
                 let userExploring = false, relockTimer = null;
+                let trafficVisible = $trafficOn;
+                let pendingRouteGeoJson = $initRouteJson;
+                const initDestCoord = $initDestJs;
+
+                // ---- Vektor 3D WebGL Car Engine (Locked to Road Ground Plane & Real Meter Scale!) ----
+                let carMeshData = null; // Float32Array interleaved [x,y,z, nx,ny,nz, r,g,b, emissive]
+                let carVertCount = 0;
+                let carMeshDirty = true;
+
+                function buildArrowTriangles(paintRgb, isStock) {
+                  const cr = isStock ? 0.22 : paintRgb[0] / 255;
+                  const cg = isStock ? 0.74 : paintRgb[1] / 255;
+                  const cb = isStock ? 0.97 : paintRgb[2] / 255;
+                  const tris = [
+                    // Nose -> Left -> Top Crest
+                    [[0,0.08,1.5], [-1.05,0.08,-1.1], [0,0.48,0.1], [cr,cg,cb,0]],
+                    // Nose -> Top Crest -> Right
+                    [[0,0.08,1.5], [0,0.48,0.1], [1.05,0.08,-1.1], [cr,cg,cb,0]],
+                    // Left -> Rear Notch -> Top Crest
+                    [[-1.05,0.08,-1.1], [0,0.10,-0.45], [0,0.48,0.1], [cr*0.72,cg*0.72,cb*0.72,0]],
+                    // Rear Notch -> Right -> Top Crest
+                    [[0,0.10,-0.45], [1.05,0.08,-1.1], [0,0.48,0.1], [cr*0.72,cg*0.72,cb*0.72,0]],
+                    // Ground contact shadow
+                    [[-1.15,0.02,-1.15], [1.15,0.02,-1.15], [0,0.02,1.58], [0.03,0.05,0.1,1]]
+                  ];
+                  const out = new Float32Array(tris.length * 3 * 10);
+                  let o = 0;
+                  for (const t of tris) {
+                    const a = t[0], b = t[1], c = t[2], col = t[3];
+                    const ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+                    const vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+                    let nx = uy*vz - uz*vy, ny = uz*vx - ux*vz, nz = ux*vy - uy*vx;
+                    const nl = Math.hypot(nx, ny, nz) || 1;
+                    nx /= nl; ny /= nl; nz /= nl;
+                    if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+                    for (const pt of [a, b, c]) {
+                      out[o++]=pt[0]; out[o++]=pt[1]; out[o++]=pt[2];
+                      out[o++]=nx; out[o++]=ny; out[o++]=nz;
+                      out[o++]=col[0]; out[o++]=col[1]; out[o++]=col[2]; out[o++]=col[3];
+                    }
+                  }
+                  return { data: out, count: tris.length * 3 };
+                }
+
+                function decodeVmeshBase64(b64, paintRgb, isStock) {
+                  if (!b64 || b64.length < 64) return buildArrowTriangles(paintRgb, isStock);
+                  try {
+                    const bin = atob(b64);
+                    const buf = new ArrayBuffer(bin.length);
+                    const u8 = new Uint8Array(buf);
+                    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+                    const dv = new DataView(buf);
+                    if (u8[0] !== 86 || u8[1] !== 77 || u8[2] !== 48 || u8[3] !== 49) {
+                      return buildArrowTriangles(paintRgb, isStock);
+                    }
+                    const vc = dv.getUint16(4, true);
+                    const tc = dv.getUint16(6, true);
+                    const halfW = dv.getFloat32(8, true) || 0.65;
+                    const halfL = dv.getFloat32(12, true) || 1.45;
+                    const scale = 3.2 / 32767.0;
+                    const vx = new Float32Array(vc), vy = new Float32Array(vc), vz = new Float32Array(vc);
+                    let off = 48;
+                    for (let i = 0; i < vc; i++) {
+                      vx[i] = dv.getInt16(off, true) * scale; off += 2;
+                      vy[i] = dv.getInt16(off, true) * scale; off += 2;
+                      vz[i] = dv.getInt16(off, true) * scale; off += 2;
+                    }
+                    // +2 triangles for soft ground contact shadow quad right under tires
+                    const out = new Float32Array((tc + 2) * 3 * 10);
+                    let o = 0;
+                    const sw = halfW * 1.12, sl = halfL * 1.06;
+                    const shQuad = [
+                      [-sw, 0.02, -sl], [sw, 0.02, -sl], [sw, 0.02, sl],
+                      [-sw, 0.02, -sl], [sw, 0.02, sl], [-sw, 0.02, sl]
+                    ];
+                    for (const pt of shQuad) {
+                      out[o++]=pt[0]; out[o++]=pt[1]; out[o++]=pt[2];
+                      out[o++]=0; out[o++]=1; out[o++]=0;
+                      out[o++]=0.04; out[o++]=0.06; out[o++]=0.10; out[o++]=0.85;
+                    }
+                    const pr = paintRgb[0] / 255, pg = paintRgb[1] / 255, pb = paintRgb[2] / 255;
+                    for (let t = 0; t < tc; t++) {
+                      const i0 = dv.getUint16(off, true);
+                      const i1 = dv.getUint16(off + 2, true);
+                      const i2 = dv.getUint16(off + 4, true);
+                      let r = u8[off + 6] / 255, g = u8[off + 7] / 255, b = u8[off + 8] / 255;
+                      const flags = u8[off + 9];
+                      off += 10;
+                      if ((flags & 2) !== 0 && !isStock) {
+                        const lum = 0.65 + 0.35 * (0.299*r + 0.587*g + 0.114*b);
+                        r = Math.min(1, pr * lum);
+                        g = Math.min(1, pg * lum);
+                        b = Math.min(1, pb * lum);
+                      }
+                      const emissive = (flags & 1) !== 0 ? 1.0 : 0.0;
+                      const x0 = vx[i0], y0 = vy[i0], z0 = vz[i0];
+                      const x1 = vx[i1], y1 = vy[i1], z1 = vz[i1];
+                      const x2 = vx[i2], y2 = vy[i2], z2 = vz[i2];
+                      const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+                      const wx = x2 - x0, wy = y2 - y0, wz = z2 - z0;
+                      let nx = uy*wz - uz*wy, ny = uz*wx - ux*wz, nz = ux*wy - uy*wx;
+                      const nl = Math.hypot(nx, ny, nz) || 1;
+                      nx /= nl; ny /= nl; nz /= nl;
+                      if (ny < -0.15) { nx = -nx; ny = -ny; nz = -nz; }
+                      out[o++]=x0; out[o++]=y0; out[o++]=z0; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
+                      out[o++]=x1; out[o++]=y1; out[o++]=z1; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
+                      out[o++]=x2; out[o++]=y2; out[o++]=z2; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
+                    }
+                    return { data: out, count: (tc + 2) * 3 };
+                  } catch (e) {
+                    return buildArrowTriangles(paintRgb, isStock);
+                  }
+                }
+
+                window.setCarMesh = function(b64, paintRgb, isStock) {
+                  const res = decodeVmeshBase64(b64, paintRgb, isStock);
+                  carMeshData = res.data;
+                  carVertCount = res.count;
+                  carMeshDirty = true;
+                  map.triggerRepaint();
+                };
+                window.setCarMesh('$carB64', [$carRgb], $carIsStock);
+
+                const car3DLayer = {
+                  id: 'vektor-car-3d',
+                  type: 'custom',
+                  renderingMode: '3d',
+                  onAdd: function(mapInst, gl) {
+                    const vs = `
+                      attribute vec3 a_pos;
+                      attribute vec3 a_norm;
+                      attribute vec3 a_col;
+                      attribute float a_em;
+                      uniform mat4 u_matrix;
+                      uniform vec3 u_merc;
+                      uniform float u_scale;
+                      uniform float u_sin;
+                      uniform float u_cos;
+                      varying vec3 v_col;
+                      void main() {
+                        float mx = u_merc.x + (a_pos.x * u_cos + a_pos.z * u_sin) * u_scale;
+                        float my = u_merc.y + (a_pos.x * u_sin - a_pos.z * u_cos) * u_scale;
+                        float mz = u_merc.z + a_pos.y * u_scale;
+                        gl_Position = u_matrix * vec4(mx, my, mz, 1.0);
+                        vec3 lightDir = normalize(vec3(0.45, 0.82, 0.35));
+                        float diff = max(dot(normalize(a_norm), lightDir), 0.0);
+                        float shade = mix(0.48 + 0.58 * diff, 1.0, a_em);
+                        v_col = min(a_col * shade, vec3(1.0));
+                      }
+                    `;
+                    const fs = `
+                      precision mediump float;
+                      varying vec3 v_col;
+                      void main() {
+                        gl_FragColor = vec4(v_col, 1.0);
+                      }
+                    `;
+                    function comp(type, src) {
+                      const sh = gl.createShader(type);
+                      gl.shaderSource(sh, src);
+                      gl.compileShader(sh);
+                      return sh;
+                    }
+                    this.program = gl.createProgram();
+                    gl.attachShader(this.program, comp(gl.VERTEX_SHADER, vs));
+                    gl.attachShader(this.program, comp(gl.FRAGMENT_SHADER, fs));
+                    gl.linkProgram(this.program);
+                    this.aPos = gl.getAttribLocation(this.program, 'a_pos');
+                    this.aNorm = gl.getAttribLocation(this.program, 'a_norm');
+                    this.aCol = gl.getAttribLocation(this.program, 'a_col');
+                    this.aEm = gl.getAttribLocation(this.program, 'a_em');
+                    this.uMatrix = gl.getUniformLocation(this.program, 'u_matrix');
+                    this.uMerc = gl.getUniformLocation(this.program, 'u_merc');
+                    this.uScale = gl.getUniformLocation(this.program, 'u_scale');
+                    this.uSin = gl.getUniformLocation(this.program, 'u_sin');
+                    this.uCos = gl.getUniformLocation(this.program, 'u_cos');
+                    this.vbo = gl.createBuffer();
+                  },
+                  render: function(gl, matrix) {
+                    if (!this.program || !carMeshData || carVertCount <= 0) return;
+                    if (carMeshDirty) {
+                      gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+                      gl.bufferData(gl.ARRAY_BUFFER, carMeshData, gl.STATIC_DRAW);
+                      carMeshDirty = false;
+                    }
+                    const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
+                    // Real road-width car scale: 1.62x model units = ~4.7m length x ~2.05m lane width!
+                    // Grows/shrinks 1-to-1 with real road width across EVERY zoom level!
+                    const worldScale = merc.meterInMercatorCoordinateUnits() * 1.62;
+                    const rad = lastBearing * Math.PI / 180.0;
+
+                    gl.useProgram(this.program);
+                    gl.uniformMatrix4fv(this.uMatrix, false, matrix);
+                    gl.uniform3f(this.uMerc, merc.x, merc.y, merc.z);
+                    gl.uniform1f(this.uScale, worldScale);
+                    gl.uniform1f(this.uSin, Math.sin(rad));
+                    gl.uniform1f(this.uCos, Math.cos(rad));
+
+                    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+                    const stride = 10 * 4;
+                    gl.enableVertexAttribArray(this.aPos);
+                    gl.vertexAttribPointer(this.aPos, 3, gl.FLOAT, false, stride, 0);
+                    gl.enableVertexAttribArray(this.aNorm);
+                    gl.vertexAttribPointer(this.aNorm, 3, gl.FLOAT, false, stride, 3 * 4);
+                    gl.enableVertexAttribArray(this.aCol);
+                    gl.vertexAttribPointer(this.aCol, 3, gl.FLOAT, false, stride, 6 * 4);
+                    gl.enableVertexAttribArray(this.aEm);
+                    gl.vertexAttribPointer(this.aEm, 1, gl.FLOAT, false, stride, 9 * 4);
+
+                    gl.enable(gl.DEPTH_TEST);
+                    gl.depthFunc(gl.LEQUAL);
+                    gl.depthMask(true);
+                    gl.disable(gl.CULL_FACE);
+                    gl.drawArrays(gl.TRIANGLES, 0, carVertCount);
+                    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+                  }
+                };
+
+                map.on('style.load', () => {
+                  const layers = map.getStyle().layers || [];
+                  let firstSymbolId = undefined;
+                  for (const l of layers) {
+                    if (l.type === 'symbol') { firstSymbolId = l.id; break; }
+                  }
+
+                  // 1. Live Google Traffic pure transparent overlay (ZERO Google text labels; OpenFreeMap upright labels stay ON TOP!)
+                  if (!map.getSource('google-traffic')) {
+                    map.addSource('google-traffic', {
+                      type: 'raster',
+                      tiles: [
+                        'https://mt0.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
+                        'https://mt1.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
+                        'https://mt2.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
+                        'https://mt3.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}'
+                      ],
+                      tileSize: 256,
+                      maxzoom: 20
+                    });
+                    map.addLayer({
+                      id: 'google-traffic-layer',
+                      type: 'raster',
+                      source: 'google-traffic',
+                      layout: { visibility: trafficVisible ? 'visible' : 'none' },
+                      paint: { 'raster-opacity': 0.90 }
+                    }, firstSymbolId);
+                  }
+
+                  // 2. Real-Time Traffic-Colored Navigation Route Layer (Blue / Yellow / Orange / Red segments)
+                  if (!map.getSource('vektor-route')) {
+                    map.addSource('vektor-route', { type: 'geojson', data: pendingRouteGeoJson });
+                    map.addLayer({
+                      id: 'vektor-route-casing',
+                      type: 'line',
+                      source: 'vektor-route',
+                      layout: { 'line-join': 'round', 'line-cap': 'round' },
+                      paint: { 'line-color': '#0f172a', 'line-width': 11, 'line-opacity': 0.85 }
+                    }, firstSymbolId);
+                    map.addLayer({
+                      id: 'vektor-route-line',
+                      type: 'line',
+                      source: 'vektor-route',
+                      layout: { 'line-join': 'round', 'line-cap': 'round' },
+                      paint: { 'line-color': ['coalesce', ['get', 'color'], '#1A73E8'], 'line-width': 7.5 }
+                    }, firstSymbolId);
+                  }
+
+                  // 3. Road-Plane 3D WebGL Car Layer
+                  if (!map.getLayer('vektor-car-3d')) {
+                    map.addLayer(car3DLayer);
+                  }
+
+                  if (initDestCoord) {
+                    destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(initDestCoord).addTo(map);
+                  }
+                });
+
                 function scheduleRelock() {
                   if (relockTimer) clearTimeout(relockTimer);
                   relockTimer = setTimeout(() => {
@@ -1948,20 +2286,39 @@ class OsmMapFragment : Fragment(), LocationListener {
                 ['dragend', 'rotateend', 'pitchend', 'zoomend'].forEach(ev => {
                   map.on(ev, (e) => { if (e && e.originalEvent) scheduleRelock(); });
                 });
+
+                window.setTrafficVisible = function(on) {
+                  trafficVisible = !!on;
+                  if (map.getLayer('google-traffic-layer')) {
+                    map.setLayoutProperty('google-traffic-layer', 'visibility', trafficVisible ? 'visible' : 'none');
+                  }
+                };
+                window.setTrafficRoute = function(geojsonObj) {
+                  pendingRouteGeoJson = geojsonObj || { type: 'FeatureCollection', features: [] };
+                  const src = map.getSource('vektor-route');
+                  if (src) src.setData(pendingRouteGeoJson);
+                };
+                window.clearTrafficRoute = function() {
+                  pendingRouteGeoJson = { type: 'FeatureCollection', features: [] };
+                  const src = map.getSource('vektor-route');
+                  if (src) src.setData(pendingRouteGeoJson);
+                  if (destMarker) { destMarker.remove(); destMarker = null; }
+                };
                 window.applyCamPreset = function(z, p, lat, lon) {
                   presetZoom = z; presetPitch = p;
                   if (typeof lat === 'number') { lastLat = lat; lastLon = lon; }
                   userExploring = false;
                   if (relockTimer) clearTimeout(relockTimer);
                   map.easeTo({ center: [lastLon, lastLat], zoom: presetZoom, pitch: presetPitch, bearing: lastBearing, duration: 500 });
+                  map.triggerRepaint();
                 };
                 window.updateCarLocation = function(lat, lon, bearing) {
                   lastLat = lat; lastLon = lon;
                   if (typeof bearing === 'number') lastBearing = bearing;
-                  carMarker.setLngLat([lon, lat]);
                   if (!userExploring) {
-                    map.easeTo({ center: [lon, lat], bearing: lastBearing, duration: 700 });
+                    map.easeTo({ center: [lon, lat], bearing: lastBearing, duration: 650 });
                   }
+                  map.triggerRepaint();
                 };
                 window.flyToDest = function(lat, lon) {
                   if (destMarker) destMarker.remove();
@@ -2035,10 +2392,259 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun removeAllRoutePolylines() {
+        routeTrafficJob?.cancel()
+        routeCasingLine?.let { mapView.overlays.remove(it) }
+        routeCasingLine = null
         routeLine?.let { mapView.overlays.remove(it) }
         routeLine = null
+        trafficRouteLines.forEach { mapView.overlays.remove(it) }
+        trafficRouteLines.clear()
         alternateRouteLines.forEach { mapView.overlays.remove(it) }
         alternateRouteLines.clear()
+    }
+
+    private fun buildRouteGeoJson(segments: List<Pair<List<GeoPoint>, Int>>): String {
+        val features = JSONArray()
+        for ((pts, colorInt) in segments) {
+            if (pts.size < 2) continue
+            val coords = JSONArray()
+            for (pt in pts) {
+                coords.put(JSONArray().apply {
+                    put(pt.longitude)
+                    put(pt.latitude)
+                })
+            }
+            val hex = String.format(Locale.US, "#%06X", colorInt and 0xFFFFFF)
+            features.put(JSONObject().apply {
+                put("type", "Feature")
+                put("properties", JSONObject().apply { put("color", hex) })
+                put("geometry", JSONObject().apply {
+                    put("type", "LineString")
+                    put("coordinates", coords)
+                })
+            })
+        }
+        return JSONObject().apply {
+            put("type", "FeatureCollection")
+            put("features", features)
+        }.toString()
+    }
+
+    private fun pushRouteToOpenFreeMap(segments: List<Pair<List<GeoPoint>, Int>>) {
+        val json = buildRouteGeoJson(segments)
+        lastTrafficRouteGeoJson = json
+        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
+            webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($json);", null)
+        }
+    }
+
+    private fun drawTrafficSegmentsOnMapView(
+        fullPoints: List<GeoPoint>,
+        segments: List<Pair<List<GeoPoint>, Int>>
+    ) {
+        if (!isAdded || !::mapView.isInitialized) return
+        routeCasingLine?.let { mapView.overlays.remove(it) }
+        routeCasingLine = null
+        routeLine?.let { mapView.overlays.remove(it) }
+        routeLine = null
+        trafficRouteLines.forEach { mapView.overlays.remove(it) }
+        trafficRouteLines.clear()
+
+        if (fullPoints.size >= 2) {
+            routeCasingLine = Polyline(mapView).apply {
+                setPoints(fullPoints)
+                outlinePaint.color = 0xCC0F172A.toInt()
+                outlinePaint.strokeWidth = 18f
+            }
+            mapView.overlays.add(routeCasingLine)
+        }
+
+        for ((pts, col) in segments) {
+            if (pts.size < 2) continue
+            val segLine = Polyline(mapView).apply {
+                setPoints(pts)
+                outlinePaint.color = col
+                outlinePaint.strokeWidth = 13f
+            }
+            trafficRouteLines.add(segLine)
+            mapView.overlays.add(segLine)
+        }
+
+        refreshStopMarkersOnMap()
+        myLocationOverlay?.let {
+            mapView.overlays.remove(it)
+            mapView.overlays.add(it)
+        }
+        destMarker?.let {
+            mapView.overlays.remove(it)
+            mapView.overlays.add(it)
+        }
+        bringCar3DOverlayToTop()
+        mapView.invalidate()
+    }
+
+    /**
+     * Real-Time Google Maps Traffic Route Coloring Engine:
+     * Fetches Google's lightweight 4.7 KB transparent live traffic tiles (z=15) along the route in parallel,
+     * classifies each road vertex into:
+     *   - Heavy Traffic: Red (#DC2626)
+     *   - Medium Traffic: Orange (#F97316)
+     *   - Below-Average Traffic: Yellow (#FACC15)
+     *   - Free-Flow Clear: Google Blue (#1A73E8)
+     * Merges consecutive same-color runs so both MapView & OpenFreeMap 3D render crisp live traffic routes!
+     */
+    private suspend fun sampleRouteTrafficColors(points: List<GeoPoint>): List<Pair<List<GeoPoint>, Int>> =
+        withContext(Dispatchers.IO) {
+            val blue = 0xFF1A73E8.toInt()
+            val yellow = 0xFFFACC15.toInt()
+            val orange = 0xFFF97316.toInt()
+            val red = 0xFFDC2626.toInt()
+            if (points.size < 2) return@withContext listOf(points to blue)
+
+            val zoom = 15
+            val nTiles = (1 shl zoom).toDouble()
+            fun latLonToTilePx(lat: Double, lon: Double): IntArray {
+                val xF = ((lon + 180.0) / 360.0) * nTiles
+                val rad = Math.toRadians(lat.coerceIn(-85.0, 85.0))
+                val yF = (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / Math.PI) / 2.0 * nTiles
+                val tx = floor(xF).toInt()
+                val ty = floor(yF).toInt()
+                val px = ((xF - tx) * 256.0).toInt().coerceIn(0, 255)
+                val py = ((yF - ty) * 256.0).toInt().coerceIn(0, 255)
+                return intArrayOf(tx, ty, px, py)
+            }
+
+            // Collect unique tiles along route (capped at 16 tiles for instant <300ms fetch)
+            val coordsInfo = Array(points.size) { idx ->
+                latLonToTilePx(points[idx].latitude, points[idx].longitude)
+            }
+            val uniqueTiles = LinkedHashSet<Pair<Int, Int>>()
+            for (c in coordsInfo) {
+                uniqueTiles.add(c[0] to c[1])
+                if (uniqueTiles.size >= 16) break
+            }
+
+            val tileBitmaps = HashMap<Pair<Int, Int>, Bitmap>()
+            try {
+                coroutineScope {
+                    uniqueTiles.map { (tx, ty) ->
+                        async {
+                            val sub = ((tx + ty) and 3)
+                            val url = "https://mt$sub.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x=$tx&y=$ty&z=$zoom"
+                            try {
+                                val req = Request.Builder()
+                                    .url(url)
+                                    .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+                                    .build()
+                                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.backgroundClient, req)
+                                val bmp = respObj.use { resp ->
+                                    if (!resp.isSuccessful) null
+                                    else resp.body?.bytes()?.let { bytes ->
+                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    }
+                                }
+                                if (bmp != null) (tx to ty) to bmp else null
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    }.awaitAll().filterNotNull().forEach { (key, bmp) ->
+                        tileBitmaps[key] = bmp
+                    }
+                }
+
+                if (tileBitmaps.isEmpty()) return@withContext listOf(points to blue)
+
+                val sev = IntArray(points.size)
+                for (i in points.indices) {
+                    val c = coordsInfo[i]
+                    val bmp = tileBitmaps[c[0] to c[1]] ?: continue
+                    val cx = c[2]
+                    val cy = c[3]
+                    var worst = 0
+                    // Sample 7x7 road footprint (~12m radius) to catch traffic lines despite slight road centerline offsets
+                    for (dy in -3..3) {
+                        val py = (cy + dy).coerceIn(0, bmp.height - 1)
+                        for (dx in -3..3) {
+                            val px = (cx + dx).coerceIn(0, bmp.width - 1)
+                            val pix = bmp.getPixel(px, py)
+                            val a = (pix ushr 24) and 0xFF
+                            if (a < 85) continue
+                            val r = (pix ushr 16) and 0xFF
+                            val g = (pix ushr 8) and 0xFF
+                            val b = pix and 0xFF
+                            val s = when {
+                                // Heavy jam: bright red OR Google dark maroon (112,32,32)
+                                r > 92 && g < 78 && b < 78 && (r - g) >= 40 -> 3
+                                // Medium traffic: orange
+                                r > 175 && g in 72..156 && b < 95 && (r - g) >= 46 -> 2
+                                // Below average traffic: yellow / amber
+                                r > 180 && g in 145..238 && b < 115 && (r - g) < 55 -> 1
+                                else -> 0
+                            }
+                            if (s > worst) worst = s
+                            if (worst == 3) break
+                        }
+                        if (worst == 3) break
+                    }
+                    sev[i] = worst
+                }
+
+                // Smooth 1-vertex isolated spikes so color transitions look sleek and continuous
+                for (i in 1 until sev.size - 1) {
+                    if (sev[i - 1] == sev[i + 1] && sev[i] != sev[i - 1]) {
+                        sev[i] = sev[i - 1]
+                    }
+                }
+
+                fun sevToColor(sv: Int): Int = when (sv) {
+                    3 -> red
+                    2 -> orange
+                    1 -> yellow
+                    else -> blue
+                }
+
+                val out = mutableListOf<Pair<List<GeoPoint>, Int>>()
+                var runColor = sevToColor(maxOf(sev[0], sev[1]))
+                var runPts = mutableListOf(points[0], points[1])
+                for (i in 1 until points.size - 1) {
+                    val segColor = sevToColor(maxOf(sev[i], sev[i + 1]))
+                    if (segColor == runColor) {
+                        runPts.add(points[i + 1])
+                    } else {
+                        out.add(runPts to runColor)
+                        runColor = segColor
+                        runPts = mutableListOf(points[i], points[i + 1])
+                    }
+                }
+                if (runPts.size >= 2) out.add(runPts to runColor)
+                out
+            } finally {
+                tileBitmaps.values.forEach { bmp ->
+                    try { if (!bmp.isRecycled) bmp.recycle() } catch (_: Exception) {}
+                }
+            }
+        }
+
+    private fun refreshActiveRouteTrafficOverlay(route: ActiveRouteData) {
+        routeTrafficJob?.cancel()
+        routeTrafficJob = lifecycleScope.launch {
+            val segments = sampleRouteTrafficColors(route.points)
+            if (!isAdded || pendingRoute !== route) return@launch
+            drawTrafficSegmentsOnMapView(route.points, segments)
+            pushRouteToOpenFreeMap(segments)
+        }
+    }
+
+    private fun startRouteTrafficAutoRefresh() {
+        routeTrafficRefreshJob?.cancel()
+        routeTrafficRefreshJob = lifecycleScope.launch {
+            while (isActive && isNavigating) {
+                delay(60_000L)
+                val r = pendingRoute ?: break
+                refreshActiveRouteTrafficOverlay(r)
+            }
+        }
     }
 
     private fun renderPreviewRoutesOnMap(showAlternates: Boolean) {
@@ -2065,24 +2671,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         val active = routes[activeIdx]
-        routeLine = Polyline(mapView).apply {
-            setPoints(active.points)
-            outlinePaint.color = Color.parseColor("#1A73E8")
-            outlinePaint.strokeWidth = 14f
-        }
-        mapView.overlays.add(routeLine)
-
-        refreshStopMarkersOnMap()
-        myLocationOverlay?.let {
-            mapView.overlays.remove(it)
-            mapView.overlays.add(it)
-        }
-        destMarker?.let {
-            mapView.overlays.remove(it)
-            mapView.overlays.add(it)
-        }
-        bringCar3DOverlayToTop()
-        mapView.invalidate()
+        val initialSegments = listOf(active.points to 0xFF1A73E8.toInt())
+        drawTrafficSegmentsOnMapView(active.points, initialSegments)
+        pushRouteToOpenFreeMap(initialSegments)
+        // Immediately overlay real-time Google Traffic colors (Blue / Yellow / Orange / Red) along the route!
+        refreshActiveRouteTrafficOverlay(active)
     }
 
     private fun rebuildRouteOptionChips() {
@@ -2138,6 +2731,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewMeta.text = "${route.totalDurMin} min (${String.format(Locale.US, "%.1f", route.totalDistKm)} km)$via$subPart"
         rebuildRouteOptionChips()
         renderPreviewRoutesOnMap(showAlternates = !isNavigating)
+        lastBroadcastEtaMin = route.totalDurMin
+        (activity as? MainActivity)?.updateNavigationEta(route.totalDurMin, route.destName)
     }
 
     private fun previewRouteToPoint(destPt: GeoPoint, destName: String, destSubtitle: String, autoResumeNav: Boolean = false) {
@@ -2323,6 +2918,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapView.controller.setZoom(initZoom)
         mapView.controller.animateTo(GeoPoint(currentLat, currentLon))
 
+        lastBroadcastEtaMin = route.totalDurMin
+        (activity as? MainActivity)?.updateNavigationEta(route.totalDurMin, route.destName)
+        startRouteTrafficAutoRefresh()
         updateTurnByTurnProgress(GeoPoint(currentLat, currentLon))
         speakNav("Starting navigation to ${route.destName}. ${route.totalDurMin} minutes.")
     }
@@ -2396,6 +2994,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         applyNav3DTiltMode(false)
         mapView.setMapCenterOffset(0, 0)
         mapView.mapOrientation = 0f
+        routeTrafficRefreshJob?.cancel()
+        lastTrafficRouteGeoJson = ""
+        lastBroadcastEtaMin = 0
+        (activity as? MainActivity)?.updateNavigationEta(0, "")
+        if (webMapView?.isVisible == true && activeProvider == MapProvider.OPEN_FREE_MAP) {
+            webMapView?.evaluateJavascript("window.clearTrafficRoute && window.clearTrafficRoute();", null)
+        }
         removeAllRoutePolylines()
         destMarker?.let { mapView.overlays.remove(it) }
         destMarker = null
@@ -2420,6 +3025,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (activeStops.isEmpty() && distToDestM < 45.0) {
             navBannerText.text = "🏁 Arrived at ${route.destName}"
             navSubText.text = "Destination reached"
+            routeTrafficRefreshJob?.cancel()
+            lastBroadcastEtaMin = 0
+            (activity as? MainActivity)?.updateNavigationEta(0, "")
             speakNav("You have arrived at ${route.destName}")
             isNavigating = false
             btnAddStopNav.isVisible = false
@@ -2461,6 +3069,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             val remKm = distToDestM / 1000.0
             val estMin = ((remKm / (currentSpeedKmh.coerceAtLeast(25).toDouble())) * 60.0).roundToInt().coerceAtLeast(1)
             navSubText.text = "${route.destName} • ${String.format(Locale.US, "%.1f", remKm)} km • $estMin min left"
+            if (abs(estMin - lastBroadcastEtaMin) >= 1) {
+                lastBroadcastEtaMin = estMin
+                (activity as? MainActivity)?.updateNavigationEta(estMin, route.destName)
+            }
 
             val bucket = when {
                 distM <= 40 -> "now"

@@ -24,7 +24,8 @@ data class KinoResolvedStream(
     val isDash: Boolean,
     val dashManifestXml: String? = null,
     val headers: Map<String, String> = emptyMap(),
-    val sourceTag: String = ""
+    val sourceTag: String = "",
+    val durationMs: Long = 0L
 )
 
 data class ParsedKinoMeta(
@@ -32,6 +33,8 @@ data class ParsedKinoMeta(
     val cleanTitle: String,
     val year: String,
     val seasonEp: String,
+    val seasonNum: Int = 0,
+    val episodeNum: Int = 0,
     val resolution: String,
     val qualityLabel: String,
     val qualityRank: Int,
@@ -83,6 +86,100 @@ object KinoParser {
         return String.format(Locale.US, "%.0f MB", mb)
     }
 
+    fun formatDurationLabel(ms: Long): String {
+        if (ms < 30_000L) return ""
+        val totalMin = ((ms + 30_000L) / 60_000L).toInt().coerceAtLeast(1)
+        val h = totalMin / 60
+        val m = totalMin % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
+        }
+    }
+
+    fun parseIso8601DurationMs(raw: String): Long {
+        if (raw.isBlank()) return 0L
+        val m = Regex("PT(?:(\\d+(?:\\.\\d+)?)H)?(?:(\\d+(?:\\.\\d+)?)M)?(?:(\\d+(?:\\.\\d+)?)S)?", RegexOption.IGNORE_CASE)
+            .find(raw) ?: return 0L
+        val h = m.groupValues[1].toDoubleOrNull() ?: 0.0
+        val min = m.groupValues[2].toDoubleOrNull() ?: 0.0
+        val sec = m.groupValues[3].toDoubleOrNull() ?: 0.0
+        val totalMs = ((h * 3600.0 + min * 60.0 + sec) * 1000.0).toLong()
+        return if (totalMs >= 30_000L) totalMs else 0L
+    }
+
+    private fun extractMpdDurationMs(xml: String): Long {
+        val attr = Regex("mediaPresentationDuration\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+            .find(xml)?.groupValues?.getOrNull(1) ?: return 0L
+        return parseIso8601DurationMs(attr)
+    }
+
+    private fun romanOrWordToInt(tok: String): Int {
+        return when (tok.lowercase(Locale.US).trim()) {
+            "1", "i", "one" -> 1
+            "2", "ii", "two" -> 2
+            "3", "iii", "three" -> 3
+            "4", "iv", "four" -> 4
+            "5", "v", "five" -> 5
+            "6", "vi", "six" -> 6
+            "7", "vii", "seven" -> 7
+            "8", "viii", "eight" -> 8
+            "9", "ix", "nine" -> 9
+            "10", "x", "ten" -> 10
+            else -> tok.toIntOrNull() ?: 0
+        }
+    }
+
+    /**
+     * Extracts canonical franchise base title & part index for clubbing movie parts
+     * (e.g., "Harry Potter and the ..." -> "Harry Potter", "KGF Chapter 2" -> "KGF" part 2,
+     * "Dune Part Two" -> "Dune" part 2, "John Wick: Chapter 4" -> "John Wick" part 4).
+     */
+    private fun extractFranchiseBase(cleanTitle: String): Pair<String, Int> {
+        val t = cleanTitle.trim()
+        if (t.length < 3) return t to 0
+
+        // 1. Explicit "and the" franchise (Harry Potter and the..., Pirates of the Caribbean:..., Fantastic Beasts...)
+        val andTheIdx = t.indexOf(" and the ", ignoreCase = true)
+        if (andTheIdx >= 5) {
+            val prefix = t.substring(0, andTheIdx).trim(' ', ':', '-')
+            if (prefix.length >= 4) return prefix to 0
+        }
+
+        // 2. Colon or spaced-dash subtitle franchise ("Avengers: Endgame", "Lord of the Rings: ...", "Spider-Man: ...")
+        val colonMatch = Regex("^(.{4,}?)(?::|\\s+-\\s+)(.+)$").find(t)
+        if (colonMatch != null) {
+            val left = colonMatch.groupValues[1].trim(' ', '-', ':')
+            val right = colonMatch.groupValues[2].trim()
+            val pMatch = Regex("\\b(?:part|chapter|vol\\.?|volume|episode|book)\\s+([0-9ivx]+|one|two|three|four|five)\\b", RegexOption.IGNORE_CASE)
+                .find(right)
+            val partNum = pMatch?.groupValues?.getOrNull(1)?.let { romanOrWordToInt(it) } ?: 0
+            // Strip any trailing part number on left side too (e.g., "KGF Chapter 1: ...")
+            val leftBase = left.replace(Regex("\\s+(?:part|chapter|vol\\.?|volume)\\s+([0-9ivx]+|one|two|three|four|five)$", RegexOption.IGNORE_CASE), "").trim()
+            if (leftBase.length >= 3) return leftBase to partNum
+        }
+
+        // 3. Explicit Part / Chapter / Vol / Volume suffix
+        val partSuffix = Regex("^(.{3,}?)\\s+(?:part|chapter|vol\\.?|volume|book)\\s+([0-9ivx]+|one|two|three|four|five)(?:\\b.*)?$", RegexOption.IGNORE_CASE)
+            .find(t)
+        if (partSuffix != null) {
+            val base = partSuffix.groupValues[1].trim(' ', '-', ':')
+            val num = romanOrWordToInt(partSuffix.groupValues[2])
+            if (base.length >= 3) return base to num
+        }
+
+        // 4. Trailing sequel numeral (2..9 or II..VIII), avoiding standalone numbered titles like "Blade Runner 2049"
+        val seqMatch = Regex("^(.{3,}?)\\s+([2-9]|ii|iii|iv|v|vi|vii|viii)$", RegexOption.IGNORE_CASE).find(t)
+        if (seqMatch != null) {
+            val base = seqMatch.groupValues[1].trim(' ', '-', ':')
+            val num = romanOrWordToInt(seqMatch.groupValues[2])
+            if (base.length >= 3) return base to num
+        }
+
+        return t to 1
+    }
+
     /**
      * Exact Kino v4.6.0 filename parser: extracts clean title, year, SxxExx, resolution,
      * HDR/Remux/Cut label, numeric quality rank, and collision-safe multi-version groupKey.
@@ -106,12 +203,27 @@ object KinoParser {
 
         val lower = raw.lowercase(Locale.US)
 
-        // Detect Season/Episode (S01E02, 1x02)
-        val seMatch = Regex("\\bS(\\d{1,2})[ ._-]?E(\\d{1,2})\\b", RegexOption.IGNORE_CASE).find(raw)
-        val seasonEp = if (seMatch != null) {
-            val s = seMatch.groupValues[1].padStart(2, '0')
-            val e = seMatch.groupValues[2].padStart(2, '0')
-            "S${s}E${e}"
+        // Detect Season/Episode (S01E02, 1x02, Season 1 Episode 2, Ep 04)
+        val seMatch1 = Regex("\\bS(\\d{1,2})[ ._-]?E(\\d{1,3})\\b", RegexOption.IGNORE_CASE).find(raw)
+        val seMatch2 = if (seMatch1 == null) Regex("\\bSeason[ ._-]?(\\d{1,2})[ ._-]*(?:Episode|Ep)[ ._-]?(\\d{1,3})\\b", RegexOption.IGNORE_CASE).find(raw) else null
+        val seMatch3 = if (seMatch1 == null && seMatch2 == null) Regex("\\b(\\d{1,2})x(\\d{2,3})\\b", RegexOption.IGNORE_CASE).find(raw) else null
+        val seMatch4 = if (seMatch1 == null && seMatch2 == null && seMatch3 == null) Regex("\\b(?:Episode|Ep)[ ._-]?(\\d{1,3})\\b", RegexOption.IGNORE_CASE).find(raw) else null
+        val seasonNum = when {
+            seMatch1 != null -> seMatch1.groupValues[1].toIntOrNull() ?: 1
+            seMatch2 != null -> seMatch2.groupValues[1].toIntOrNull() ?: 1
+            seMatch3 != null -> seMatch3.groupValues[1].toIntOrNull() ?: 1
+            seMatch4 != null -> 1
+            else -> 0
+        }
+        val episodeNum = when {
+            seMatch1 != null -> seMatch1.groupValues[2].toIntOrNull() ?: 0
+            seMatch2 != null -> seMatch2.groupValues[2].toIntOrNull() ?: 0
+            seMatch3 != null -> seMatch3.groupValues[2].toIntOrNull() ?: 0
+            seMatch4 != null -> seMatch4.groupValues[1].toIntOrNull() ?: 0
+            else -> 0
+        }
+        val seasonEp = if (seasonNum > 0 && episodeNum > 0) {
+            "S${seasonNum.toString().padStart(2, '0')}E${episodeNum.toString().padStart(2, '0')}"
         } else ""
 
         // Extract release year (1930..2035) avoiding 2160/1080/720/2049-title traps by taking last plausible year
@@ -170,7 +282,10 @@ object KinoParser {
         var stripped = raw
             .replace(Regex("\\[[^\\]]*\\]"), " ")
             .replace(Regex("\\((?:19|20)\\d{2}\\)"), " ")
-            .replace(Regex("\\bS\\d{1,2}[ ._-]?E\\d{1,2}\\b.*", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\bS\\d{1,2}[ ._-]?E\\d{1,3}\\b.*", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\bSeason[ ._-]?\\d{1,2}[ ._-]*(?:Episode|Ep)[ ._-]?\\d{1,3}\\b.*", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\b\\d{1,2}x\\d{2,3}\\b.*", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\b(?:Episode|Ep)[ ._-]?\\d{1,3}\\b.*", RegexOption.IGNORE_CASE), " ")
             .replace(
                 Regex(
                     "\\b(?:2160p|1080p|1080i|720p|576p|480p|4k|uhd|fhd|hdr10\\+?|hdr|dv|dovi|dolby|visionplus\\S*|hevc|av1|x265|x264|h264|h265|10bit|8bit|bluray|blu-ray|brrip|bdrip|web[- ]?dl|webrip|hdrip|remux|dual[- ]?audio|multi[- ]?audio|hindi|english|tamil|telugu|esub|esubs|ddp?5[ .]?1|dd5[ .]?1|truehd|dts[- ]?hd|aac|ac3|atmos|amzn|nf|dsnp|imax|extended|unrated|uncut|director'?s? cut|theatrical|re[- ]?grade|complete|proper|repack)\\b.*",
@@ -207,6 +322,8 @@ object KinoParser {
             cleanTitle = cleanTitle,
             year = year,
             seasonEp = seasonEp,
+            seasonNum = seasonNum,
+            episodeNum = episodeNum,
             resolution = resolution,
             qualityLabel = qualityLabel,
             qualityRank = rank,
@@ -220,18 +337,46 @@ object KinoParser {
      * Merges all formats/resolutions/cuts of the exact same movie or episode into 1 poster card,
      * sorting highest quality first and preserving clean `4K • 3` multi-version badges.
      */
+    fun flattenAllKinoItems(entries: List<MediaEntry>): List<MediaEntry> {
+        val out = ArrayList<MediaEntry>(entries.size)
+        for (e in entries) {
+            if (e.collectionItems.isNotEmpty()) {
+                out.addAll(flattenAllKinoItems(e.collectionItems))
+            } else {
+                out.add(e)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Vektor v3.0.0 Kino Library Engine:
+     * 1. Merges multi-version copies (4K / 1080p / 720p / HDR / Extended) of the same movie or episode.
+     * 2. Shows video DURATION instead of file size on cards & version pickers.
+     * 3. Clubs Web Series episodes (S01E01, S02E01...) into nested Show -> Season -> Episode cards.
+     * 4. Clubs Multi-Part Movie Franchises (Harry Potter, KGF, Dune, Avengers...) into Collection cards!
+     */
     fun groupMultiVersions(ctx: Context, rawEntries: List<MediaEntry>): List<MediaEntry> {
         if (rawEntries.isEmpty()) return emptyList()
 
-        // Flatten any already-grouped entries so re-grouping after title resolution stays idempotent
-        val flat = ArrayList<Triple<KinoVersion, String, ParsedKinoMeta>>(rawEntries.size)
+        // Flatten any nested collections + multi-versions so re-grouping after metadata updates is 100% idempotent
+        val flatEntries = flattenAllKinoItems(rawEntries)
+        val flat = ArrayList<Triple<KinoVersion, String, ParsedKinoMeta>>(flatEntries.size)
         val seenBases = HashSet<String>()
 
-        for (e in rawEntries) {
+        for (e in flatEntries) {
             val sourceVersions = if (e.versions.isNotEmpty()) {
                 e.versions
             } else {
-                listOf(KinoVersion(rawTitle = e.title, url = e.url, baseMediaUrl = e.baseMediaUrl))
+                listOf(
+                    KinoVersion(
+                        rawTitle = e.title,
+                        url = e.url,
+                        baseMediaUrl = e.baseMediaUrl,
+                        durationMs = e.durationMs,
+                        durationLabel = e.durationLabel
+                    )
+                )
             }
             for (v in sourceVersions) {
                 val baseKey = v.baseMediaUrl.substringBefore("=").ifBlank { v.url }
@@ -239,6 +384,13 @@ object KinoParser {
                 val cachedTitle = AppConfig.getKinoCachedTitle(ctx, baseKey)
                 val bestRawTitle = if (!cachedTitle.isNullOrBlank()) cachedTitle else v.rawTitle
                 val cachedSize = AppConfig.getKinoCachedSize(ctx, baseKey).ifBlank { v.fileSizeLabel }
+                val cachedDur = maxOf(
+                    AppConfig.getKinoCachedDurationMs(ctx, baseKey),
+                    AppConfig.getResumeDuration(ctx, v.url),
+                    v.durationMs,
+                    e.durationMs
+                )
+                val durLabel = formatDurationLabel(cachedDur)
                 val meta = parseKinoMeta(bestRawTitle, fallbackId = baseKey)
                 val enriched = KinoVersion(
                     rawTitle = bestRawTitle,
@@ -246,7 +398,9 @@ object KinoParser {
                     baseMediaUrl = v.baseMediaUrl,
                     qualityLabel = meta.qualityLabel,
                     qualityRank = meta.qualityRank,
-                    fileSizeLabel = cachedSize
+                    fileSizeLabel = cachedSize,
+                    durationMs = cachedDur,
+                    durationLabel = durLabel
                 )
                 flat.add(Triple(enriched, e.thumbUrl, meta))
             }
@@ -257,34 +411,51 @@ object KinoParser {
             grouped.getOrPut(item.third.groupKey) { mutableListOf() }.add(item)
         }
 
-        val result = ArrayList<MediaEntry>(grouped.size)
+        val mergedItems = ArrayList<MediaEntry>(grouped.size)
         for ((groupKey, bucket) in grouped) {
-            // Highest quality first (4K Remux -> 4K HDR -> 1080p -> 720p)
             bucket.sortByDescending { it.first.qualityRank }
             val primary = bucket.first()
             val meta = primary.third
             val versions = bucket.map { it.first }
             val topRes = meta.resolution
-            val badge = if (versions.size >= 2) "$topRes • ${versions.size}" else topRes
+            val bestDurMs = maxOf(
+                versions.maxOfOrNull { it.durationMs } ?: 0L,
+                AppConfig.getSharedResumeDuration(ctx, groupKey, versions.map { it.url })
+            )
+            val durLabel = formatDurationLabel(bestDurMs)
+            // Keep duration synced on all versions of the same title
+            if (bestDurMs >= 30_000L) {
+                versions.forEach { ver ->
+                    if (ver.durationMs < 30_000L) {
+                        ver.durationMs = bestDurMs
+                        ver.durationLabel = durLabel
+                    }
+                }
+            }
+            val badge = when {
+                versions.size >= 2 -> "$topRes • ${versions.size}"
+                durLabel.isNotBlank() -> "$topRes • $durLabel"
+                else -> topRes
+            }
 
             val cachedPoster = AppConfig.getKinoCachedPoster(ctx, groupKey)
                 ?: (if (meta.cleanTitle.length >= 2) AppConfig.getKinoCachedPoster(ctx, meta.cleanTitle) else null)
 
-            // Prefer any already-resolved HD poster from bucket, else cachedPoster, else fallback frame
             val existingHd = bucket.firstOrNull { isHdPosterUrl(it.second) }?.second
             val baseThumb = primary.first.baseMediaUrl.substringBefore("=").let { b ->
                 if (b.startsWith("https://lh3.googleusercontent.com")) "$b=w480-h720-no" else primary.second
             }
             val finalThumb = cachedPoster ?: existingHd ?: baseThumb
 
+            // Show DURATION instead of file size (never display GB/MB!)
             val subLabel = if (versions.size >= 2) {
-                "${versions.size} Formats • ${versions.joinToString(" / ") { it.qualityLabel.substringBefore(" ") }.take(28)}"
+                val durPrefix = if (durLabel.isNotBlank()) "$durLabel • " else ""
+                "${durPrefix}${versions.size} Formats • ${versions.joinToString(" / ") { it.qualityLabel.substringBefore(" ") }.take(24)}"
             } else {
-                val sz = primary.first.fileSizeLabel
-                if (sz.isNotBlank()) "${primary.first.qualityLabel} • $sz" else "${primary.first.qualityLabel} • Hindi DASH"
+                if (durLabel.isNotBlank()) "${primary.first.qualityLabel} • $durLabel" else "${primary.first.qualityLabel} • Hindi DASH"
             }
 
-            result.add(
+            mergedItems.add(
                 MediaEntry(
                     title = meta.displayTitle,
                     subtitle = subLabel,
@@ -295,11 +466,134 @@ object KinoParser {
                     groupKey = groupKey,
                     qualityBadge = badge,
                     versions = versions,
-                    activeVersionIdx = 0
+                    activeVersionIdx = 0,
+                    durationMs = bestDurMs,
+                    durationLabel = durLabel,
+                    seasonNum = meta.seasonNum,
+                    episodeNum = meta.episodeNum
                 )
             )
         }
-        return result
+        return clubCollectionsAndSeries(ctx, mergedItems)
+    }
+
+    private fun clubCollectionsAndSeries(ctx: Context, mergedItems: List<MediaEntry>): List<MediaEntry> {
+        if (mergedItems.size <= 1) return mergedItems
+
+        val seriesGroups = LinkedHashMap<String, MutableList<Pair<MediaEntry, ParsedKinoMeta>>>()
+        val movieFranchiseGroups = LinkedHashMap<String, MutableList<Triple<MediaEntry, ParsedKinoMeta, Pair<String, Int>>>>()
+        val orderedTokens = mutableListOf<Pair<String, String>>() // type ("series"/"movie"/"raw") to key
+        val addedKeys = HashSet<String>()
+        val rawPassthrough = LinkedHashMap<String, MediaEntry>()
+
+        for (item in mergedItems) {
+            val meta = parseKinoMeta(item.versions.firstOrNull()?.rawTitle ?: item.title, item.baseMediaUrl)
+            if (meta.isUnresolvedNoise || meta.cleanTitle.length < 2) {
+                val k = "raw_${item.groupKey.ifBlank { item.url }}"
+                rawPassthrough[k] = item
+                if (addedKeys.add(k)) orderedTokens.add("raw" to k)
+                continue
+            }
+            if (meta.seasonNum > 0 && meta.episodeNum > 0) {
+                val showKey = meta.cleanTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+                seriesGroups.getOrPut(showKey) { mutableListOf() }.add(item to meta)
+                val tok = "series:$showKey"
+                if (addedKeys.add(tok)) orderedTokens.add("series" to showKey)
+            } else {
+                val (baseTitle, partOrder) = extractFranchiseBase(meta.cleanTitle)
+                val fKey = baseTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+                movieFranchiseGroups.getOrPut(fKey) { mutableListOf() }.add(Triple(item, meta, baseTitle to partOrder))
+                val tok = "movie:$fKey"
+                if (addedKeys.add(tok)) orderedTokens.add("movie" to fKey)
+            }
+        }
+
+        val out = ArrayList<MediaEntry>(orderedTokens.size)
+        for ((kind, key) in orderedTokens) {
+            when (kind) {
+                "raw" -> rawPassthrough[key]?.let { out.add(it) }
+                "series" -> {
+                    val epsPairs = seriesGroups[key] ?: continue
+                    val sortedPairs = epsPairs.sortedWith(compareBy({ it.second.seasonNum }, { it.second.episodeNum }, { it.first.title }))
+                    val sortedEps = sortedPairs.map { it.first }
+                    val showTitle = sortedPairs.first().second.cleanTitle
+                    val seasons = sortedPairs.map { it.second.seasonNum }.distinct().sorted()
+                    val firstEp = sortedEps.first()
+                    val showPoster = sortedEps.firstOrNull { isHdPosterUrl(it.thumbUrl) }?.thumbUrl
+                        ?: AppConfig.getKinoCachedPoster(ctx, showTitle)
+                        ?: firstEp.thumbUrl
+                    val avgDurMs = sortedEps.map { it.durationMs }.filter { it >= 30_000L }.let { ds ->
+                        if (ds.isNotEmpty()) ds.average().toLong() else 0L
+                    }
+                    val avgLbl = formatDurationLabel(avgDurMs)
+                    val sWord = if (seasons.size == 1) "1 Season" else "${seasons.size} Seasons"
+                    val badge = if (seasons.size > 1) "${seasons.size}S • ${sortedEps.size} Ep" else "${sortedEps.size} Ep"
+                    val sub = buildString {
+                        append("Series • $sWord • ${sortedEps.size} Ep")
+                        if (avgLbl.isNotBlank()) append(" • ~$avgLbl/ep")
+                    }
+                    out.add(
+                        MediaEntry(
+                            title = showTitle,
+                            subtitle = sub,
+                            url = firstEp.url,
+                            sourceType = MediaSourceType.KINO,
+                            thumbUrl = showPoster,
+                            baseMediaUrl = firstEp.baseMediaUrl,
+                            groupKey = "series_$key",
+                            qualityBadge = badge,
+                            durationMs = avgDurMs,
+                            durationLabel = avgLbl,
+                            collectionItems = sortedEps,
+                            isSeriesCollection = true
+                        )
+                    )
+                }
+                "movie" -> {
+                    val mTriples = movieFranchiseGroups[key] ?: continue
+                    if (mTriples.size == 1) {
+                        out.add(mTriples.first().first)
+                    } else {
+                        val sortedTriples = mTriples.sortedWith(
+                            compareBy(
+                                { if (it.third.second > 0) it.third.second else 99 },
+                                { it.second.year.toIntOrNull() ?: 9999 },
+                                { it.first.title }
+                            )
+                        )
+                        val sortedParts = sortedTriples.map { it.first }
+                        val franchiseTitle = sortedTriples.first().third.first
+                        val firstPart = sortedParts.first()
+                        val colPoster = sortedParts.firstOrNull { isHdPosterUrl(it.thumbUrl) }?.thumbUrl
+                            ?: AppConfig.getKinoCachedPoster(ctx, franchiseTitle)
+                            ?: firstPart.thumbUrl
+                        val totalDurMs = sortedParts.sumOf { it.durationMs }
+                        val firstDurLbl = formatDurationLabel(firstPart.durationMs)
+                        val sub = buildString {
+                            append("Collection • ${sortedParts.size} Parts")
+                            if (firstDurLbl.isNotBlank()) append(" • ~$firstDurLbl")
+                        }
+                        out.add(
+                            MediaEntry(
+                                title = franchiseTitle,
+                                subtitle = sub,
+                                url = firstPart.url,
+                                sourceType = MediaSourceType.KINO,
+                                thumbUrl = colPoster,
+                                baseMediaUrl = firstPart.baseMediaUrl,
+                                groupKey = "collection_$key",
+                                qualityBadge = "${sortedParts.size} Parts",
+                                durationMs = if (totalDurMs > 0L) totalDurMs / sortedParts.size else 0L,
+                                durationLabel = firstDurLbl,
+                                collectionItems = sortedParts,
+                                isMovieCollection = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return out
     }
 
     fun isHdPosterUrl(url: String): Boolean {
@@ -530,7 +824,9 @@ object KinoParser {
                         url = o.optString("u"),
                         sourceType = MediaSourceType.KINO,
                         thumbUrl = o.optString("th"),
-                        baseMediaUrl = base
+                        baseMediaUrl = base,
+                        durationMs = maxOf(o.optLong("d", 0L), AppConfig.getKinoCachedDurationMs(ctx, base)),
+                        durationLabel = formatDurationLabel(maxOf(o.optLong("d", 0L), AppConfig.getKinoCachedDurationMs(ctx, base)))
                     )
                 )
             }
@@ -549,6 +845,7 @@ object KinoParser {
                     put("u", e.url)
                     put("th", e.thumbUrl)
                     put("b", e.baseMediaUrl)
+                    put("d", e.durationMs)
                 })
             }
             AppConfig.saveKinoCachedLibraryJson(ctx, albumUrl, arr.toString())
@@ -602,6 +899,17 @@ object KinoParser {
                 AppConfig.saveKinoCachedTitle(ctx, baseUrl, inlineTitle)
             }
 
+            val savedDur = AppConfig.getKinoCachedDurationMs(ctx, baseUrl)
+            // Extract video duration in ms embedded near Google Photos video metadata block when present
+            val inlineDur = if (savedDur >= 30_000L) savedDur else {
+                val dMatch = Regex("\\[\\d{3,4},\\s*\\d{3,4}\\],\\s*(\\d{5,8})\\b").find(window)
+                    ?: Regex("\"video/[a-z0-9+.-]+\"[^\\]]{0,120},(\\d{5,8})\\b", RegexOption.IGNORE_CASE).find(window)
+                val parsed = dMatch?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                if (parsed in 60_000L..21_600_000L) {
+                    AppConfig.saveKinoCachedDurationMs(ctx, baseUrl, parsed)
+                    parsed
+                } else 0L
+            }
             val finalTitle = inlineTitle?.takeIf { it.isNotBlank() } ?: "Kino Movie #${rawResults.size + 1}"
             rawResults.add(
                 MediaEntry(
@@ -610,7 +918,9 @@ object KinoParser {
                     url = directVideo ?: "$baseUrl=m37",
                     sourceType = MediaSourceType.KINO,
                     thumbUrl = "$baseUrl=w480-h720-no",
-                    baseMediaUrl = baseUrl
+                    baseMediaUrl = baseUrl,
+                    durationMs = inlineDur,
+                    durationLabel = formatDurationLabel(inlineDur)
                 )
             )
         }
@@ -619,38 +929,57 @@ object KinoParser {
         groupMultiVersions(ctx, rawResults)
     }
 
-    suspend fun prewarmTopMovies(entries: List<MediaEntry>, cookie: String = "", limit: Int = 12) =
-        withContext(Dispatchers.IO) {
-            val sem = Semaphore(3)
-            coroutineScope {
-                entries.take(limit).forEach { entry ->
-                    val baseClean = entry.baseMediaUrl.substringBefore("=").trim()
-                    if (!baseClean.startsWith("https://lh3.googleusercontent.com")) return@forEach
-                    if (getPrewarmedStream(baseClean) != null) return@forEach
-                    if (!prewarmInFlight.add(baseClean)) return@forEach
-                    launch {
-                        try {
-                            sem.withPermit {
-                                val winner = TurboNetwork.raceFirstNonNull(
-                                    { probeDashManifest("$baseClean=mm,dash-vm", cookie, "prewarm-dash-vm", TurboNetwork.backgroundClient) },
-                                    { probeDashManifest("$baseClean=mm,dash", cookie, "prewarm-dash", TurboNetwork.backgroundClient) },
-                                    {
-                                        delay(450L)
-                                        probeDirectPlayable("$baseClean=m37", cookie, "prewarm-m37")
-                                    }
-                                )
-                                if (winner != null) cacheStream(baseClean, winner)
+    suspend fun prewarmTopMovies(
+        ctx: Context,
+        entries: List<MediaEntry>,
+        cookie: String = "",
+        limit: Int = 18,
+        onDurationDiscovered: ((baseKey: String, durMs: Long) -> Unit)? = null
+    ) = withContext(Dispatchers.IO) {
+        val sem = Semaphore(3)
+        val flatTargets = flattenAllKinoItems(entries).take(limit)
+        coroutineScope {
+            flatTargets.forEach { entry ->
+                val baseClean = entry.baseMediaUrl.substringBefore("=").trim()
+                if (!baseClean.startsWith("https://lh3.googleusercontent.com")) return@forEach
+                val already = getPrewarmedStream(baseClean)
+                if (already != null) {
+                    if (already.durationMs >= 30_000L && AppConfig.getKinoCachedDurationMs(ctx, baseClean) < 30_000L) {
+                        AppConfig.saveKinoCachedDurationMs(ctx, baseClean, already.durationMs)
+                        onDurationDiscovered?.invoke(baseClean, already.durationMs)
+                    }
+                    return@forEach
+                }
+                if (!prewarmInFlight.add(baseClean)) return@forEach
+                launch {
+                    try {
+                        sem.withPermit {
+                            val winner = TurboNetwork.raceFirstNonNull(
+                                { probeDashManifest("$baseClean=mm,dash-vm", cookie, "prewarm-dash-vm", TurboNetwork.backgroundClient) },
+                                { probeDashManifest("$baseClean=mm,dash", cookie, "prewarm-dash", TurboNetwork.backgroundClient) },
+                                {
+                                    delay(450L)
+                                    probeDirectPlayable("$baseClean=m37", cookie, "prewarm-m37")
+                                }
+                            )
+                            if (winner != null) {
+                                cacheStream(baseClean, winner)
+                                if (winner.durationMs >= 30_000L) {
+                                    AppConfig.saveKinoCachedDurationMs(ctx, baseClean, winner.durationMs)
+                                    onDurationDiscovered?.invoke(baseClean, winner.durationMs)
+                                }
                             }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                        } finally {
-                            prewarmInFlight.remove(baseClean)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    } finally {
+                        prewarmInFlight.remove(baseClean)
                     }
                 }
             }
         }
+    }
 
     private fun cacheStream(baseKey: String, stream: KinoResolvedStream) {
         if (streamPrewarmCache.size >= 36) {
@@ -762,12 +1091,14 @@ object KinoParser {
                 if (bodyStr.contains("<MPD", ignoreCase = true) &&
                     (bodyStr.contains("googlevideo.com", ignoreCase = true) || bodyStr.contains("<BaseURL", ignoreCase = true))
                 ) {
+                    val mpdDurMs = extractMpdDurationMs(bodyStr)
                     return KinoResolvedStream(
                         url = resp.request.url.toString(),
                         isDash = true,
                         dashManifestXml = bodyStr,
                         headers = defaultPhotoHeaders(cookie, extraCk),
-                        sourceTag = sourceTag
+                        sourceTag = sourceTag,
+                        durationMs = mpdDurMs
                     )
                 }
             }

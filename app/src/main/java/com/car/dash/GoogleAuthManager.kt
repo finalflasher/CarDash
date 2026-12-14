@@ -3,11 +3,13 @@ package com.car.dash
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -16,6 +18,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
@@ -29,18 +32,20 @@ data class MicroGInfo(
 )
 
 /**
- * Vektor v2.3.0 Google Account Sign-In Manager (Zero UnregisteredOnApiConsole!):
- * - Replaces broken third-party AccountManager OAuth2 (which Google rejects with UnregisteredOnApiConsole)
- *   with a sleek 1-time Google Cookie sign-in dialog (`SAPISID` / `__Secure-3PAPISID`).
- * - The instant login completes, cookies are captured into AppConfig and the temporary WebView is
- *   immediately destroyed (zero ongoing WebView RAM!).
- * - YtExtractor then uses pure native OkHttp Innertube (`SAPISIDHASH` + `Cookie`) to load your real
- *   YouTube Music Playlists, Liked Songs, History & Personalized YouTube Home Feed!
+ * Vektor v3.0.0 Google Account & microG Sign-In Manager:
+ * - Supports seamless Account Switching without the 0.5s black auto-close bug:
+ *   clears old Google/YouTube cookies BEFORE loading AccountChooser (no passive=true auto-bounce)
+ *   and waits until user completes auth on accounts.google.com before capturing session cookies.
+ * - Immediately destroys the temporary WebView after capturing SAPISID cookies (zero ongoing RAM).
+ * - Also detects ReVanced / Vanced / GmsCore microG and provides 1-tap launch to microG settings.
  */
 object GoogleAuthManager {
 
     private const val LOGIN_URL =
-        "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+        "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&hl=en&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+
+    private const val SWITCH_ACCOUNT_URL =
+        "https://accounts.google.com/AccountChooser?service=youtube&uilel=3&hl=en&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
     private const val CLEAN_MOBILE_CHROME_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -71,6 +76,23 @@ object GoogleAuthManager {
             }
         }
         return MicroGInfo(false, "", "Not installed", false)
+    }
+
+    fun openMicroGSettings(ctx: Context): Boolean {
+        val info = detectMicroG(ctx)
+        if (!info.installed || !info.isMicroG) return false
+        return try {
+            val launch = ctx.packageManager.getLaunchIntentForPackage(info.packageName)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(launch)
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun refreshOAuthTokenBlocking(@Suppress("UNUSED_PARAMETER") ctx: Context): String? = null
@@ -116,12 +138,14 @@ object GoogleAuthManager {
     }
 
     /**
-     * Opens a temporary 1-time Google Sign-In dialog; captures YouTube & Music session cookies
-     * (`SAPISIDHASH`), immediately destroys the WebView to free RAM, and syncs real Playlists & Feed!
+     * Opens a temporary 1-time Google Sign-In / Switch Account dialog.
+     * When [forceSwitchAccount] is true, old cookies are wiped asynchronously BEFORE loading
+     * Google's AccountChooser so the dialog never flashes black and auto-closes with stale cookies!
      */
     @SuppressLint("SetJavaScriptEnabled")
     fun showGoogleSignInDialog(
         activity: MainActivity,
+        forceSwitchAccount: Boolean = false,
         onCompleted: (Boolean) -> Unit
     ) {
         val p = AppConfig.getPalette(activity)
@@ -130,6 +154,7 @@ object GoogleAuthManager {
         d.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
         var completed = false
+        var userVisitedAuthFlow = !forceSwitchAccount
         val mainHandler = Handler(Looper.getMainLooper())
         var webViewRef: WebView? = null
 
@@ -149,14 +174,13 @@ object GoogleAuthManager {
 
         fun tryCaptureSession(forceToastIfMissing: Boolean = false): Boolean {
             if (completed) return true
+            if (!forceToastIfMissing && !userVisitedAuthFlow) return false
             try { CookieManager.getInstance().flush() } catch (_: Exception) {}
             val cookies = extractMergedYouTubeCookies()
             if (hasValidSapisid(cookies)) {
                 completed = true
                 AppConfig.setGoogleCookies(activity, cookies)
-                if (AppConfig.getGoogleAccountName(activity).isBlank()) {
-                    AppConfig.setGoogleAccountName(activity, "Google Account (Synced)")
-                }
+                AppConfig.setGoogleAccountName(activity, "Google Account (Syncing...)")
                 YtExtractor.refreshAuth(activity)
                 cleanupWebView()
                 d.dismiss()
@@ -165,6 +189,8 @@ object GoogleAuthManager {
                     val realName = YtExtractor.fetchAccountName(activity)
                     if (!realName.isNullOrBlank()) {
                         AppConfig.setGoogleAccountName(activity, realName)
+                    } else {
+                        AppConfig.setGoogleAccountName(activity, "Google Account (Synced)")
                     }
                     onCompleted(true)
                 }
@@ -186,17 +212,21 @@ object GoogleAuthManager {
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(4, 0, 4, AppConfig.dp(activity, 8, false))
+            setPadding(4, 0, 4, AppConfig.dp(activity, 6, false))
         }
         val titleCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val titleTv = TextView(activity).apply {
-            text = "Sign in to Google (YouTube & Music)"
+            text = if (forceSwitchAccount) "Switch Google Account" else "Sign in to Google (YouTube & Music)"
             textSize = AppConfig.sp(activity, 15.5f)
             setTextColor(p.textPrimary)
             typeface = tfBold
         }
         val subTv = TextView(activity).apply {
-            text = "1-time login • Syncs your Playlists, Liked Songs & Feed natively"
+            text = if (forceSwitchAccount) {
+                "Sign in with your other Google account • Syncs Playlists & Feed"
+            } else {
+                "1-time login • Syncs your Playlists, Liked Songs & Feed natively"
+            }
             textSize = AppConfig.sp(activity, 11.5f)
             setTextColor(p.textSecondary)
         }
@@ -234,14 +264,20 @@ object GoogleAuthManager {
         header.addView(btnCancel, LinearLayout.LayoutParams(-2, -2))
         root.addView(header)
 
+        val loadingBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            visibility = View.VISIBLE
+        }
+        root.addView(loadingBar, LinearLayout.LayoutParams(-1, AppConfig.dp(activity, 4, false)).apply {
+            bottomMargin = AppConfig.dp(activity, 4, false)
+        })
+
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
-        // Clear stale login cookies before fresh account sign-in if switching accounts
-        if (!AppConfig.hasYouTubeCookieAuth(activity)) {
-            cm.removeSessionCookies(null)
-        }
 
         val wv = WebView(activity).apply {
+            // Never flash a black rectangle while Google's white sign-in page loads!
+            setBackgroundColor(Color.WHITE)
             cm.setAcceptThirdPartyCookies(this, true)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -250,7 +286,15 @@ object GoogleAuthManager {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString().orEmpty()
-                    if (u.startsWith("https://music.youtube.com") || u.startsWith("https://www.youtube.com") || u.startsWith("https://m.youtube.com")) {
+                    if (u.contains("accounts.google.com")) {
+                        userVisitedAuthFlow = true
+                    }
+                    if (userVisitedAuthFlow && (
+                            u.startsWith("https://music.youtube.com") ||
+                            u.startsWith("https://www.youtube.com") ||
+                            u.startsWith("https://m.youtube.com")
+                        )
+                    ) {
                         if (tryCaptureSession()) return true
                     }
                     return false
@@ -258,9 +302,18 @@ object GoogleAuthManager {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    loadingBar.visibility = View.GONE
                     val u = url.orEmpty()
-                    if (u.startsWith("https://music.youtube.com") || u.startsWith("https://www.youtube.com") || u.startsWith("https://m.youtube.com")) {
-                        mainHandler.postDelayed({ tryCaptureSession() }, 450L)
+                    if (u.contains("accounts.google.com")) {
+                        userVisitedAuthFlow = true
+                    }
+                    if (userVisitedAuthFlow && (
+                            u.startsWith("https://music.youtube.com") ||
+                            u.startsWith("https://www.youtube.com") ||
+                            u.startsWith("https://m.youtube.com")
+                        )
+                    ) {
+                        mainHandler.postDelayed({ tryCaptureSession() }, 500L)
                     }
                 }
             }
@@ -272,7 +325,9 @@ object GoogleAuthManager {
             override fun run() {
                 if (completed || !d.isShowing) return
                 val u = wv.url.orEmpty()
-                if (u.contains("youtube.com") && tryCaptureSession()) return
+                if (userVisitedAuthFlow && u.contains("youtube.com") && !u.contains("accounts.google.com") && tryCaptureSession()) {
+                    return
+                }
                 mainHandler.postDelayed(this, 1400L)
             }
         }
@@ -294,7 +349,21 @@ object GoogleAuthManager {
             AppConfig.applyDialogGlassBlur(this, activity)
         }
         d.show()
-        wv.loadUrl(LOGIN_URL)
-        mainHandler.postDelayed(pollTask, 2000L)
+
+        if (forceSwitchAccount || !AppConfig.hasYouTubeCookieAuth(activity)) {
+            // Async cookie wipe finishes cleanly BEFORE loading Google's AccountChooser!
+            cm.removeAllCookies {
+                mainHandler.post {
+                    try { cm.flush() } catch (_: Exception) {}
+                    if (d.isShowing && webViewRef != null) {
+                        wv.loadUrl(if (forceSwitchAccount) SWITCH_ACCOUNT_URL else LOGIN_URL)
+                        mainHandler.postDelayed(pollTask, 2200L)
+                    }
+                }
+            }
+        } else {
+            wv.loadUrl(LOGIN_URL)
+            mainHandler.postDelayed(pollTask, 2200L)
+        }
     }
 }

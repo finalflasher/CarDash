@@ -54,23 +54,13 @@ enum class MapProvider(val id: Int, val label: String) {
 
 enum class CarAvatarStyle(val id: Int, val label: String, val assetFile: String?) {
     SUPER_CAR(1, "Super Car", "super_car.vmesh"),
-    GTR_R35(5, "GT-R R35", "gtr_r35.vmesh"),
-    PORSCHE_TAYCAN(6, "Sports EV", "porsche_taycan.vmesh"),
-    G_WAGON(3, "G-Wagon SUV", "g_wagon.vmesh"),
-    CYBERTRUCK(7, "Cybertruck", "cybertruck.vmesh"),
+    GTR_R35(5, "Sports Coupe", "gtr_r35.vmesh"),
     HATCHBACK(0, "Hatchback", "hatchback.vmesh"),
     SEDAN(2, "Sedan", "sedan.vmesh"),
-    LUXURY_SUV(8, "Luxury SUV", "luxury_suv.vmesh"),
-    JDM_COUPE(9, "JDM Coupe", "jdm_coupe.vmesh"),
-    POLICE_INTERCEPTOR(10, "Police Car", "police_modern.vmesh"),
-    TAXI(11, "Yellow Taxi", "taxi.vmesh"),
-    RETRO_POLICE(12, "Retro Police", "police_retro.vmesh"),
-    STEALTH_VAN(13, "Stealth Van", "van.vmesh"),
-    AMBULANCE(14, "Ambulance", "ambulance.vmesh"),
-    CITY_BUS(15, "City Bus", "bus.vmesh"),
-    DELIVERY_TRUCK(16, "Cargo Truck", "delivery_truck.vmesh"),
-    TOW_TRUCK(17, "Tow Truck", "tow_truck.vmesh"),
-    GARBAGE_TRUCK(18, "Garbage Truck", "garbage_truck.vmesh"),
+    G_WAGON(3, "SUV", "g_wagon.vmesh"),
+    CYBERTRUCK(7, "Cybertruck", "cybertruck.vmesh"),
+    STEALTH_VAN(13, "Van", "van.vmesh"),
+    POLICE_INTERCEPTOR(10, "Police", "police_modern.vmesh"),
     ARROW(4, "3D Arrow", null);
 
     companion object {
@@ -191,7 +181,7 @@ class FrostedGlassDrawable(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "2.5.0"
+    const val APP_VERSION = "3.0.0"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -398,6 +388,17 @@ object AppConfig {
     fun saveKinoCachedSize(ctx: Context, baseUrl: String, sizeLabel: String) {
         if (baseUrl.isNotBlank() && sizeLabel.isNotBlank()) {
             prefs(ctx).edit().putString("kino_size_${baseUrl.hashCode()}", sizeLabel).apply()
+        }
+    }
+
+    fun getKinoCachedDurationMs(ctx: Context, baseUrl: String): Long {
+        if (baseUrl.isBlank()) return 0L
+        return prefs(ctx).getLong("kino_dur_${baseUrl.hashCode()}", 0L)
+    }
+
+    fun saveKinoCachedDurationMs(ctx: Context, baseUrl: String, durMs: Long) {
+        if (baseUrl.isNotBlank() && durMs >= 30_000L) {
+            prefs(ctx).edit().putLong("kino_dur_${baseUrl.hashCode()}", durMs).apply()
         }
     }
 
@@ -678,7 +679,9 @@ object AppConfig {
                             subtitle = o.optString("sub", if (isMusic) "Previously Played" else "Watched"),
                             url = url,
                             sourceType = st,
-                            thumbUrl = o.optString("thumb", "")
+                            thumbUrl = o.optString("thumb", ""),
+                            durationMs = o.optLong("durMs", 0L),
+                            durationLabel = o.optString("durLbl", "")
                         )
                     )
                 }
@@ -703,6 +706,8 @@ object AppConfig {
                 put("sub", e.subtitle)
                 put("url", e.url)
                 put("thumb", e.thumbUrl)
+                put("durMs", e.durationMs)
+                put("durLbl", e.durationLabel)
             })
         }
         prefs(ctx).edit().putString(key, arr.toString()).apply()
