@@ -86,6 +86,25 @@ object OtaUpdater {
         outFile
     }
 
+    fun formatReleaseNotes(rawNotes: String, version: String): String {
+        val cleaned = rawNotes
+            .replace("\r\n", "\n")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("## ") && !it.startsWith("# ") }
+            .map { ln ->
+                val stripped = ln
+                    .removePrefix("- ")
+                    .removePrefix("* ")
+                    .removePrefix("• ")
+                    .replace("**", "")
+                    .trim()
+                "• $stripped"
+            }
+            .joinToString("\n")
+        return if (cleaned.isNotBlank()) cleaned else "• Performance improvements, UI polish & bug fixes in v$version."
+    }
+
     fun installApk(ctx: Context, apkFile: File) {
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {

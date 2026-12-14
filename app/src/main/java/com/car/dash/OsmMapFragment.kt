@@ -192,6 +192,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var gpsBadge: TextView
     private lateinit var btnTrafficToggle: Button
     private lateinit var btnSatToggle: Button
+    private lateinit var topOverlayRef: LinearLayout
+    private lateinit var bottomStackRef: LinearLayout
 
     // Real-time optical blurred Liquid Glass backdrop state (API 28-34)
     private val glassBackdrop = GlassBackdropState()
@@ -821,6 +823,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             isAllCaps = false
             minWidth = 0
             minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
             setTextColor(Color.WHITE)
             setOnClickListener { toggleRouteOverview() }
         }
@@ -829,12 +833,14 @@ class OsmMapFragment : Fragment(), LocationListener {
             isAllCaps = false
             minWidth = 0
             minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
             setBackgroundColor(0xFFDC2626.toInt())
             setTextColor(Color.WHITE)
             setOnClickListener { stopNavigation() }
         }
-        navBannerCard.addView(navTextCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
-        navBannerCard.addView(btnRouteOverview, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        navBannerCard.addView(navTextCol, LinearLayout.LayoutParams(-2, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
+        navBannerCard.addView(btnRouteOverview, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 5) })
         navBannerCard.addView(btnStopNav, LinearLayout.LayoutParams(-2, -2))
 
         // Active Pit-Stop "Via: <Stop>" Pill Bar
@@ -1015,7 +1021,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         btnSatToggle = Button(ctx).apply {
-            text = "Sat"
+            text = "Road"
             isAllCaps = false
             minWidth = 0
             minimumWidth = 0
@@ -1023,32 +1029,13 @@ class OsmMapFragment : Fragment(), LocationListener {
             minimumHeight = 0
             setOnClickListener {
                 val next = when (activeProvider) {
-                    MapProvider.GOOGLE_SATELLITE -> MapProvider.GOOGLE_TRAFFIC
-                    MapProvider.OPEN_FREE_MAP -> MapProvider.GOOGLE_TRAFFIC
-                    else -> MapProvider.GOOGLE_SATELLITE
+                    MapProvider.GOOGLE_TRAFFIC -> MapProvider.GOOGLE_SATELLITE
+                    MapProvider.GOOGLE_SATELLITE -> MapProvider.OPEN_FREE_MAP
+                    else -> MapProvider.GOOGLE_TRAFFIC
                 }
                 AppConfig.setMapProvider(ctx, next)
                 applyMapProvider(next, forceReload = true)
-                Toast.makeText(
-                    ctx,
-                    if (next == MapProvider.GOOGLE_SATELLITE) "Satellite View" else "Road View",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            setOnLongClickListener {
-                val next = if (activeProvider == MapProvider.OPEN_FREE_MAP) {
-                    MapProvider.GOOGLE_TRAFFIC
-                } else {
-                    MapProvider.OPEN_FREE_MAP
-                }
-                AppConfig.setMapProvider(ctx, next)
-                applyMapProvider(next, forceReload = true)
-                Toast.makeText(
-                    ctx,
-                    if (next == MapProvider.OPEN_FREE_MAP) "3D Vector Map (Upright Text)" else "Google Road View",
-                    Toast.LENGTH_SHORT
-                ).show()
-                true
+                Toast.makeText(ctx, next.label, Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -1072,17 +1059,18 @@ class OsmMapFragment : Fragment(), LocationListener {
             elevation = AppConfig.dp(ctx, 6, false).toFloat()
         }
 
-        val chipSz = AppConfig.dp(ctx, 38)
+        val chipSz = AppConfig.dp(ctx, 34)
         listOf(btnHome, btnWork, btnCng, btnRecenter).forEachIndexed { idx, b ->
             quickRow.addView(b, LinearLayout.LayoutParams(chipSz, chipSz).apply {
-                if (idx > 0) marginStart = AppConfig.dp(ctx, 5, false)
+                if (idx > 0) marginStart = AppConfig.dp(ctx, 5)
             })
         }
-        quickRow.addView(btnTrafficToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5, false) })
-        quickRow.addView(btnSatToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5, false) })
-        quickRow.addView(gpsBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = AppConfig.dp(ctx, 5, false) })
+        quickRow.addView(btnTrafficToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
+        quickRow.addView(btnSatToggle, LinearLayout.LayoutParams(-2, chipSz).apply { marginStart = AppConfig.dp(ctx, 5) })
+        quickRow.addView(gpsBadge, LinearLayout.LayoutParams(-2, -2).apply { marginStart = AppConfig.dp(ctx, 5) })
 
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        topOverlayRef = topOverlay
         val topRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1090,24 +1078,24 @@ class OsmMapFragment : Fragment(), LocationListener {
         topRow.addView(searchBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
         topRow.addView(speedCluster, LinearLayout.LayoutParams(-2, -2))
         topOverlay.addView(topRow)
-        topOverlay.addView(searchSuggestionsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4, false) })
-        topOverlay.addView(navBannerCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6, false) })
-        topOverlay.addView(viaStopBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4, false) })
-        topOverlay.addView(addStopPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6, false) })
+        topOverlay.addView(searchSuggestionsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4) })
+        topOverlay.addView(addStopPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6) })
 
         val bottomBarRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         bottomBarRow.addView(quickRow, LinearLayout.LayoutParams(0, -2, 1f))
-        val fabSz = AppConfig.dp(ctx, 46)
+        val fabSz = AppConfig.dp(ctx, 40)
         bottomBarRow.addView(btnAddStopNav, LinearLayout.LayoutParams(fabSz, fabSz).apply {
-            marginStart = AppConfig.dp(ctx, 8, false)
+            marginStart = AppConfig.dp(ctx, 8)
         })
 
         val bottomStack = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        bottomStack.addView(previewCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+        bottomStackRef = bottomStack
+        bottomStack.addView(previewCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6) })
         bottomStack.addView(bottomBarRow, LinearLayout.LayoutParams(-1, -2))
+        applyNavBannerPosition()
 
         mapRoot.addView(mapViewportContainer, FrameLayout.LayoutParams(-1, -1))
         mapRoot.addView(
@@ -1718,6 +1706,31 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnTrafficToggle.text = if (on) "Traffic" else "No Traf"
     }
 
+    private fun applyNavBannerPosition() {
+        if (!isAdded || !::navBannerCard.isInitialized || !::topOverlayRef.isInitialized || !::bottomStackRef.isInitialized) return
+        val ctx = requireContext()
+        val atBottom = AppConfig.isNavBannerAtBottom(ctx)
+        (navBannerCard.parent as? ViewGroup)?.removeView(navBannerCard)
+        (viaStopBar.parent as? ViewGroup)?.removeView(viaStopBar)
+
+        val navLp = LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            if (atBottom) bottomMargin = AppConfig.dp(ctx, 6) else topMargin = AppConfig.dp(ctx, 6)
+        }
+        val viaLp = LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            if (atBottom) bottomMargin = AppConfig.dp(ctx, 5) else topMargin = AppConfig.dp(ctx, 4)
+        }
+        if (atBottom) {
+            bottomStackRef.addView(navBannerCard, 0, navLp)
+            bottomStackRef.addView(viaStopBar, 1, viaLp)
+        } else {
+            val insertIdx = topOverlayRef.indexOfChild(searchSuggestionsBox).let { if (it >= 0) it + 1 else topOverlayRef.childCount }
+            topOverlayRef.addView(navBannerCard, insertIdx, navLp)
+            topOverlayRef.addView(viaStopBar, insertIdx + 1, viaLp)
+        }
+    }
+
     private fun updateSatChipStyle() {
         if (!isAdded || !::btnSatToggle.isInitialized) return
         val ctx = requireContext()
@@ -1725,15 +1738,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         val isSat = (activeProvider == MapProvider.GOOGLE_SATELLITE)
         val isVec = (activeProvider == MapProvider.OPEN_FREE_MAP)
         btnSatToggle.text = when {
-            isSat -> "Sat ON"
-            isVec -> "3D Vec"
-            else -> "Sat"
+            isSat -> "Satellite"
+            isVec -> "3D Map"
+            else -> "Road"
         }
         val highlight = isSat || isVec
         btnSatToggle.background = if (highlight) {
-            AppConfig.roundedBg(ctx, p.primary, 18)
+            AppConfig.roundedBg(ctx, p.primary, 17)
         } else {
-            AppConfig.frostedOverlayBg(ctx, btnSatToggle, glassBackdrop, p, 18)
+            AppConfig.frostedOverlayBg(ctx, btnSatToggle, glassBackdrop, p, 17)
         }
         btnSatToggle.setTextColor(if (highlight) p.onPrimary else p.textPrimary)
     }
@@ -2026,6 +2039,7 @@ class OsmMapFragment : Fragment(), LocationListener {
               <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
               <style>
                 html,body,#map{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b1120" else "#e2e8f0"};overflow:hidden;}
+                .maplibregl-ctrl-attrib,.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left,.maplibregl-ctrl-logo{display:none!important;visibility:hidden!important;pointer-events:none!important;}
               </style>
             </head>
             <body>
@@ -2040,7 +2054,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                   pitch: $initPitch,
                   bearing: $currentBearing,
                   maxZoom: 21.5,
-                  antialias: true
+                  antialias: true,
+                  attributionControl: false
                 });
 
                 let destMarker = null;
@@ -2343,6 +2358,8 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                     gl.enable(gl.DEPTH_TEST);
                     gl.depthFunc(gl.LEQUAL);
+                    gl.depthMask(true);
+                    gl.clear(gl.DEPTH_BUFFER_BIT);
                     gl.disable(gl.STENCIL_TEST);
                     gl.disable(gl.CULL_FACE);
 
@@ -2446,10 +2463,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }, labelInsertBeforeId);
                   }
 
-                  // 3. Road-Plane 3D WebGL Car Layer (Float64 MVP)
+                  // 3. Road-Plane 3D WebGL Car Layer (Float64 MVP) — ALWAYS topmost above route & traffic lines!
                   if (!map.getLayer('vektor-car-3d')) {
                     map.addLayer(car3DLayer);
                   }
+                  try { map.moveLayer('vektor-car-3d'); } catch (e) {}
 
                   if (destCoord && !destMarker) {
                     destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(destCoord).addTo(map);
@@ -2510,6 +2528,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                   pendingRouteGeoJson = geojsonObj || { type: 'FeatureCollection', features: [] };
                   const src = map.getSource('vektor-route');
                   if (src) src.setData(pendingRouteGeoJson);
+                  if (map.getLayer('vektor-car-3d')) {
+                    try { map.moveLayer('vektor-car-3d'); } catch (e) {}
+                  }
                   map.triggerRepaint();
                 };
                 window.clearTrafficRoute = function() {
@@ -3800,19 +3821,30 @@ class OsmMapFragment : Fragment(), LocationListener {
         speedLimitSign.typeface = tfBold
         updateSpeedometerAndSign(currentSpeedKmh)
 
-        navBannerCard.background = AppConfig.roundedBg(ctx, 0xF015803D.toInt(), 18)
-        navBannerCard.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 10, false))
+        // Compact, centered, fully UI-Scaled green turn-by-turn pill banner (Top or Bottom via Settings)
+        applyNavBannerPosition()
+        navBannerCard.background = AppConfig.roundedBg(ctx, 0xEC15803D.toInt(), 16, 0x44FFFFFF)
+        val navPadH = AppConfig.dp(ctx, 11)
+        val navPadV = AppConfig.dp(ctx, 6)
+        navBannerCard.setPadding(navPadH, navPadV, AppConfig.dp(ctx, 8), navPadV)
+        val navMaxTextW = AppConfig.dp(ctx, 210)
         navBannerText.setTextColor(Color.WHITE)
-        navBannerText.textSize = AppConfig.sp(ctx, 14.5f)
+        navBannerText.textSize = AppConfig.sp(ctx, 13f)
         navBannerText.typeface = tfBold
+        navBannerText.maxWidth = navMaxTextW
         navSubText.setTextColor(0xFFDCFCE7.toInt())
-        navSubText.textSize = AppConfig.sp(ctx, 11.5f)
-        btnRouteOverview.background = AppConfig.roundedBg(ctx, 0xFF1E3A8A.toInt(), 12)
-        btnRouteOverview.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
-        btnRouteOverview.textSize = AppConfig.sp(ctx, 12.5f)
+        navSubText.textSize = AppConfig.sp(ctx, 10.5f)
+        navSubText.maxWidth = navMaxTextW
+        val navBtnPadH = AppConfig.dp(ctx, 9)
+        val navBtnPadV = AppConfig.dp(ctx, 5)
+        btnRouteOverview.background = AppConfig.roundedBg(ctx, 0xCC0F172A.toInt(), 12, 0x33FFFFFF)
+        btnRouteOverview.setPadding(navBtnPadH, navBtnPadV, navBtnPadH, navBtnPadV)
+        btnRouteOverview.textSize = AppConfig.sp(ctx, 11f)
         btnRouteOverview.typeface = tfBold
-        btnStopNav.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 12)
-        btnStopNav.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+        btnStopNav.background = AppConfig.roundedBg(ctx, 0xE6DC2626.toInt(), 12)
+        btnStopNav.setPadding(navBtnPadH, navBtnPadV, navBtnPadH, navBtnPadV)
+        btnStopNav.textSize = AppConfig.sp(ctx, 11f)
+        btnStopNav.typeface = tfBold
 
         viaStopBar.background = AppConfig.roundedBg(ctx, 0xEB92400E.toInt(), 14)
         viaStopBar.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false))
@@ -3859,10 +3891,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         unitText.textSize = AppConfig.sp(ctx, 10.5f)
         unitText.typeface = tf
 
-        val chipSz = AppConfig.dp(ctx, 38)
+        val chipSz = AppConfig.dp(ctx, 34)
         for (i in 0 until quickRow.childCount) {
             (quickRow.getChildAt(i) as? ImageButton)?.apply {
-                background = AppConfig.frostedOverlayBg(ctx, this, glassBackdrop, p, 19)
+                background = AppConfig.frostedOverlayBg(ctx, this, glassBackdrop, p, 17)
                 setColorFilter(p.textPrimary)
                 layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
                     width = chipSz
@@ -3870,27 +3902,30 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
         }
-        btnTrafficToggle.background = AppConfig.frostedOverlayBg(ctx, btnTrafficToggle, glassBackdrop, p, 18)
+        val pillPadH = AppConfig.dp(ctx, 10)
+        btnTrafficToggle.background = AppConfig.frostedOverlayBg(ctx, btnTrafficToggle, glassBackdrop, p, 17)
         btnTrafficToggle.setTextColor(p.textPrimary)
-        btnTrafficToggle.textSize = AppConfig.sp(ctx, 11.5f)
+        btnTrafficToggle.textSize = AppConfig.sp(ctx, 11f)
         btnTrafficToggle.typeface = tfBold
-        btnTrafficToggle.setPadding(AppConfig.dp(ctx, 9, false), 0, AppConfig.dp(ctx, 9, false), 0)
+        btnTrafficToggle.setPadding(pillPadH, 0, pillPadH, 0)
+        (btnTrafficToggle.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
 
-        btnSatToggle.textSize = AppConfig.sp(ctx, 11.5f)
+        btnSatToggle.textSize = AppConfig.sp(ctx, 11f)
         btnSatToggle.typeface = tfBold
-        btnSatToggle.setPadding(AppConfig.dp(ctx, 9, false), 0, AppConfig.dp(ctx, 9, false), 0)
+        btnSatToggle.setPadding(pillPadH, 0, pillPadH, 0)
+        (btnSatToggle.layoutParams as? LinearLayout.LayoutParams)?.height = chipSz
         updateSatChipStyle()
 
         gpsBadge.background = AppConfig.frostedOverlayBg(ctx, gpsBadge, glassBackdrop, p, 14)
-        gpsBadge.textSize = AppConfig.sp(ctx, 11f)
+        gpsBadge.textSize = AppConfig.sp(ctx, 10.5f)
         gpsBadge.typeface = tfBold
-        gpsBadge.setPadding(AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 5, false))
+        gpsBadge.setPadding(AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4))
         updateGpsBadgeUi()
 
-        val sBtnSz = AppConfig.dp(ctx, 36)
+        val sBtnSz = AppConfig.dp(ctx, 32)
         for (i in 1 until searchBar.childCount) {
             (searchBar.getChildAt(i) as? ImageButton)?.apply {
-                background = AppConfig.roundedBg(ctx, p.primary, 18)
+                background = AppConfig.roundedBg(ctx, p.primary, 16)
                 setColorFilter(p.onPrimary)
                 layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
                     width = sBtnSz

@@ -181,7 +181,16 @@ class FrostedGlassDrawable(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.2.2"
+    const val APP_VERSION = "3.3.0"
+    const val CURRENT_CHANGELOG =
+        "• 3-Way Map Switcher: 1-tap toggle between Road, Satellite & 3D Map\n" +
+        "• 3D Car Always On Top: Never clips under blue/traffic route line\n" +
+        "• Clean Map Load: Removed white bottom attribution popup on 3D map\n" +
+        "• Simplified Map UI & Compact Green Nav Banner (UI Scale + Top/Bottom toggle)\n" +
+        "• Persistent Music Mini-Player when switching from Music to YouTube tab\n" +
+        "• Auto-Hide Video Controls: Fit, Audio, Fullscreen & Close hide with seek bar\n" +
+        "• Kino Adaptive Video Resolution on panel resize & fullscreen\n" +
+        "• OTA Changelog shown before and during app updates"
     const val GITHUB_REPO = "finalflasher/CarDash"
     const val DEFAULT_KINO_ALBUM =
         "https://photos.google.com/share/AF1QipMwBUd4z3t7gWplifhWrxanx1QCvXqELRn0Yfil_y43bRnAqIBTKtf3Ia2EOEnS6A?key=dEZxT3ZsWmRkYTZzc0hFZGM2TnU2UzVCcjBjMHZn"
@@ -211,6 +220,9 @@ object AppConfig {
         prefs(ctx).getInt("swipe_anim_ms", 440).coerceIn(180, 850).toLong()
     fun setSwipeAnimDurationMs(ctx: Context, ms: Int) =
         prefs(ctx).edit().putInt("swipe_anim_ms", ms.coerceIn(180, 850)).apply()
+
+    fun isNavBannerAtBottom(ctx: Context): Boolean = prefs(ctx).getBoolean("nav_banner_bottom", false)
+    fun setNavBannerAtBottom(ctx: Context, bottom: Boolean) = prefs(ctx).edit().putBoolean("nav_banner_bottom", bottom).apply()
 
     fun isMapZoomButtonsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_zoom_btns", false)
     fun setMapZoomButtonsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_zoom_btns", enabled).apply()

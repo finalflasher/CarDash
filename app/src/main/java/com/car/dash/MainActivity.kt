@@ -193,6 +193,7 @@ class MainActivity : AppCompatActivity() {
         edgePill.isVisible = false
         resetDockTimer()
         handler.postDelayed(autoThemeTick, 60_000L)
+        handler.postDelayed({ checkOtaOnStartupOnce() }, 4_500L)
     }
 
     fun updateMiniPlayer(title: String, isPlaying: Boolean, hasMedia: Boolean) {
@@ -624,6 +625,10 @@ class MainActivity : AppCompatActivity() {
             addToggle(guidanceCard, "Turn-by-Turn Voice Guidance (TTS)", AppConfig.isVoiceNavEnabled(ctx)) {
                 AppConfig.setVoiceNavEnabled(ctx, it)
             }
+            addToggle(guidanceCard, "Green Nav Banner at Bottom (OFF = Top)", AppConfig.isNavBannerAtBottom(ctx)) {
+                AppConfig.setNavBannerAtBottom(ctx, it)
+                applyGlobalAppearance()
+            }
             addToggle(guidanceCard, "Show Map Zoom (+/-) Buttons", AppConfig.isMapZoomButtonsEnabled(ctx)) {
                 AppConfig.setMapZoomButtonsEnabled(ctx, it)
                 applyGlobalAppearance()
@@ -986,53 +991,122 @@ class MainActivity : AppCompatActivity() {
             }
             authCard.addView(authBtnRow)
 
-            // OTA Updates Card
+            // OTA Updates Card with What's New Changelog (Before & During Update)
             val otaCard = addCard(rightPane, "Vektor OTA Updates (v${AppConfig.APP_VERSION})")
             val updateStatus = TextView(ctx).apply {
                 text = "GitHub: ${AppConfig.GITHUB_REPO}"
-                textSize = 12f
+                textSize = AppConfig.sp(ctx, 11.5f)
                 setTextColor(p.textSecondary)
-                setPadding(0, 0, 0, 6)
+                setPadding(0, 0, 0, AppConfig.dp(ctx, 6, false))
+            }
+            val changelogHeader = TextView(ctx).apply {
+                text = "What's New in v${AppConfig.APP_VERSION}"
+                textSize = AppConfig.sp(ctx, 12f)
+                typeface = tfBold
+                setTextColor(p.primary)
+                setPadding(0, 0, 0, AppConfig.dp(ctx, 4, false))
+            }
+            val changelogTv = TextView(ctx).apply {
+                text = AppConfig.CURRENT_CHANGELOG
+                textSize = AppConfig.sp(ctx, 11.5f)
+                setTextColor(p.textPrimary)
+                setLineSpacing(2f, 1.12f)
+            }
+            val changelogScroll = ScrollView(ctx).apply {
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                val pad = AppConfig.dp(ctx, 10, false)
+                setPadding(pad, pad, pad, pad)
+                addView(changelogTv, ViewGroup.LayoutParams(-1, -2))
             }
             val updateProgress = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 100
                 visibility = View.GONE
             }
+            var pendingRelease: ReleaseInfo? = null
+            var downloadingUpdate = false
             val btnCheckUpdate = Button(ctx).apply {
-                text = "Check & Install Update"
+                text = "Check for Updates"
                 isAllCaps = false
                 typeface = tfBold
                 background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
                 setTextColor(p.textPrimary)
-                setOnClickListener {
-                    updateStatus.text = "Checking GitHub Releases..."
+            }
+            btnCheckUpdate.setOnClickListener {
+                if (downloadingUpdate) return@setOnClickListener
+                val readyRel = pendingRelease
+                if (readyRel != null) {
+                    downloadingUpdate = true
+                    btnCheckUpdate.isEnabled = false
+                    btnCheckUpdate.text = "Downloading v${readyRel.version}..."
+                    updateStatus.text = "Downloading v${readyRel.version} (0%)..."
+                    updateProgress.progress = 0
+                    updateProgress.visibility = View.VISIBLE
                     lifecycleScope.launch {
                         try {
-                            val rel = OtaUpdater.checkLatest()
-                            if (rel == null) {
-                                updateStatus.text = "No release found yet."
-                                return@launch
+                            val apk = OtaUpdater.downloadApk(ctx, readyRel.apkUrl) { pct ->
+                                runOnUiThread {
+                                    updateProgress.progress = pct
+                                    updateStatus.text = "Downloading v${readyRel.version} ($pct%)..."
+                                }
                             }
-                            if (!OtaUpdater.isNewer(rel.version)) {
-                                updateStatus.text = "Up to date (v${AppConfig.APP_VERSION})"
-                                return@launch
-                            }
-                            updateStatus.text = "Downloading v${rel.version}..."
-                            updateProgress.visibility = View.VISIBLE
-                            val apk = OtaUpdater.downloadApk(ctx, rel.apkUrl) { pct ->
-                                runOnUiThread { updateProgress.progress = pct }
-                            }
-                            updateStatus.text = "Downloaded v${rel.version}. Opening installer..."
+                            updateStatus.text = "Downloaded v${readyRel.version}. Opening installer..."
+                            btnCheckUpdate.text = "Install v${readyRel.version}"
+                            btnCheckUpdate.isEnabled = true
+                            downloadingUpdate = false
                             OtaUpdater.installApk(ctx, apk)
                         } catch (e: Exception) {
-                            updateStatus.text = "Update error: ${e.localizedMessage}"
+                            downloadingUpdate = false
+                            btnCheckUpdate.isEnabled = true
+                            btnCheckUpdate.text = "Retry Download v${readyRel.version}"
+                            updateStatus.text = "Download error: ${e.localizedMessage}"
                         }
+                    }
+                    return@setOnClickListener
+                }
+
+                updateStatus.text = "Checking GitHub Releases..."
+                btnCheckUpdate.isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        val rel = OtaUpdater.checkLatest()
+                        btnCheckUpdate.isEnabled = true
+                        if (rel == null) {
+                            updateStatus.text = "No release found yet."
+                            return@launch
+                        }
+                        if (!OtaUpdater.isNewer(rel.version)) {
+                            updateStatus.text = "Up to date (v${AppConfig.APP_VERSION})"
+                            changelogHeader.text = "What's New in v${AppConfig.APP_VERSION}"
+                            changelogTv.text = if (rel.notes.isNotBlank()) {
+                                OtaUpdater.formatReleaseNotes(rel.notes, rel.version)
+                            } else {
+                                AppConfig.CURRENT_CHANGELOG
+                            }
+                            return@launch
+                        }
+                        pendingRelease = rel
+                        updateStatus.text = "Update ready: v${rel.version} — review changelog below before installing."
+                        changelogHeader.text = "What's New in v${rel.version} (New Update)"
+                        changelogTv.text = OtaUpdater.formatReleaseNotes(rel.notes, rel.version)
+                        changelogScroll.scrollTo(0, 0)
+                        btnCheckUpdate.text = "Download & Install v${rel.version}"
+                        btnCheckUpdate.background = AppConfig.roundedBg(ctx, p.primary, 12)
+                        btnCheckUpdate.setTextColor(p.onPrimary)
+                    } catch (e: Exception) {
+                        btnCheckUpdate.isEnabled = true
+                        updateStatus.text = "Update error: ${e.localizedMessage}"
                     }
                 }
             }
             otaCard.addView(updateStatus)
-            otaCard.addView(updateProgress)
-            otaCard.addView(btnCheckUpdate, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 4 })
+            otaCard.addView(changelogHeader)
+            otaCard.addView(changelogScroll, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 130, false)).apply {
+                bottomMargin = AppConfig.dp(ctx, 8, false)
+            })
+            otaCard.addView(updateProgress, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = AppConfig.dp(ctx, 6, false)
+            })
+            otaCard.addView(btnCheckUpdate, LinearLayout.LayoutParams(-1, -2))
         }
 
         val tabLabels = listOf("Vehicle & 3D", "Navigation", "Appearance", "Media & App")
@@ -1091,6 +1165,154 @@ class MainActivity : AppCompatActivity() {
         }
         AppConfig.applyDialogGlassBlur(dialog.window, ctx)
         dialog.show()
+    }
+
+    private var startupOtaChecked = false
+
+    private fun checkOtaOnStartupOnce() {
+        if (startupOtaChecked || isFinishing || isDestroyed) return
+        startupOtaChecked = true
+        lifecycleScope.launch {
+            try {
+                val rel = OtaUpdater.checkLatest() ?: return@launch
+                if (OtaUpdater.isNewer(rel.version) && !isFinishing && !isDestroyed) {
+                    showUpdateAvailableDialog(rel)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(rel: ReleaseInfo) {
+        val ctx = this
+        val p = AppConfig.getPalette(ctx)
+        val tf = AppConfig.getTypeface(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+
+        val d = Dialog(ctx)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val pad = AppConfig.dp(ctx, 16, false)
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.surfaceBg(ctx, p, 22)
+            setPadding(pad, pad, pad, pad)
+        }
+        val titleTv = TextView(ctx).apply {
+            text = "Update Available: Vektor v${rel.version}"
+            textSize = AppConfig.sp(ctx, 16.5f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+        }
+        val subTv = TextView(ctx).apply {
+            text = "Installed: v${AppConfig.APP_VERSION}  →  New: v${rel.version}"
+            textSize = AppConfig.sp(ctx, 12f)
+            typeface = tf
+            setTextColor(p.textSecondary)
+            setPadding(0, AppConfig.dp(ctx, 2, false), 0, AppConfig.dp(ctx, 10, false))
+        }
+        val notesLabel = TextView(ctx).apply {
+            text = "What's New"
+            textSize = AppConfig.sp(ctx, 12.5f)
+            typeface = tfBold
+            setTextColor(p.primary)
+            setPadding(0, 0, 0, AppConfig.dp(ctx, 4, false))
+        }
+        val notesTv = TextView(ctx).apply {
+            text = OtaUpdater.formatReleaseNotes(rel.notes, rel.version)
+            textSize = AppConfig.sp(ctx, 12.5f)
+            typeface = tf
+            setTextColor(p.textPrimary)
+            setLineSpacing(2f, 1.15f)
+        }
+        val notesScroll = ScrollView(ctx).apply {
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
+            val np = AppConfig.dp(ctx, 12, false)
+            setPadding(np, np, np, np)
+            addView(notesTv, ViewGroup.LayoutParams(-1, -2))
+        }
+        val statusTv = TextView(ctx).apply {
+            text = ""
+            textSize = AppConfig.sp(ctx, 12f)
+            typeface = tfBold
+            setTextColor(p.primary)
+            visibility = View.GONE
+            setPadding(0, AppConfig.dp(ctx, 8, false), 0, AppConfig.dp(ctx, 4, false))
+        }
+        val progress = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+        }
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, AppConfig.dp(ctx, 12, false), 0, 0)
+        }
+        val btnLater = Button(ctx).apply {
+            text = "Later"
+            isAllCaps = false
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+            setTextColor(p.textPrimary)
+            setOnClickListener { d.dismiss() }
+        }
+        var busy = false
+        val btnInstall = Button(ctx).apply {
+            text = "Download & Install"
+            isAllCaps = false
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.primary, 12)
+            setTextColor(p.onPrimary)
+        }
+        btnInstall.setOnClickListener {
+            if (busy) return@setOnClickListener
+            busy = true
+            btnInstall.isEnabled = false
+            btnLater.text = "Hide"
+            statusTv.visibility = View.VISIBLE
+            statusTv.text = "Downloading v${rel.version} (0%)..."
+            progress.visibility = View.VISIBLE
+            progress.progress = 0
+            lifecycleScope.launch {
+                try {
+                    val apk = OtaUpdater.downloadApk(ctx, rel.apkUrl) { pct ->
+                        runOnUiThread {
+                            progress.progress = pct
+                            statusTv.text = "Downloading v${rel.version} ($pct%)..."
+                        }
+                    }
+                    statusTv.text = "Download complete! Opening Android installer..."
+                    btnInstall.isEnabled = true
+                    btnInstall.text = "Install Now"
+                    busy = false
+                    OtaUpdater.installApk(ctx, apk)
+                } catch (e: Exception) {
+                    busy = false
+                    btnInstall.isEnabled = true
+                    btnInstall.text = "Retry Download"
+                    statusTv.text = "Error: ${e.localizedMessage}"
+                }
+            }
+        }
+        btnRow.addView(btnLater, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        btnRow.addView(btnInstall, LinearLayout.LayoutParams(-2, -2))
+
+        root.addView(titleTv)
+        root.addView(subTv)
+        root.addView(notesLabel)
+        root.addView(notesScroll, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 180, false)))
+        root.addView(statusTv)
+        root.addView(progress, LinearLayout.LayoutParams(-1, -2))
+        root.addView(btnRow)
+
+        d.setContentView(root)
+        d.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.40f)
+            setGravity(Gravity.CENTER)
+            setLayout((resources.displayMetrics.widthPixels * 0.56).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        AppConfig.applyDialogGlassBlur(d.window, ctx)
+        d.show()
     }
 
     private fun showDock() {

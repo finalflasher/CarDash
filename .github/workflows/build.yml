@@ -26,4 +26,6 @@ jobs:
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
+          name: Vektor ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
           files: Vektor-${{ github.ref_name }}.apk
