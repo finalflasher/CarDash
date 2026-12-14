@@ -595,7 +595,7 @@ class MediaHubFragment : Fragment() {
         var swipeMaxVolume = 15
 
         playerView.setOnTouchListener { _, ev ->
-            if (isFeedCompactMode && !isFullscreen && playerView.parent === compactVideoSlot) {
+            if (isFeedCompactMode && !isFullscreen && ::compactThumbSlot.isInitialized && playerView.parent === compactThumbSlot) {
                 if (ev.actionMasked == MotionEvent.ACTION_UP) {
                     setFeedCompactMode(false, fromScroll = false)
                 }
