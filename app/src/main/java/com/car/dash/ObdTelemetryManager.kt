@@ -128,7 +128,6 @@ class ObdTelemetryManager(
         return try {
             while (inp.available() > 0) inp.read()
             out.write((cmd + "\r").toByteArray(Charsets.US_ASCII))
-").toByteArray(Charsets.US_ASCII))
             out.flush()
             val sb = StringBuilder()
             val start = System.currentTimeMillis()
