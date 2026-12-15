@@ -112,7 +112,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "4.5.2"
+    const val APP_VERSION = "4.6.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -543,16 +543,17 @@ object AppConfig {
             val bgRoot = if (isOled) 0xFF000000.toInt() else 0xFF090A0C.toInt()
             val surface = if (isOled) 0xFF0C0D0F.toInt() else 0xFF111316.toInt()
             val surfaceContainer = if (isOled) 0xFF16181C.toInt() else 0xFF1A1D22.toInt()
-            val textPrimary = 0xFFF4F5F7.toInt()
-            val textSecondary = 0xFF8A909B.toInt()
-            val outline = if (isOled) 0xFF1F2228.toInt() else 0xFF22262E.toInt()
+            // Apple iOS 26 / CarPlay Ultra Semantic Dark Palette
+            val textPrimary = 0xFFFFFFFF.toInt()
+            val textSecondary = 0xFF98989F.toInt()
+            val outline = if (isOled) 0x26FFFFFF else 0x2EFFFFFF
             val (primary, onPrimary) = when (cp) {
-                ColorPalette.EMERALD_MINT -> 0xFF34D399.toInt() to 0xFF042319.toInt()
-                ColorPalette.SUNSET_AMBER -> 0xFFF59E0B.toInt() to 0xFF241502.toInt()
-                ColorPalette.CRIMSON_GT -> 0xFFEF4444.toInt() to 0xFFFFFFFF.toInt()
-                ColorPalette.VIOLET_DUSK -> 0xFFA78BFA.toInt() to 0xFF180D36.toInt()
-                ColorPalette.OLED_MONO -> 0xFFF4F5F7.toInt() to 0xFF090A0C.toInt()
-                else -> 0xFF3B82F6.toInt() to 0xFFFFFFFF.toInt()
+                ColorPalette.EMERALD_MINT -> 0xFF30D158.toInt() to 0xFF042312.toInt()
+                ColorPalette.SUNSET_AMBER -> 0xFFFF9F0A.toInt() to 0xFF241502.toInt()
+                ColorPalette.CRIMSON_GT -> 0xFFFF453A.toInt() to 0xFFFFFFFF.toInt()
+                ColorPalette.VIOLET_DUSK -> 0xFFBF5AF2.toInt() to 0xFFFFFFFF.toInt()
+                ColorPalette.OLED_MONO -> 0xFFFFFFFF.toInt() to 0xFF000000.toInt()
+                else -> 0xFF0A84FF.toInt() to 0xFFFFFFFF.toInt() // Apple System Blue
             }
             Palette(
                 isDark = true,
@@ -566,24 +567,25 @@ object AppConfig {
                 outline = outline
             )
         } else {
+            // Apple iOS 26 / CarPlay Ultra Semantic Light Palette
             val primary = when (cp) {
-                ColorPalette.EMERALD_MINT -> 0xFF059669.toInt()
-                ColorPalette.SUNSET_AMBER -> 0xFFD97706.toInt()
-                ColorPalette.CRIMSON_GT -> 0xFFDC2626.toInt()
-                ColorPalette.VIOLET_DUSK -> 0xFF6D28D9.toInt()
-                ColorPalette.OLED_MONO -> 0xFF111317.toInt()
-                else -> 0xFF2563EB.toInt()
+                ColorPalette.EMERALD_MINT -> 0xFF34C759.toInt()
+                ColorPalette.SUNSET_AMBER -> 0xFFFF9500.toInt()
+                ColorPalette.CRIMSON_GT -> 0xFFFF3B30.toInt()
+                ColorPalette.VIOLET_DUSK -> 0xFFAF52DE.toInt()
+                ColorPalette.OLED_MONO -> 0xFF1C1C1E.toInt()
+                else -> 0xFF007AFF.toInt() // Apple System Blue
             }
             Palette(
                 isDark = false,
-                bgRoot = 0xFFF3F4F6.toInt(),
+                bgRoot = 0xFFF2F2F7.toInt(),
                 surface = 0xFFFFFFFF.toInt(),
-                surfaceContainer = 0xFFF0F1F4.toInt(),
+                surfaceContainer = 0xFFE5E5EA.toInt(),
                 primary = primary,
                 onPrimary = Color.WHITE,
-                textPrimary = 0xFF111317.toInt(),
-                textSecondary = 0xFF636975.toInt(),
-                outline = 0xFFE2E5EA.toInt()
+                textPrimary = 0xFF1C1C1E.toInt(),
+                textSecondary = 0xFF6E6E73.toInt(),
+                outline = 0x1F000000
             )
         }
         cachedPaletteVal = built
@@ -600,13 +602,26 @@ object AppConfig {
         }
     }
 
-    fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 16): Drawable =
-        roundedBg(ctx, p.surface, radiusDp, p.outline)
+    fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 18): Drawable {
+        val topCol = if (p.isDark) 0xFF1E1F24.toInt() else 0xFFFFFFFF.toInt()
+        val botCol = if (p.isDark) 0xFF16171C.toInt() else 0xFFF9F9FB.toInt()
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topCol, botCol)).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, radiusDp, applyUiScale = false).toFloat()
+            setStroke(dp(ctx, 1, false).coerceAtLeast(1), p.outline)
+        }
+    }
 
-    fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 14): Drawable {
-        val alpha = if (p.isDark) 0xF2 else 0xF8
-        val col = Color.argb(alpha, Color.red(p.surface), Color.green(p.surface), Color.blue(p.surface))
-        return roundedBg(ctx, col, radiusDp, p.outline)
+    // Apple Liquid Glass floating control material: translucent depth + subtle specular top-edge sheen
+    fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 20): Drawable {
+        val topCol = if (p.isDark) 0xDC24262E.toInt() else 0xF0FFFFFF.toInt()
+        val botCol = if (p.isDark) 0xCE16181E.toInt() else 0xE2F4F4F9.toInt()
+        val rimCol = if (p.isDark) 0x38FFFFFF else 0x22000000
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topCol, botCol)).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, radiusDp, applyUiScale = false).toFloat()
+            setStroke(dp(ctx, 1, false).coerceAtLeast(1), rimCol)
+        }
     }
 
     fun styleDialogWindow(window: Window?) {
@@ -622,7 +637,7 @@ object AppConfig {
     ): Button {
         val p = getPalette(ctx)
         val bgColor = when {
-            destructive -> 0xFFDC2626.toInt()
+            destructive -> 0xFFFF453A.toInt()
             primary -> p.primary
             else -> p.surfaceContainer
         }
@@ -637,9 +652,9 @@ object AppConfig {
             typeface = getTypeface(ctx, extraBold = true)
             textSize = sp(ctx, 13f)
             setTextColor(fgColor)
-            background = roundedBg(ctx, bgColor, 12, if (!primary && !destructive) p.outline else 0)
-            minHeight = dp(ctx, 40, false)
-            minimumHeight = dp(ctx, 40, false)
+            background = roundedBg(ctx, bgColor, 14, if (!primary && !destructive) p.outline else 0)
+            minHeight = dp(ctx, 44, false)
+            minimumHeight = dp(ctx, 44, false)
             setPadding(dp(ctx, 14, false), dp(ctx, 8, false), dp(ctx, 14, false), dp(ctx, 8, false))
             setOnClickListener { onClick() }
         }

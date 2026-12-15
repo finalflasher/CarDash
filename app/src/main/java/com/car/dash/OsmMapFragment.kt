@@ -2006,7 +2006,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val (carB64, carRgb, carIsStock) = buildCarMeshJsPayload()
         val (initZoom, initPitchVal) = computeCameraParams(currentSpeedKmh)
         val initPitch = if (perfMode) 0.0 else initPitchVal.toDouble()
-        val initMaxPitch = if (perfMode) 0 else 60
+        val initMaxPitch = if (perfMode) 0 else 48
         val initAntialias = !perfMode
         val initRouteJson = if (lastTrafficRouteGeoJson.isNotBlank()) lastTrafficRouteGeoJson else "{\"type\":\"FeatureCollection\",\"features\":[]}"
         val initSpeedCamsJson = SpeedCameraManager.toAllRadarGeoJsonString(ctx, currentLat, currentLon)
@@ -2019,7 +2019,7 @@ class OsmMapFragment : Fragment(), LocationListener {
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
               <style>
-                html,body,#map,#canvas2d{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b0f17" else "#e2e8f0"};overflow:hidden;touch-action:none;}
+                html,body,#map,#canvas2d{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#000000" else "#f2f2f7"};overflow:hidden;touch-action:none;}
                 #canvas2d{position:fixed;left:0;top:0;display:none;z-index:2;}
                 .maplibregl-ctrl-attrib,.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left,.maplibregl-ctrl-logo{display:none!important;visibility:hidden!important;pointer-events:none!important;}
               </style>
@@ -2618,7 +2618,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let presetAnimUntilMs = 0;
                 function getChasePadding(pitch) {
                   return (!perfMode2D && pitch > 5)
-                    ? { top: Math.round(window.innerHeight * 0.28), bottom: 0, left: 0, right: 0 }
+                    ? { top: Math.round(window.innerHeight * 0.14), bottom: 0, left: 0, right: 0 }
                     : { top: 0, bottom: 0, left: 0, right: 0 };
                 }
                 let trafficVisible = $trafficOn;
@@ -2847,6 +2847,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     this.bodyVbo = gl.createBuffer();
                     this.shadowVbo = gl.createBuffer();
                     this.beamVbo = gl.createBuffer();
+                    carMeshDirty = true;
                     this.hasVao = (typeof gl.createVertexArray === 'function');
                     this.bodyVao = this.hasVao ? gl.createVertexArray() : null;
                     this.shadowVao = this.hasVao ? gl.createVertexArray() : null;
@@ -2899,7 +2900,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
 
                     const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
-                    const s = merc.meterInMercatorCoordinateUnits() * 1.15;
+                    const zoomNow = (typeof map.getZoom === 'function') ? map.getZoom() : 17.5;
+                    const zoomFactor = zoomNow > 18.2 ? Math.max(0.56, 0.92 - (zoomNow - 18.2) * 0.16) : 0.92;
+                    const s = merc.meterInMercatorCoordinateUnits() * zoomFactor;
                     const rad = lastBearing * Math.PI / 180.0;
                     const cs = Math.cos(rad) * s;
                     const sn = Math.sin(rad) * s;
@@ -3189,7 +3192,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                 window.setPerformanceMode = function(isPerf, z, p, lat, lon, bearing) {
                   perfMode2D = !!isPerf;
-                  try { map.setMaxPitch(perfMode2D ? 0 : 60); } catch (e) {}
+                  try { map.setMaxPitch(perfMode2D ? 0 : 48); } catch (e) {}
                   try {
                     if (perfMode2D) map.touchPitch && map.touchPitch.disable();
                     else map.touchPitch && map.touchPitch.enable();
@@ -3217,7 +3220,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   const wantDark = !!isDark;
                   if (wantDark === currentDarkStyle) return;
                   currentDarkStyle = wantDark;
-                  const bg = wantDark ? '#0b0f17' : '#e2e8f0';
+                  const bg = wantDark ? '#000000' : '#f2f2f7';
                   document.documentElement.style.background = bg;
                   document.body.style.background = bg;
                   const el = document.getElementById('map');
@@ -6088,12 +6091,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
 
         val dark = AppConfig.isNightNow(ctx)
+        webMapView?.setBackgroundColor(if (dark) 0xFF000000.toInt() else 0xFFF2F2F7.toInt())
         webMapView?.evaluateJavascript("window.setMapDarkTheme && window.setMapDarkTheme($dark);", null)
 
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
-        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 22)
         searchBar.setPadding(padH, padV, padH, padV)
 
         speedCard.setPadding(AppConfig.dp(ctx, 12), padV, AppConfig.dp(ctx, 12), padV)
@@ -6108,7 +6112,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         updateSpeedometerAndSign(currentSpeedKmh)
 
         applyNavBannerPosition()
-        navBannerCard.background = AppConfig.roundedBg(ctx, 0xF0115E38.toInt(), 12, 0x22FFFFFF)
+        navBannerCard.background = AppConfig.roundedBg(ctx, 0xEC166534.toInt(), 18, 0x38FFFFFF)
         val navPadH = AppConfig.dp(ctx, 11)
         val navPadV = AppConfig.dp(ctx, 6)
         navBannerCard.setPadding(navPadH, navPadV, AppConfig.dp(ctx, 8), navPadV)
@@ -6126,7 +6130,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnRouteOverview.setPadding(navBtnPadH, navBtnPadV, navBtnPadH, navBtnPadV)
         btnRouteOverview.textSize = AppConfig.sp(ctx, 11f)
         btnRouteOverview.typeface = tfBold
-        btnStopNav.background = AppConfig.roundedBg(ctx, 0xE6DC2626.toInt(), 12)
+        btnStopNav.background = AppConfig.roundedBg(ctx, 0xF0FF453A.toInt(), 14)
         btnStopNav.setPadding(navBtnPadH, navBtnPadV, navBtnPadH, navBtnPadV)
         btnStopNav.textSize = AppConfig.sp(ctx, 11f)
         btnStopNav.typeface = tfBold

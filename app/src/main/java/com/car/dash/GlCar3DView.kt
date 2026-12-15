@@ -119,7 +119,7 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
         private var lastFrameNs = 0L
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-            GLES20.glClearColor(0f, 0f, 0f, 0f)
+            GLES20.glClearColor(0.039f, 0.055f, 0.094f, 1.0f)
             GLES20.glEnable(GLES20.GL_DEPTH_TEST)
             GLES20.glDepthFunc(GLES20.GL_LEQUAL)
             GLES20.glDisable(GLES20.GL_CULL_FACE)
@@ -142,7 +142,7 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             // Elevated studio 3/4 camera at +Z looking toward car center
             Matrix.setLookAtM(
                 viewMat, 0,
-                0f, 1.95f, 5.85f,
+                0f, 2.05f, 6.45f,
                 0f, 0.62f, 0.0f,
                 0f, 1f, 0f
             )
@@ -475,7 +475,7 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             void main() {
                 vec3 N = normalize(vWorldNorm);
                 if (!gl_FrontFacing) N = -N;
-                vec3 V = normalize(vec3(0.0, 1.95, 5.85) - vWorldPos);
+                vec3 V = normalize(vec3(0.0, 2.05, 6.45) - vWorldPos);
 
                 // Studio 3-point automotive lighting rig
                 vec3 Lkey  = normalize(vec3(0.45, 0.85, 0.55));

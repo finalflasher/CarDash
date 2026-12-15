@@ -2431,13 +2431,18 @@ class MainActivity : AppCompatActivity() {
         val ov = SpeedometerClusterOverlay(
             ctx = this,
             onConnectObdClick = { showObdDevicePicker() },
-            onCloseClick = { closeSpeedometerCluster() }
+            onCloseClick = { closeSpeedometerCluster() },
+            onCockpitInteract = { if (AppConfig.isDockAutoHide(this)) animateDock(false) }
         )
         clusterOverlay = ov
         val mainRow = findViewById<LinearLayout>(R.id.mainRow)
         val splitRootV = findViewById<View>(R.id.splitRoot)
         splitRootV.visibility = View.GONE
         mainRow.addView(ov, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        if (AppConfig.isDockAutoHide(this)) {
+            handler.removeCallbacks(hideDockRunnable)
+            animateDock(false)
+        }
         handler.removeCallbacks(clusterTicker)
         handler.post(clusterTicker)
     }

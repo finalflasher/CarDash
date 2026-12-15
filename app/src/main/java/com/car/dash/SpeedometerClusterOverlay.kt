@@ -21,7 +21,8 @@ import kotlin.math.*
 class SpeedometerClusterOverlay(
     private val ctx: Context,
     private val onConnectObdClick: () -> Unit,
-    private val onCloseClick: () -> Unit
+    private val onCloseClick: () -> Unit,
+    private val onCockpitInteract: () -> Unit = {}
 ) : FrameLayout(ctx) {
 
     private val clusterView: SportCockpitCanvasView
@@ -57,7 +58,7 @@ class SpeedometerClusterOverlay(
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     init {
-        setBackgroundColor(0xFF05070C.toInt())
+        setBackgroundColor(0xFF0A0E18.toInt())
         isClickable = true
         isFocusable = true
 
@@ -253,6 +254,7 @@ class SpeedometerClusterOverlay(
 
         buildSettingsDrawer()
         syncCarVisuals()
+        clusterView.setOnClickListener { onCockpitInteract() }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -295,9 +297,9 @@ class SpeedometerClusterOverlay(
     }
 
     private fun getAccentColor(): Int = when (cockpitTheme) {
-        "msport", "nline" -> 0xFFEF4444.toInt() // M-Sport Red
-        "amber" -> 0xFFF59E0B.toInt() // Track Amber
-        else -> 0xFF38BDF8.toInt() // GT Cyan
+        "msport", "nline" -> 0xFFFF453A.toInt() // Apple System Red
+        "amber" -> 0xFFFF9F0A.toInt() // Apple System Orange
+        else -> 0xFF0A84FF.toInt() // Apple System Blue
     }
 
     private fun makeHeaderBtn(label: String, bgCol: Int, txtCol: Int, strokeCol: Int, onClick: () -> Unit): TextView {
@@ -615,7 +617,7 @@ class SpeedometerClusterOverlay(
             paint.style = Paint.Style.FILL
             paint.shader = RadialGradient(
                 w * 0.5f, h * 0.48f, max(w, h) * 0.65f,
-                intArrayOf(0xFF0E1525.toInt(), 0xFF070B13.toInt(), 0xFF04060A.toInt()),
+                intArrayOf(0xFF0A0E18.toInt(), 0xFF0A0E18.toInt(), 0xFF05070C.toInt()),
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
