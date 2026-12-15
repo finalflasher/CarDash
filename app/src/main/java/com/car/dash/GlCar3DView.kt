@@ -1,12 +1,16 @@
 package com.car.dash
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.view.MotionEvent
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -15,27 +19,21 @@ import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Vektor v4.5.0 Native OpenGL ES 2.0 Automotive 3D Visualizer for Hyundai Elite i20.
- * - Renders the exact untouched 2,176-triangle GLB geometry with smooth per-vertex normals.
- * - Zero image textures: dedicated procedural PBR-style material shading per surface:
- *   0 = Metallic Clearcoat Body Paint (Sleek Silver / custom paint)
- *   1 = Glossy Tinted Windshield & Windows
- *   2 = Matte Charcoal Rubber Tires
- *   3 = Brushed Metallic Silver Alloy Rims
- *   4 = Satin Black Grille & Lower Trim
- *   5 = Crystal LED Headlights (blazing emissive when ON)
- *   6 = Ruby LED Taillights (glowing red when ON / braking)
- * - True 3D volumetric tapered cylindrical headlight beams rotating with the car.
- * - Direct 1:1 touch swipe 360° rotation with smooth inertia (swipe left -> rotates left, swipe right -> rotates right).
+ * Vektor v4.8.0 Direct .GLB Native OpenGL ES 2.0 Renderer for Hyundai Elite i20.
+ * - Loads `assets/cars/i20.glb` directly with ZERO conversion or decimation.
+ * - Extracts original POSITION, smooth NORMAL, TEXCOORD_0, indices, and embedded PNG texture directly from the GLB.
+ * - Renders smooth clearcoat studio automotive lighting + true 3D volumetric cylindrical headlight beams.
+ * - 1:1 natural touch swipe 360° rotation with inertia (swipe left -> rotates left, swipe right -> rotates right).
  */
 class GlCar3DView(context: Context) : GLSurfaceView(context) {
 
     @Volatile var headlightLevel: Int = 0
     @Volatile var isBraking: Boolean = false
-    @Volatile var paintColorHex: Int = 0xFFC8D3E0.toInt()
-    @Volatile var accentColorHex: Int = 0xFF38BDF8.toInt()
+    @Volatile var paintColorHex: Int = 0xFFCBD5E1.toInt()
+    @Volatile var accentColorHex: Int = 0xFF0A84FF.toInt()
 
     @Volatile private var yawDeg: Float = 28f
     @Volatile private var yawVel: Float = 0f
@@ -78,8 +76,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - lastTouchX
                 lastTouchX = event.x
-                // Camera sits at +Z looking toward origin -> +yaw rotates front (+Z) toward +X (right on screen).
-                // So +dx (swipe right) -> +yawDeg (car front follows finger right); -dx (swipe left) -> -yawDeg (follows finger left).
                 val delta = dx * 0.55f
                 yawDeg = (yawDeg + delta) % 360f
                 yawVel = delta * 0.78f
@@ -98,6 +94,7 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
 
         private var carProgram = 0
         private var beamProgram = 0
+        private var carTexId = 0
 
         private var carVertBuf: FloatBuffer? = null
         private var carVertCount = 0
@@ -127,7 +124,7 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             carProgram = buildProgram(CAR_VS, CAR_FS)
             beamProgram = buildProgram(BEAM_VS, BEAM_FS)
 
-            loadCarMesh()
+            loadDirectGlb("cars/i20.glb")
             buildFloorDisc()
             lowBeamBuf = buildCylindricalBeams(isHigh = false).also { lowBeamVertCount = it.capacity() / 6 }
             highBeamBuf = buildCylindricalBeams(isHigh = true).also { highBeamVertCount = it.capacity() / 6 }
@@ -139,7 +136,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             GLES20.glViewport(0, 0, width, height)
             val aspect = width.toFloat() / height.toFloat()
             Matrix.perspectiveM(projMat, 0, 32f, aspect, 0.25f, 40f)
-            // Elevated studio 3/4 camera at +Z looking toward car center
             Matrix.setLookAtM(
                 viewMat, 0,
                 0f, 2.05f, 6.45f,
@@ -159,7 +155,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                     yawVel *= 0.92f
                 } else {
                     yawVel = 0f
-                    // Gentle showroom turntable drift
                     yawDeg = (yawDeg + dt * 5.5f) % 360f
                 }
             }
@@ -171,13 +166,9 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             Matrix.multiplyMM(mvMat, 0, viewMat, 0, modelMat, 0)
             Matrix.multiplyMM(mvpMat, 0, projMat, 0, mvMat, 0)
 
-            // 1. Subtle dark studio contact shadow + glowing turntable rim under tires
             drawFloorDisc()
-
-            // 2. Smooth multi-material Hyundai Elite i20 mesh
             drawCarMesh()
 
-            // 3. True 3D volumetric cylindrical headlight cones when headlights are ON
             val beamLvl = headlightLevel
             if (beamLvl > 0) {
                 drawHeadlightBeams(beamLvl >= 2)
@@ -204,7 +195,7 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             val ac = accentColorHex
             GLES20.glUniform3f(uColor, Color.red(ac) / 255f, Color.green(ac) / 255f, Color.blue(ac) / 255f)
             GLES20.glUniform1f(uAlpha, 0.85f)
-            GLES20.glUniform1f(uMode, 1.0f) // floor mode
+            GLES20.glUniform1f(uMode, 1.0f)
 
             buf.position(0)
             GLES20.glEnableVertexAttribArray(aPos)
@@ -231,21 +222,27 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             GLES20.glUseProgram(carProgram)
             val uMvp = GLES20.glGetUniformLocation(carProgram, "uMvp")
             val uModel = GLES20.glGetUniformLocation(carProgram, "uModel")
-            val uPaint = GLES20.glGetUniformLocation(carProgram, "uPaintColor")
+            val uTex = GLES20.glGetUniformLocation(carProgram, "uTex")
+            val uHasTex = GLES20.glGetUniformLocation(carProgram, "uHasTex")
             val uHeadlightOn = GLES20.glGetUniformLocation(carProgram, "uHeadlightLevel")
-            val uBrake = GLES20.glGetUniformLocation(carProgram, "uBraking")
             val aPos = GLES20.glGetAttribLocation(carProgram, "aPos")
             val aNorm = GLES20.glGetAttribLocation(carProgram, "aNorm")
-            val aMat = GLES20.glGetAttribLocation(carProgram, "aMatId")
+            val aUv = GLES20.glGetAttribLocation(carProgram, "aUv")
 
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMat, 0)
             GLES20.glUniformMatrix4fv(uModel, 1, false, modelMat, 0)
-            val pc = paintColorHex
-            GLES20.glUniform3f(uPaint, Color.red(pc) / 255f, Color.green(pc) / 255f, Color.blue(pc) / 255f)
             GLES20.glUniform1f(uHeadlightOn, headlightLevel.toFloat())
-            GLES20.glUniform1f(uBrake, if (isBraking) 1f else 0f)
 
-            val stride = 7 * 4
+            if (carTexId != 0) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, carTexId)
+                GLES20.glUniform1i(uTex, 0)
+                GLES20.glUniform1f(uHasTex, 1.0f)
+            } else {
+                GLES20.glUniform1f(uHasTex, 0.0f)
+            }
+
+            val stride = 8 * 4
             buf.position(0)
             GLES20.glEnableVertexAttribArray(aPos)
             GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, stride, buf)
@@ -253,14 +250,14 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             GLES20.glEnableVertexAttribArray(aNorm)
             GLES20.glVertexAttribPointer(aNorm, 3, GLES20.GL_FLOAT, false, stride, buf)
             buf.position(6)
-            GLES20.glEnableVertexAttribArray(aMat)
-            GLES20.glVertexAttribPointer(aMat, 1, GLES20.GL_FLOAT, false, stride, buf)
+            GLES20.glEnableVertexAttribArray(aUv)
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, stride, buf)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, carVertCount)
 
             GLES20.glDisableVertexAttribArray(aPos)
             GLES20.glDisableVertexAttribArray(aNorm)
-            GLES20.glDisableVertexAttribArray(aMat)
+            GLES20.glDisableVertexAttribArray(aUv)
         }
 
         private fun drawHeadlightBeams(isHigh: Boolean) {
@@ -269,7 +266,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             if (buf == null || cnt <= 0 || beamProgram == 0) return
 
             GLES20.glEnable(GLES20.GL_BLEND)
-            // Additive volumetric light blending for authentic glowing 3D cylinders!
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
             GLES20.glDepthMask(false)
 
@@ -283,13 +279,13 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
 
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMat, 0)
             if (isHigh) {
-                GLES20.glUniform3f(uColor, 0.86f, 0.95f, 1.00f) // Crisp Xenon Ice-White
+                GLES20.glUniform3f(uColor, 0.86f, 0.95f, 1.00f)
                 GLES20.glUniform1f(uAlpha, 0.34f)
             } else {
-                GLES20.glUniform3f(uColor, 1.00f, 0.94f, 0.74f) // Warm Halogen / LED
+                GLES20.glUniform3f(uColor, 1.00f, 0.94f, 0.74f)
                 GLES20.glUniform1f(uAlpha, 0.28f)
             }
-            GLES20.glUniform1f(uMode, 0.0f) // 3D volumetric beam mode
+            GLES20.glUniform1f(uMode, 0.0f)
 
             buf.position(0)
             GLES20.glEnableVertexAttribArray(aPos)
@@ -306,25 +302,130 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             GLES20.glDisable(GLES20.GL_BLEND)
         }
 
-        private fun loadCarMesh() {
+        private fun loadDirectGlb(assetPath: String) {
             try {
-                val bytes = appCtx.assets.open("cars/hyundai_i20_gl.bin").use { it.readBytes() }
-                if (bytes.size < 8) return
+                val bytes = appCtx.assets.open(assetPath).use { it.readBytes() }
+                if (bytes.size < 28) return
                 val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                if (bb.get() != 'V'.code.toByte() || bb.get() != 'K'.code.toByte() ||
-                    bb.get() != 'G'.code.toByte() || bb.get() != 'L'.code.toByte()
-                ) return
-                val triCount = bb.int
-                val floatCount = triCount * 3 * 7
-                val floats = FloatArray(floatCount)
-                for (i in 0 until floatCount) {
-                    floats[i] = bb.float
+                val magic = bb.int
+                if (magic != 0x46546C67) return // "glTF"
+                bb.int // version
+                bb.int // total length
+                val jsonLen = bb.int
+                bb.int // JSON chunk type
+                val jsonStr = String(bytes, 20, jsonLen, Charsets.UTF_8)
+                val gltf = JSONObject(jsonStr)
+
+                val binHeaderOff = 20 + jsonLen
+                val binLen = ByteBuffer.wrap(bytes, binHeaderOff, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                val binStart = binHeaderOff + 8
+
+                val bufferViews = gltf.getJSONArray("bufferViews")
+                val accessors = gltf.getJSONArray("accessors")
+                val prim = gltf.getJSONArray("meshes").getJSONObject(0)
+                    .getJSONArray("primitives").getJSONObject(0)
+                val attrs = prim.getJSONObject("attributes")
+
+                fun readFloats(accIdx: Int, nComp: Int): FloatArray {
+                    val acc = accessors.getJSONObject(accIdx)
+                    val bv = bufferViews.getJSONObject(acc.getInt("bufferView"))
+                    val count = acc.getInt("count")
+                    val off = binStart + bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+                    val stride = bv.optInt("byteStride", nComp * 4)
+                    val out = FloatArray(count * nComp)
+                    val r = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until count) {
+                        val base = off + i * stride
+                        for (c in 0 until nComp) {
+                            out[i * nComp + c] = r.getFloat(base + c * 4)
+                        }
+                    }
+                    return out
                 }
-                val fb = ByteBuffer.allocateDirect(floatCount * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-                fb.put(floats)
-                fb.position(0)
+
+                fun readIndices(accIdx: Int): IntArray {
+                    val acc = accessors.getJSONObject(accIdx)
+                    val bv = bufferViews.getJSONObject(acc.getInt("bufferView"))
+                    val count = acc.getInt("count")
+                    val ct = acc.getInt("componentType")
+                    val off = binStart + bv.optInt("byteOffset", 0) + acc.optInt("byteOffset", 0)
+                    val out = IntArray(count)
+                    val r = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until count) {
+                        out[i] = when (ct) {
+                            5123 -> r.getShort(off + i * 2).toInt() and 0xFFFF
+                            5125 -> r.getInt(off + i * 4)
+                            else -> bytes[off + i].toInt() and 0xFF
+                        }
+                    }
+                    return out
+                }
+
+                val pos = readFloats(attrs.getInt("POSITION"), 3)
+                val norm = if (attrs.has("NORMAL")) readFloats(attrs.getInt("NORMAL"), 3) else FloatArray(pos.size)
+                val uv = if (attrs.has("TEXCOORD_0")) readFloats(attrs.getInt("TEXCOORD_0"), 2) else FloatArray((pos.size / 3) * 2)
+                val indices = readIndices(prim.getInt("indices"))
+
+                // Center X=0, ground Y=0, center Z=0, scale length to 3.90m
+                var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+                var minY = Float.MAX_VALUE
+                var minZ = Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+                val vCount = pos.size / 3
+                for (i in 0 until vCount) {
+                    val x = pos[i * 3]; val y = pos[i * 3 + 1]; val z = pos[i * 3 + 2]
+                    if (x < minX) minX = x; if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+                }
+                val cx = (minX + maxX) * 0.5f
+                val cz = (minZ + maxZ) * 0.5f
+                val scale = 3.90f / (maxZ - minZ).coerceAtLeast(0.01f)
+
+                val interleaved = FloatArray(indices.size * 8)
+                for (k in indices.indices) {
+                    val vi = indices[k]
+                    val o = k * 8
+                    interleaved[o] = (pos[vi * 3] - cx) * scale
+                    interleaved[o + 1] = (pos[vi * 3 + 1] - minY) * scale
+                    interleaved[o + 2] = (pos[vi * 3 + 2] - cz) * scale
+                    val nx = norm[vi * 3]; val ny = norm[vi * 3 + 1]; val nz = norm[vi * 3 + 2]
+                    val nl = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
+                    interleaved[o + 3] = nx / nl
+                    interleaved[o + 4] = ny / nl
+                    interleaved[o + 5] = nz / nl
+                    interleaved[o + 6] = uv[vi * 2]
+                    interleaved[o + 7] = uv[vi * 2 + 1]
+                }
+
+                val fb = ByteBuffer.allocateDirect(interleaved.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                fb.put(interleaved).position(0)
                 carVertBuf = fb
-                carVertCount = triCount * 3
+                carVertCount = indices.size
+
+                // Decode embedded PNG texture directly from GLB bufferView
+                val images = gltf.optJSONArray("images")
+                if (images != null && images.length() > 0) {
+                    val imgObj = images.getJSONObject(0)
+                    if (imgObj.has("bufferView")) {
+                        val ibv = bufferViews.getJSONObject(imgObj.getInt("bufferView"))
+                        val imgOff = binStart + ibv.optInt("byteOffset", 0)
+                        val imgLen = ibv.getInt("byteLength")
+                        val bmp: Bitmap? = BitmapFactory.decodeByteArray(bytes, imgOff, imgLen)
+                        if (bmp != null) {
+                            val texIds = IntArray(1)
+                            GLES20.glGenTextures(1, texIds, 0)
+                            carTexId = texIds[0]
+                            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, carTexId)
+                            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
+                            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                            GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+                            bmp.recycle()
+                        }
+                    }
+                }
             } catch (_: Exception) {}
         }
 
@@ -337,14 +438,11 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             for (s in 0 until segs) {
                 val a0 = (s.toFloat() / segs) * (Math.PI * 2.0)
                 val a1 = ((s + 1).toFloat() / segs) * (Math.PI * 2.0)
-                // Center
                 data[idx++] = 0f; data[idx++] = y; data[idx++] = 0f
                 data[idx++] = 0f; data[idx++] = 0f; data[idx++] = 0f
-                // Edge 0
                 val c0 = cos(a0).toFloat(); val s0 = sin(a0).toFloat()
                 data[idx++] = c0 * rad; data[idx++] = y; data[idx++] = s0 * rad
                 data[idx++] = c0; data[idx++] = s0; data[idx++] = 1f
-                // Edge 1
                 val c1 = cos(a1).toFloat(); val s1 = sin(a1).toFloat()
                 data[idx++] = c1 * rad; data[idx++] = y; data[idx++] = s1 * rad
                 data[idx++] = c1; data[idx++] = s1; data[idx++] = 1f
@@ -356,7 +454,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
         }
 
         private fun buildCylindricalBeams(isHigh: Boolean): FloatBuffer {
-            // 2 headlights x 3 concentric 3D tapered cylindrical shells x 16 segments x 5 rings
             val originsX = floatArrayOf(-0.56f, 0.56f)
             val zStart = 1.82f
             val reach = if (isHigh) 4.40f else 3.10f
@@ -448,36 +545,35 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             precision highp float;
             attribute vec3 aPos;
             attribute vec3 aNorm;
-            attribute float aMatId;
+            attribute vec2 aUv;
             uniform mat4 uMvp;
             uniform mat4 uModel;
             varying vec3 vWorldPos;
             varying vec3 vWorldNorm;
-            varying float vMatId;
+            varying vec2 vUv;
             void main() {
                 vec4 wp = uModel * vec4(aPos, 1.0);
                 vWorldPos = wp.xyz;
                 vWorldNorm = normalize((uModel * vec4(aNorm, 0.0)).xyz);
-                vMatId = aMatId;
+                vUv = aUv;
                 gl_Position = uMvp * vec4(aPos, 1.0);
             }
         """
 
         private const val CAR_FS = """
             precision highp float;
-            uniform vec3 uPaintColor;
+            uniform sampler2D uTex;
+            uniform float uHasTex;
             uniform float uHeadlightLevel;
-            uniform float uBraking;
             varying vec3 vWorldPos;
             varying vec3 vWorldNorm;
-            varying float vMatId;
+            varying vec2 vUv;
 
             void main() {
                 vec3 N = normalize(vWorldNorm);
                 if (!gl_FrontFacing) N = -N;
                 vec3 V = normalize(vec3(0.0, 2.05, 6.45) - vWorldPos);
 
-                // Studio 3-point automotive lighting rig
                 vec3 Lkey  = normalize(vec3(0.45, 0.85, 0.55));
                 vec3 Lfill = normalize(vec3(-0.65, 0.50, 0.35));
                 vec3 Lrim  = normalize(vec3(0.0, 0.45, -0.85));
@@ -486,72 +582,18 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                 float diffFill = max(dot(N, Lfill), 0.0);
                 float diffRim  = max(dot(N, Lrim), 0.0);
                 float hemi     = N.y * 0.5 + 0.5;
-                float fresnel  = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+                float fresnel  = pow(1.0 - max(dot(N, V), 0.0), 3.0);
 
-                vec3 Hkey  = normalize(Lkey + V);
-                vec3 Hfill = normalize(Lfill + V);
+                vec3 Hkey = normalize(Lkey + V);
+                float specClear = pow(max(dot(N, Hkey), 0.0), 64.0) * 0.42;
 
-                int mid = int(vMatId + 0.5);
-                vec3 col;
+                vec3 texCol = (uHasTex > 0.5) ? texture2D(uTex, vUv).rgb : vec3(0.78, 0.82, 0.88);
+                // Clean studio automotive lighting preserving 100% original GLB PNG texture detail
+                vec3 lit = texCol * (0.48 + 0.44 * diffKey + 0.18 * diffFill + 0.10 * hemi)
+                         + vec3(specClear)
+                         + vec3(0.55, 0.75, 1.0) * diffRim * fresnel * 0.14;
 
-                if (mid == 0) {
-                    // BODY PAINT: Metallic Sleek Silver with dual-lobe automotive clearcoat
-                    vec3 base = uPaintColor;
-                    float specBroad = pow(max(dot(N, Hkey), 0.0), 18.0) * 0.30;
-                    float specClear = pow(max(dot(N, Hkey), 0.0), 96.0) * 0.65;
-                    float specFill  = pow(max(dot(N, Hfill), 0.0), 28.0) * 0.16;
-                    vec3 envSky = mix(vec3(0.08, 0.10, 0.14), vec3(0.75, 0.84, 0.96), smoothstep(-0.2, 0.9, N.y));
-                    col = base * (0.28 + 0.52 * diffKey + 0.22 * diffFill + 0.12 * hemi)
-                        + vec3(specBroad + specClear + specFill)
-                        + envSky * fresnel * 0.42
-                        + vec3(0.35, 0.65, 1.0) * diffRim * fresnel * 0.18;
-                } else if (mid == 1) {
-                    // GLASS: Deep glossy tinted windshield & side windows with crisp sky reflection
-                    vec3 base = vec3(0.03, 0.05, 0.09);
-                    float specGlass = pow(max(dot(N, Hkey), 0.0), 120.0) * 0.95;
-                    float specSky   = pow(max(dot(N, Hfill), 0.0), 42.0) * 0.28;
-                    vec3 skyRefl = mix(vec3(0.04, 0.08, 0.15), vec3(0.45, 0.68, 0.95), smoothstep(0.0, 0.85, N.y));
-                    col = base * (0.55 + 0.35 * hemi) + skyRefl * (0.18 + 0.68 * fresnel) + vec3(specGlass + specSky);
-                } else if (mid == 2) {
-                    // TIRES: Pure matte charcoal rubber (zero harsh gloss)
-                    vec3 base = vec3(0.075, 0.082, 0.098);
-                    float softSheen = pow(max(dot(N, Hkey), 0.0), 6.0) * 0.05;
-                    col = base * (0.34 + 0.56 * diffKey + 0.24 * diffFill + 0.12 * hemi) + vec3(softSheen);
-                } else if (mid == 3) {
-                    // ALLOY RIMS: Brushed machined metallic silver-chrome
-                    vec3 base = vec3(0.70, 0.75, 0.82);
-                    float specAlloy = pow(max(dot(N, Hkey), 0.0), 54.0) * 0.82;
-                    float specRim2  = pow(max(dot(N, Hfill), 0.0), 26.0) * 0.28;
-                    col = base * (0.28 + 0.58 * diffKey + 0.24 * diffFill) + vec3(specAlloy + specRim2) + vec3(0.25) * fresnel;
-                } else if (mid == 4) {
-                    // GRILLE & TRIM: Satin dark obsidian plastic
-                    vec3 base = vec3(0.06, 0.07, 0.09);
-                    float specTrim = pow(max(dot(N, Hkey), 0.0), 16.0) * 0.12;
-                    col = base * (0.38 + 0.52 * diffKey + 0.20 * diffFill) + vec3(specTrim);
-                } else if (mid == 5) {
-                    // HEADLIGHTS: Crystal lens when OFF, blazing LED emissive when ON
-                    if (uHeadlightLevel > 0.5) {
-                        vec3 ledCol = (uHeadlightLevel > 1.5) ? vec3(0.88, 0.97, 1.0) : vec3(1.0, 0.96, 0.82);
-                        col = ledCol * 1.15;
-                    } else {
-                        vec3 base = vec3(0.74, 0.80, 0.88);
-                        float specL = pow(max(dot(N, Hkey), 0.0), 72.0) * 0.75;
-                        col = base * (0.45 + 0.45 * diffKey) + vec3(specL);
-                    }
-                } else {
-                    // TAILLIGHTS: Deep ruby red, blazing LED red when headlights ON or braking
-                    if (uBraking > 0.5) {
-                        col = vec3(1.0, 0.12, 0.12);
-                    } else if (uHeadlightLevel > 0.5) {
-                        col = vec3(0.95, 0.14, 0.16);
-                    } else {
-                        vec3 base = vec3(0.45, 0.06, 0.08);
-                        float specT = pow(max(dot(N, Hkey), 0.0), 48.0) * 0.45;
-                        col = base * (0.45 + 0.45 * diffKey) + vec3(specT);
-                    }
-                }
-
-                gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+                gl_FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
             }
         """
 
@@ -575,7 +617,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             varying vec3 vData;
             void main() {
                 if (uMode > 0.5) {
-                    // Studio floor contact shadow + subtle luminous turntable ring
                     float r = length(vData.xy);
                     if (r > 1.0) discard;
                     float shadow = smoothstep(0.86, 0.18, r) * 0.58;
@@ -585,7 +626,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                     gl_FragColor = vec4(col, a);
                     return;
                 }
-                // Volumetric 3D cylindrical headlight beam
                 float along = clamp(vData.x, 0.0, 1.0);
                 float radial = clamp(vData.y, 0.0, 1.0);
                 float weight = vData.z;

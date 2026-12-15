@@ -455,6 +455,20 @@ class OsmMapFragment : Fragment(), LocationListener {
                     request: android.webkit.WebResourceRequest?
                 ): android.webkit.WebResourceResponse? {
                     val u = request?.url?.toString() ?: return null
+                    if (u.contains("/__vektor_local__/")) {
+                        val assetRel = u.substringAfter("/__vektor_local__/").substringBefore("?")
+                        val mime = when {
+                            assetRel.endsWith(".js") -> "application/javascript"
+                            assetRel.endsWith(".css") -> "text/css"
+                            assetRel.endsWith(".glb") -> "model/gltf-binary"
+                            else -> "application/octet-stream"
+                        }
+                        return try {
+                            val resp = android.webkit.WebResourceResponse(mime, "UTF-8", ctx.assets.open(assetRel))
+                            resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+                            resp
+                        } catch (_: Exception) { null }
+                    }
                     val m = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
                     if (m != null) {
                         val z = m.groupValues[1].toIntOrNull() ?: return null
@@ -2563,19 +2577,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                   if (!webgl1Ok) {
                     window.__startZeroWebGl2D();
                   } else {
-                    var mlVer = (webgl2Ok && es2020Ok) ? '4.7.1' : '2.4.0';
                     window.__mapLibreLoaded = false;
-                    setTimeout(function() {
-                      if (!window.__mapLibreLoaded) window.__startZeroWebGl2D();
-                    }, 5500);
                     var css = document.createElement('link');
                     css.rel = 'stylesheet';
-                    css.href = 'https://unpkg.com/maplibre-gl@' + mlVer + '/dist/maplibre-gl.css';
+                    css.href = 'https://tiles.openfreemap.org/__vektor_local__/maplibre/maplibre-gl.css';
                     document.head.appendChild(css);
                     var js = document.createElement('script');
-                    js.src = 'https://unpkg.com/maplibre-gl@' + mlVer + '/dist/maplibre-gl.js';
+                    js.src = 'https://tiles.openfreemap.org/__vektor_local__/maplibre/maplibre-gl.js';
                     js.onerror = function() { window.__startZeroWebGl2D(); };
                     js.onload = function() {
+                      window.__mapLibreLoaded = true;
                       try {
                         if (window.__bootMapLibre) window.__bootMapLibre();
                       } catch (e) {
@@ -2631,6 +2642,91 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let carShadowData = null;
                 let carShadowVertCount = 0;
                 let carMeshDirty = true;
+                // Direct untouched i20.glb (with embedded PNG texture) state
+                let glbVertData = null;
+                let glbVertCount = 0;
+                let glbTexImg = null;
+                let glbDirty = false;
+                let glbTexDirty = false;
+                let useDirectGlb = ${AppConfig.getCarAvatarStyle(ctx) == CarAvatarStyle.HYUNDAI_I20};
+
+                (function loadDirectGlbForMap() {
+                  fetch('https://tiles.openfreemap.org/__vektor_local__/cars/i20.glb')
+                    .then(r => r.arrayBuffer())
+                    .then(buf => {
+                      const dv = new DataView(buf);
+                      if (dv.getUint32(0, true) !== 0x46546C67) return;
+                      const jsonLen = dv.getUint32(12, true);
+                      const gltf = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(buf, 20, jsonLen)));
+                      const binOff = 20 + jsonLen + 8;
+                      const bvs = gltf.bufferViews;
+                      const accs = gltf.accessors;
+                      const prim = gltf.meshes[0].primitives[0];
+                      const readF = (ai, nc) => {
+                        const acc = accs[ai], bv = bvs[acc.bufferView];
+                        const off = binOff + (bv.byteOffset || 0) + (acc.byteOffset || 0);
+                        const stride = bv.byteStride || (nc * 4);
+                        const out = new Float32Array(acc.count * nc);
+                        for (let i = 0; i < acc.count; i++) {
+                          const base = off + i * stride;
+                          for (let c = 0; c < nc; c++) out[i * nc + c] = dv.getFloat32(base + c * 4, true);
+                        }
+                        return out;
+                      };
+                      const readIdx = (ai) => {
+                        const acc = accs[ai], bv = bvs[acc.bufferView];
+                        const off = binOff + (bv.byteOffset || 0) + (acc.byteOffset || 0);
+                        const out = new Uint32Array(acc.count);
+                        for (let i = 0; i < acc.count; i++) {
+                          out[i] = acc.componentType === 5123 ? dv.getUint16(off + i * 2, true)
+                                 : acc.componentType === 5125 ? dv.getUint32(off + i * 4, true)
+                                 : dv.getUint8(off + i);
+                        }
+                        return out;
+                      };
+                      const pos = readF(prim.attributes.POSITION, 3);
+                      const norm = prim.attributes.NORMAL !== undefined ? readF(prim.attributes.NORMAL, 3) : new Float32Array(pos.length);
+                      const uv = prim.attributes.TEXCOORD_0 !== undefined ? readF(prim.attributes.TEXCOORD_0, 2) : new Float32Array((pos.length / 3) * 2);
+                      const idx = readIdx(prim.indices);
+                      let minX = 1e9, maxX = -1e9, minY = 1e9, minZ = 1e9, maxZ = -1e9;
+                      for (let i = 0; i < pos.length; i += 3) {
+                        if (pos[i] < minX) minX = pos[i]; if (pos[i] > maxX) maxX = pos[i];
+                        if (pos[i+1] < minY) minY = pos[i+1];
+                        if (pos[i+2] < minZ) minZ = pos[i+2]; if (pos[i+2] > maxZ) maxZ = pos[i+2];
+                      }
+                      const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
+                      const sc = 3.90 / Math.max(0.01, maxZ - minZ);
+                      const arr = new Float32Array(idx.length * 8);
+                      for (let k = 0; k < idx.length; k++) {
+                        const vi = idx[k], o = k * 8;
+                        arr[o]   = (pos[vi*3]   - cx) * sc;
+                        arr[o+1] = (pos[vi*3+1] - minY) * sc;
+                        arr[o+2] = (pos[vi*3+2] - cz) * sc;
+                        const nx = norm[vi*3], ny = norm[vi*3+1], nz = norm[vi*3+2];
+                        const nl = Math.hypot(nx, ny, nz) || 1;
+                        arr[o+3] = nx / nl; arr[o+4] = ny / nl; arr[o+5] = nz / nl;
+                        arr[o+6] = uv[vi*2]; arr[o+7] = uv[vi*2+1];
+                      }
+                      glbVertData = arr;
+                      glbVertCount = idx.length;
+                      glbDirty = true;
+                      if (gltf.images && gltf.images.length > 0 && gltf.images[0].bufferView !== undefined) {
+                        const ibv = bvs[gltf.images[0].bufferView];
+                        const imgBytes = new Uint8Array(buf, binOff + (ibv.byteOffset || 0), ibv.byteLength);
+                        const blob = new Blob([imgBytes], { type: gltf.images[0].mimeType || 'image/png' });
+                        const url = URL.createObjectURL(blob);
+                        const im = new Image();
+                        im.onload = () => {
+                          glbTexImg = im;
+                          glbTexDirty = true;
+                          URL.revokeObjectURL(url);
+                          try { map.triggerRepaint(); } catch (e) {}
+                        };
+                        im.src = url;
+                      }
+                      try { map.triggerRepaint(); } catch (e) {}
+                    }).catch(() => {});
+                })();
 
                 function mat4Mul64(a, b) {
                   const out = new Float64Array(16);
@@ -2848,6 +2944,55 @@ class OsmMapFragment : Fragment(), LocationListener {
                     this.shadowVbo = gl.createBuffer();
                     this.beamVbo = gl.createBuffer();
                     carMeshDirty = true;
+                    glbDirty = true;
+                    glbTexDirty = true;
+
+                    const gvs = `
+                      precision highp float;
+                      attribute vec3 a_pos;
+                      attribute vec3 a_norm;
+                      attribute vec2 a_uv;
+                      uniform mat4 u_mvp;
+                      varying vec3 v_norm;
+                      varying vec2 v_uv;
+                      void main() {
+                        gl_Position = u_mvp * vec4(a_pos, 1.0);
+                        v_norm = a_norm;
+                        v_uv = a_uv;
+                      }
+                    `;
+                    const gfs = `
+                      precision highp float;
+                      uniform sampler2D u_tex;
+                      uniform float u_has_tex;
+                      varying vec3 v_norm;
+                      varying vec2 v_uv;
+                      void main() {
+                        vec3 n = normalize(v_norm);
+                        vec3 keyDir = normalize(vec3(0.35, 0.90, 0.45));
+                        vec3 fillDir = normalize(vec3(-0.55, 0.65, -0.45));
+                        vec3 viewDir = normalize(vec3(0.0, 0.72, -0.70));
+                        float keyDiff = dot(n, keyDir) * 0.5 + 0.5;
+                        float fillDiff = dot(n, fillDir) * 0.5 + 0.5;
+                        vec3 halfV = normalize(keyDir + viewDir);
+                        float spec = pow(max(dot(n, halfV), 0.0), 36.0) * 0.30;
+                        vec3 base = (u_has_tex > 0.5) ? texture2D(u_tex, v_uv).rgb : vec3(0.78, 0.82, 0.88);
+                        vec3 lit = base * (0.58 + 0.34 * keyDiff + 0.16 * fillDiff) + vec3(spec);
+                        gl_FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
+                      }
+                    `;
+                    this.glbProg = gl.createProgram();
+                    gl.attachShader(this.glbProg, comp(gl.VERTEX_SHADER, gvs));
+                    gl.attachShader(this.glbProg, comp(gl.FRAGMENT_SHADER, gfs));
+                    gl.linkProgram(this.glbProg);
+                    this.gMvp = gl.getUniformLocation(this.glbProg, 'u_mvp');
+                    this.gTex = gl.getUniformLocation(this.glbProg, 'u_tex');
+                    this.gHasTex = gl.getUniformLocation(this.glbProg, 'u_has_tex');
+                    this.gPos = gl.getAttribLocation(this.glbProg, 'a_pos');
+                    this.gNorm = gl.getAttribLocation(this.glbProg, 'a_norm');
+                    this.gUv = gl.getAttribLocation(this.glbProg, 'a_uv');
+                    this.glbVbo = gl.createBuffer();
+                    this.glbTexObj = null;
                     this.hasVao = (typeof gl.createVertexArray === 'function');
                     this.bodyVao = this.hasVao ? gl.createVertexArray() : null;
                     this.shadowVao = this.hasVao ? gl.createVertexArray() : null;
@@ -2900,7 +3045,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
 
                     const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
-                    const s = merc.meterInMercatorCoordinateUnits() * 1.15;
+                    const zoomNow = (typeof map.getZoom === 'function') ? map.getZoom() : 17.5;
+                    const roadScale = zoomNow > 18.0 ? Math.max(0.68, 1.0 - (zoomNow - 18.0) * 0.14) : 1.0;
+                    const s = merc.meterInMercatorCoordinateUnits() * roadScale;
                     const rad = lastBearing * Math.PI / 180.0;
                     const cs = Math.cos(rad) * s;
                     const sn = Math.sin(rad) * s;
@@ -2935,11 +3082,51 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                     gl.disable(gl.BLEND);
                     gl.depthMask(true);
-                    gl.uniform1f(this.uIsShadow, 0.0);
-                    gl.uniform1f(this.uAlpha, 1.0);
-                    if (this.hasVao) gl.bindVertexArray(this.bodyVao);
-                    else this.bindAttrs(gl, this.bodyVbo);
-                    gl.drawArrays(gl.TRIANGLES, 0, carBodyVertCount);
+                    if (useDirectGlb && glbVertData && glbVertCount > 0 && this.glbProg && this.glbVbo) {
+                      if (this.hasVao) gl.bindVertexArray(null);
+                      if (glbDirty) {
+                        gl.bindBuffer(gl.ARRAY_BUFFER, this.glbVbo);
+                        gl.bufferData(gl.ARRAY_BUFFER, glbVertData, gl.STATIC_DRAW);
+                        glbDirty = false;
+                      }
+                      if (glbTexDirty && glbTexImg) {
+                        if (!this.glbTexObj) this.glbTexObj = gl.createTexture();
+                        gl.bindTexture(gl.TEXTURE_2D, this.glbTexObj);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, glbTexImg);
+                        glbTexDirty = false;
+                      }
+                      gl.useProgram(this.glbProg);
+                      gl.uniformMatrix4fv(this.gMvp, false, mvp32);
+                      if (this.glbTexObj) {
+                        gl.activeTexture(gl.TEXTURE0);
+                        gl.bindTexture(gl.TEXTURE_2D, this.glbTexObj);
+                        gl.uniform1i(this.gTex, 0);
+                        gl.uniform1f(this.gHasTex, 1.0);
+                      } else {
+                        gl.uniform1f(this.gHasTex, 0.0);
+                      }
+                      gl.bindBuffer(gl.ARRAY_BUFFER, this.glbVbo);
+                      const gStride = 8 * 4;
+                      gl.enableVertexAttribArray(this.gPos);
+                      gl.vertexAttribPointer(this.gPos, 3, gl.FLOAT, false, gStride, 0);
+                      gl.enableVertexAttribArray(this.gNorm);
+                      gl.vertexAttribPointer(this.gNorm, 3, gl.FLOAT, false, gStride, 3 * 4);
+                      gl.enableVertexAttribArray(this.gUv);
+                      gl.vertexAttribPointer(this.gUv, 2, gl.FLOAT, false, gStride, 6 * 4);
+                      gl.drawArrays(gl.TRIANGLES, 0, glbVertCount);
+                      gl.useProgram(this.program);
+                      gl.uniformMatrix4fv(this.uMvp, false, mvp32);
+                    } else {
+                      gl.uniform1f(this.uIsShadow, 0.0);
+                      gl.uniform1f(this.uAlpha, 1.0);
+                      if (this.hasVao) gl.bindVertexArray(this.bodyVao);
+                      else this.bindAttrs(gl, this.bodyVbo);
+                      gl.drawArrays(gl.TRIANGLES, 0, carBodyVertCount);
+                    }
 
                     if (carHeadlightBeam > 0 && this.beamVbo) {
                       const isHigh = carHeadlightBeam >= 2;
@@ -3000,43 +3187,33 @@ class OsmMapFragment : Fragment(), LocationListener {
                           }
                         }
                       } else {
-                        // 2D Top-Down Mode: Natural wide-spread overlapping automotive headlight fans
                         const y0 = 0.08;
-                        const reach2D = isHigh ? 8.8 : 6.2;
-                        const halfStart = 0.24;
-                        const halfEnd = isHigh ? 2.65 : 1.95;
-                        for (let side = 0; side < 2; side++) {
-                          const ox = originsX[side];
-                          const flareX = 0.0; // Dead-straight symmetrical forward projection!
-                          // Left half of wide fan (outer edge=0 -> center spine=1)
-                          pushV(ox - halfStart, y0, zFront, 0.0, 0.0);
-                          pushV(ox, y0, zFront, 0.0, 1.0);
-                          pushV(ox + flareX - halfEnd, y0, zFront + reach2D, 1.0, 0.0);
-                          pushV(ox, y0, zFront, 0.0, 1.0);
-                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
-                          pushV(ox + flareX - halfEnd, y0, zFront + reach2D, 1.0, 0.0);
-                          // Right half of wide fan (center spine=1 -> outer edge=0)
-                          pushV(ox, y0, zFront, 0.0, 1.0);
-                          pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
-                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
-                          pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
-                          pushV(ox + flareX + halfEnd, y0, zFront + reach2D, 1.0, 0.0);
-                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
-                        }
-                        // Soft unified center road-wash between both headlights
-                        const cw = isHigh ? 2.40 : 1.75;
-                        pushV(-0.48, y0, zFront, 0.0, 0.0);
-                        pushV(0.0, y0, zFront, 0.0, 0.65);
-                        pushV(-cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
-                        pushV(0.0, y0, zFront, 0.0, 0.65);
-                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
-                        pushV(-cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
-                        pushV(0.0, y0, zFront, 0.0, 0.65);
-                        pushV(0.48, y0, zFront, 0.0, 0.0);
-                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
-                        pushV(0.48, y0, zFront, 0.0, 0.0);
-                        pushV(cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
-                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
+                        const reach2D = isHigh ? 8.6 : 6.0;
+                        const halfStart = 0.22;
+                        const halfEnd = isHigh ? 2.35 : 1.70;
+                        const rings2D = 6;
+                        const addSymFan = (cx, hs, he, reachLen, peakEdge) => {
+                          for (let r = 0; r < rings2D; r++) {
+                            const t0 = r / rings2D, t1 = (r + 1) / rings2D;
+                            const z0 = zFront + reachLen * t0, z1 = zFront + reachLen * t1;
+                            const w0 = hs + (he - hs) * t0, w1 = hs + (he - hs) * t1;
+                            pushV(cx - w0, y0, z0, t0, 0.0);
+                            pushV(cx,      y0, z0, t0, peakEdge);
+                            pushV(cx - w1, y0, z1, t1, 0.0);
+                            pushV(cx,      y0, z0, t0, peakEdge);
+                            pushV(cx,      y0, z1, t1, peakEdge);
+                            pushV(cx - w1, y0, z1, t1, 0.0);
+                            pushV(cx,      y0, z0, t0, peakEdge);
+                            pushV(cx + w0, y0, z0, t0, 0.0);
+                            pushV(cx + w1, y0, z1, t1, 0.0);
+                            pushV(cx,      y0, z0, t0, peakEdge);
+                            pushV(cx + w1, y0, z1, t1, 0.0);
+                            pushV(cx,      y0, z1, t1, peakEdge);
+                          }
+                        };
+                        addSymFan(originsX[0], halfStart, halfEnd, reach2D, 1.0);
+                        addSymFan(originsX[1], halfStart, halfEnd, reach2D, 1.0);
+                        addSymFan(0.0, 0.44, isHigh ? 2.15 : 1.55, reach2D * 0.90, 0.55);
                       }
                       const beamVerts = new Float32Array(verts);
                       if (this.hasVao) gl.bindVertexArray(null);
@@ -3173,6 +3350,18 @@ class OsmMapFragment : Fragment(), LocationListener {
                       }
                     });
                   }
+
+                  // Keep ALL place & road names straight & upright relative to viewport when rotating/tilting
+                  try {
+                    const styleLayers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : [];
+                    for (let li = 0; li < styleLayers.length; li++) {
+                      const ly = styleLayers[li];
+                      if (ly && ly.type === 'symbol') {
+                        try { map.setLayoutProperty(ly.id, 'text-rotation-alignment', 'viewport'); } catch (e) {}
+                        try { map.setLayoutProperty(ly.id, 'text-pitch-alignment', 'viewport'); } catch (e) {}
+                      }
+                    }
+                  } catch (e) {}
 
                   // 4. WebGL 3D Car Layer — ALWAYS topmost above route, cameras & traffic!
                   if (!map.getLayer('vektor-car-3d')) {
