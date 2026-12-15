@@ -492,6 +492,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.action == MotionEvent.ACTION_DOWN) {
+            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.dismissSearchOverlaysIfOutside(ev.rawX, ev.rawY)
+            (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.dismissSearchOverlaysIfOutside(ev.rawX, ev.rawY)
+        }
+        if (ev.action == MotionEvent.ACTION_DOWN) {
             val focused = currentFocus
             if (focused is EditText) {
                 val outRect = Rect()
@@ -638,14 +642,6 @@ class MainActivity : AppCompatActivity() {
             voiceCallback = null
             Toast.makeText(this, "Install Google App / Speech Services on headunit for Voice Search", Toast.LENGTH_LONG).show()
         }
-    }
-
-    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (ev.action == MotionEvent.ACTION_DOWN) {
-            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.dismissSearchOverlaysIfOutside(ev.rawX, ev.rawY)
-            (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.dismissSearchOverlaysIfOutside(ev.rawX, ev.rawY)
-        }
-        return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
