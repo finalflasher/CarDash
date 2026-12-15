@@ -1282,4 +1282,61 @@ object AppConfig {
         prefs(ctx).edit().putBoolean("realtime_panel_resize", enabled).apply()
     }
 
+
+    // --- Dedicated Vektor Cockpit Settings (separate from main Settings) ---
+    fun getCockpitTheme(ctx: Context): String =
+        prefs(ctx).getString("cockpit_theme", "nline") ?: "nline"
+
+    fun setCockpitTheme(ctx: Context, theme: String) {
+        prefs(ctx).edit().putString("cockpit_theme", theme).apply()
+    }
+
+    fun getCockpitGaugeScale(ctx: Context): Float =
+        prefs(ctx).getFloat("cockpit_gauge_scale", 0.86f).coerceIn(0.72f, 1.12f)
+
+    fun setCockpitGaugeScale(ctx: Context, scale: Float) {
+        prefs(ctx).edit().putFloat("cockpit_gauge_scale", scale.coerceIn(0.72f, 1.12f)).apply()
+    }
+
+    fun getCockpitAccent(ctx: Context): String =
+        prefs(ctx).getString("cockpit_accent", "cyan") ?: "cyan"
+
+    fun setCockpitAccent(ctx: Context, accent: String) {
+        prefs(ctx).edit().putString("cockpit_accent", accent).apply()
+    }
+
+    fun getCockpitMidWidget(ctx: Context): String =
+        prefs(ctx).getString("cockpit_mid_widget", "nav") ?: "nav"
+
+    fun setCockpitMidWidget(ctx: Context, widget: String) {
+        prefs(ctx).edit().putString("cockpit_mid_widget", widget).apply()
+    }
+
+    fun getCockpitShiftRpm(ctx: Context): Int =
+        prefs(ctx).getInt("cockpit_shift_rpm", 5500).coerceIn(4000, 7000)
+
+    fun setCockpitShiftRpm(ctx: Context, rpm: Int) {
+        prefs(ctx).edit().putInt("cockpit_shift_rpm", rpm.coerceIn(4000, 7000)).apply()
+    }
+
+    fun isCockpitRedlineFlash(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cockpit_redline_flash", true)
+
+    fun setCockpitRedlineFlash(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("cockpit_redline_flash", enabled).apply()
+    }
+
+    // --- Smart Offline Auto-Fallback helper ---
+    fun isNetworkOnline(ctx: Context): Boolean {
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
 }

@@ -99,15 +99,15 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             val ov = clusterOverlay ?: return
             val mf = supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment
-            ov.updateLiveTelemetry(
-                gpsSpeed = mf?.getCurrentSpeedKmh()?.toFloat() ?: 0f,
-                limitKmh = mf?.getCurrentSpeedLimitKmh() ?: 60,
-                tripDistKm = mf?.getCurrentTripKm() ?: 0.0,
-                cngKm = (AppConfig.getCngFullRangeKm(this@MainActivity) - AppConfig.getCngTankDrivenMeters(this@MainActivity) / 1000f).coerceAtLeast(0f).toInt(),
-                volts = lastVoltVal ?: 0f,
-                cpuC = lastCpuTemp.toFloat(),
-                g = lastGForce,
-                obdData = obdManager?.latest ?: ClusterObdData()
+            ov.updateTelemetry(
+                gpsSpeedKmh = mf?.getCurrentSpeedKmh()?.toFloat() ?: 0f,
+                tripDistanceKm = (mf?.getCurrentTripKm() ?: 0.0).toFloat(),
+                speedLimit = mf?.getCurrentSpeedLimitKmh() ?: 60,
+                cngRangeKm = (AppConfig.getCngFullRangeKm(this@MainActivity) - AppConfig.getCngTankDrivenMeters(this@MainActivity) / 1000f).coerceAtLeast(0f).toInt(),
+                gForce = lastGForce,
+                batteryVolts = lastVoltVal ?: 0f,
+                cpuTempC = lastCpuTemp.toFloat(),
+                obd = obdManager?.latest ?: ClusterObdData()
             )
             handler.postDelayed(this, 250L)
         }

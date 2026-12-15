@@ -74,6 +74,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -103,6 +104,118 @@ class MediaHubFragment : Fragment() {
 
     private var currentTab = MediaSourceType.KINO
     private lateinit var player: ExoPlayer
+    private var mainPlayerListener: Player.Listener? = null
+    private var shadowPlayer: ExoPlayer? = null
+    private var shadowTimeoutRunnable: Runnable? = null
+
+    private fun releaseShadowPlayer() {
+        shadowTimeoutRunnable?.let { uiHandler.removeCallbacks(it) }
+        shadowTimeoutRunnable = null
+        try { shadowPlayer?.stop() } catch (_: Exception) {}
+        try { shadowPlayer?.release() } catch (_: Exception) {}
+        shadowPlayer = null
+    }
+
+    /**
+     * Zero-lag background resolution switcher:
+     * Keeps the active ExoPlayer playing uninterrupted while a muted shadow ExoPlayer
+     * buffers the new resolution in the background, then swaps PlayerView seamlessly once ready.
+     * Falls back gracefully to normal switch if the headunit hits a hardware MediaCodec limit.
+     */
+    private fun performSeamlessShadowSwap(
+        mediaSource: MediaSource,
+        onSwapped: () -> Unit
+    ) {
+        val ctx = context ?: return
+        if (!isAdded || !::player.isInitialized) return
+        releaseShadowPlayer()
+
+        val activeAtStart = currentPlayingEntry
+        val fallbackDirect = {
+            if (isAdded && currentPlayingEntry === activeAtStart) {
+                val posMs = player.currentPosition.coerceAtLeast(0L)
+                val wasPlaying = player.playWhenReady
+                player.setMediaSource(mediaSource)
+                player.prepare()
+                if (posMs > 1000L) player.seekTo(posMs)
+                player.playWhenReady = wasPlaying
+                onSwapped()
+            }
+        }
+
+        try {
+            val preloadPos = (player.currentPosition + 1_400L).coerceAtLeast(0L)
+            val shadowLoadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(8_000, 30_000, 450, 1_200)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+            val shadow = ExoPlayer.Builder(ctx)
+                .setLoadControl(shadowLoadControl)
+                .build()
+            shadowPlayer = shadow
+            shadow.volume = 0f
+            shadow.trackSelectionParameters = player.trackSelectionParameters
+            shadow.setMediaSource(mediaSource)
+            shadow.seekTo(preloadPos)
+            shadow.playWhenReady = false
+            shadow.prepare()
+
+            var completed = false
+            val timeoutR = Runnable {
+                if (!completed) {
+                    completed = true
+                    releaseShadowPlayer()
+                }
+            }
+            shadowTimeoutRunnable = timeoutR
+            uiHandler.postDelayed(timeoutR, 12_000L)
+
+            shadow.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (completed) return
+                    if (playbackState == Player.STATE_READY) {
+                        completed = true
+                        shadowTimeoutRunnable?.let { uiHandler.removeCallbacks(it) }
+                        shadowTimeoutRunnable = null
+                        if (!isAdded || currentPlayingEntry !== activeAtStart) {
+                            releaseShadowPlayer()
+                            return
+                        }
+                        val old = player
+                        val exactPos = old.currentPosition.coerceAtLeast(0L)
+                        val wasPlaying = old.playWhenReady
+                        val curVol = old.volume
+                        shadow.removeListener(this)
+                        mainPlayerListener?.let {
+                            try { old.removeListener(it) } catch (_: Exception) {}
+                            shadow.addListener(it)
+                        }
+                        shadow.seekTo(exactPos)
+                        shadow.volume = curVol
+                        shadow.playWhenReady = wasPlaying
+                        if (::playerView.isInitialized) {
+                            playerView.player = shadow
+                        }
+                        player = shadow
+                        shadowPlayer = null
+                        try { old.stop() } catch (_: Exception) {}
+                        try { old.release() } catch (_: Exception) {}
+                        onSwapped()
+                    }
+                }
+
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    if (completed) return
+                    completed = true
+                    releaseShadowPlayer()
+                    fallbackDirect()
+                }
+            })
+        } catch (_: Exception) {
+            releaseShadowPlayer()
+            fallbackDirect()
+        }
+    }
     private var mediaSession: MediaSession? = null
     private lateinit var playerView: PlayerView
     private lateinit var videoContainer: FrameLayout
@@ -535,7 +648,7 @@ class MediaHubFragment : Fragment() {
                     .setMaxAudioBitrate(Int.MAX_VALUE)
                     .setMaxAudioChannelCount(Int.MAX_VALUE)
                     .build()
-                addListener(object : Player.Listener {
+                val l = object : Player.Listener {
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
                         if (videoSize.width > 0 && videoSize.height > 0) {
                             val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
@@ -626,7 +739,9 @@ class MediaHubFragment : Fragment() {
                             showTransientStatus("Stream unavailable (${error.errorCodeName}) — tap retry or next")
                         }
                     }
-                })
+                }
+                mainPlayerListener = l
+                addListener(l)
             }
 
         try {
@@ -1980,6 +2095,7 @@ class MediaHubFragment : Fragment() {
             val baseSnap = lastKinoBaseClean
             val headersSnap = lastKinoHeaders
             pendingResSwitchJob?.cancel()
+        releaseShadowPlayer()
             pendingResSwitchJob = lifecycleScope.launch {
                 delay(450L)
                 if (!isAdded || currentPlayingEntry !== active || lastKinoIsDash || lastKinoBaseClean != baseSnap) return@launch
@@ -1996,15 +2112,12 @@ class MediaHubFragment : Fragment() {
                     else -> "=m37"
                 }
                 val nextUrl = "$baseSnap$latestSuffix"
-                val posMs = player.currentPosition.coerceAtLeast(0L)
-                val wasPlaying = player.playWhenReady
                 val dsf = buildDataSourceFactory(headersSnap, TurboNetwork.CHROME_DESKTOP_UA)
-                lastKinoProgHeight = latestProgH
-                player.setMediaSource(ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(nextUrl)))
-                player.prepare()
-                if (posMs > 1000L) player.seekTo(posMs)
-                player.playWhenReady = wasPlaying
-                showTransientStatus(null)
+                val nextSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(nextUrl))
+                performSeamlessShadowSwap(nextSrc) {
+                    lastKinoProgHeight = latestProgH
+                    showTransientStatus(null)
+                }
             }
             return
         }
@@ -2032,8 +2145,6 @@ class MediaHubFragment : Fragment() {
             val latestUrl = stream.videoVariants[latestH] ?: return@launch
             if (latestH == lastLoadedStream?.selectedHeight) return@launch
 
-            val posMs = player.currentPosition.coerceAtLeast(0L)
-            val wasPlaying = player.playWhenReady
             val dsf = buildDataSourceFactory(stream.headers, stream.userAgent)
             val vSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(latestUrl))
             val aSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(stream.audioUrl))
@@ -2042,12 +2153,10 @@ class MediaHubFragment : Fragment() {
                 selectedHeight = latestH,
                 sourceLabel = "${stream.sourceLabel.substringBefore(":")}:${latestH}p"
             )
-            lastLoadedStream = updated
-            player.setMediaSource(MergingMediaSource(vSrc, aSrc))
-            player.prepare()
-            if (posMs > 1000L) player.seekTo(posMs)
-            player.playWhenReady = wasPlaying
-            showTransientStatus(null)
+            performSeamlessShadowSwap(MergingMediaSource(vSrc, aSrc)) {
+                lastLoadedStream = updated
+                showTransientStatus(null)
+            }
         }
     }
 
@@ -3621,6 +3730,20 @@ class MediaHubFragment : Fragment() {
     private fun loadDefaultFeedForTab(isMusic: Boolean) {
         val ctx = requireContext()
         val tab = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE
+        if (isMusic && !AppConfig.isNetworkOnline(ctx)) {
+            val info = OfflineMusicManager.getStorageInfo(ctx)
+            if (info.count > 0) {
+                activePlaylistBrowseId = "__OFFLINE_DOWNLOADS__"
+                musicShowPlaylistsPanel = false
+                val items = OfflineMusicManager.listDownloadedEntries(ctx)
+                activePlaylistHeaderTitle.text = "Offline Mode • ${info.count} Downloaded Songs"
+                activePlaylistHeaderRow.isVisible = true
+                listAdapter.submit(items)
+                renderPlaylistChips(tab)
+                showTransientStatus(null)
+                return
+            }
+        }
         val history = AppConfig.getMediaHistory(ctx, isMusic)
         val hasAuth = AppConfig.hasYouTubeCookieAuth(ctx)
         refreshHistoryShelf(isMusic)

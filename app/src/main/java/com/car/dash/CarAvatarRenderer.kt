@@ -410,28 +410,68 @@ object CarAvatarRenderer {
         val activeBeam = if (headlightBeamLevel > 0) headlightBeamLevel else if (drawHeadlightBeams && isNight) 1 else 0
         if (activeBeam > 0 && mesh.headlightPositions.size >= 2) {
             val isHigh = activeBeam >= 2
-            val beamAlpha = if (isHigh) 0xDC else 0xA6
-            val beamRgb = if (isHigh) 0xE0F2FE else 0xFEF08A
-            val beamStartColor = (beamAlpha shl 24) or beamRgb
-            val reachZ = if (isHigh) 5.80f else 4.10f
-            val spreadX = if (isHigh) 1.28f else 0.96f
+            val is3DView = camPos.z < -4.0f
+            val beamRgb = if (isHigh) 0xE0F2FE else 0xFEF3C7
+            val reachZ = if (isHigh) 6.40f else 4.60f
+            val spreadX = if (isHigh) 1.38f else 1.02f
             for (hpt in mesh.headlightPositions) {
-                val p0 = projectLocal(hpt.x - 0.16f, 0.08f, hpt.z, withTilt = false)
-                val p1 = projectLocal(hpt.x + 0.16f, 0.08f, hpt.z, withTilt = false)
-                val p2 = projectLocal(hpt.x + spreadX, 0.04f, hpt.z + reachZ, withTilt = false)
-                val p3 = projectLocal(hpt.x - spreadX, 0.04f, hpt.z + reachZ, withTilt = false)
-                fillPaint.shader = LinearGradient(
-                    (p0.first + p1.first) * 0.5f, (p0.second + p1.second) * 0.5f,
-                    (p2.first + p3.first) * 0.5f, (p2.second + p3.second) * 0.5f,
-                    beamStartColor, beamRgb, Shader.TileMode.CLAMP
-                )
-                reusableBeamPath.reset()
-                reusableBeamPath.moveTo(p0.first, p0.second)
-                reusableBeamPath.lineTo(p1.first, p1.second)
-                reusableBeamPath.lineTo(p2.first, p2.second)
-                reusableBeamPath.lineTo(p3.first, p3.second)
-                reusableBeamPath.close()
-                canvas.drawPath(reusableBeamPath, fillPaint)
+                if (is3DView) {
+                    // 3D Mode: Layered cylindrical/conical volumetric throw (outer soft halo + inner bright core)
+                    val layers = arrayOf(
+                        floatArrayOf(0.24f, spreadX * 1.18f, if (isHigh) 0.34f else 0.24f, 0.44f, 0.20f),
+                        floatArrayOf(0.14f, spreadX * 0.68f, if (isHigh) 0.58f else 0.42f, 0.44f, 0.16f)
+                    )
+                    for (ly in layers) {
+                        val w0 = ly[0]; val w1 = ly[1]; val aMax = ly[2]; val y0 = ly[3]; val y1 = ly[4]
+                        val p0 = projectLocal(hpt.x - w0, y0, hpt.z, withTilt = false)
+                        val p1 = projectLocal(hpt.x + w0, y0, hpt.z, withTilt = false)
+                        val p2 = projectLocal(hpt.x + w1, y1, hpt.z + reachZ, withTilt = false)
+                        val p3 = projectLocal(hpt.x - w1, y1, hpt.z + reachZ, withTilt = false)
+                        val c0 = (((aMax * 255).toInt() and 0xFF) shl 24) or beamRgb
+                        val c1 = (((aMax * 0.48f * 255).toInt() and 0xFF) shl 24) or beamRgb
+                        val c2 = (((aMax * 0.14f * 255).toInt() and 0xFF) shl 24) or beamRgb
+                        val c3 = beamRgb // 0% alpha at far tip
+                        fillPaint.shader = LinearGradient(
+                            (p0.first + p1.first) * 0.5f, (p0.second + p1.second) * 0.5f,
+                            (p2.first + p3.first) * 0.5f, (p2.second + p3.second) * 0.5f,
+                            intArrayOf(c0, c1, c2, c3),
+                            floatArrayOf(0f, 0.35f, 0.72f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        reusableBeamPath.reset()
+                        reusableBeamPath.moveTo(p0.first, p0.second)
+                        reusableBeamPath.lineTo(p1.first, p1.second)
+                        reusableBeamPath.lineTo(p2.first, p2.second)
+                        reusableBeamPath.lineTo(p3.first, p3.second)
+                        reusableBeamPath.close()
+                        canvas.drawPath(reusableBeamPath, fillPaint)
+                    }
+                } else {
+                    // 2D Top-Down Mode: Flat ground-plane soft-fade light fan
+                    val aMax = if (isHigh) 0.78f else 0.58f
+                    val p0 = projectLocal(hpt.x - 0.16f, 0.08f, hpt.z, withTilt = false)
+                    val p1 = projectLocal(hpt.x + 0.16f, 0.08f, hpt.z, withTilt = false)
+                    val p2 = projectLocal(hpt.x + spreadX, 0.04f, hpt.z + reachZ, withTilt = false)
+                    val p3 = projectLocal(hpt.x - spreadX, 0.04f, hpt.z + reachZ, withTilt = false)
+                    val c0 = (((aMax * 255).toInt() and 0xFF) shl 24) or beamRgb
+                    val c1 = (((aMax * 0.45f * 255).toInt() and 0xFF) shl 24) or beamRgb
+                    val c2 = (((aMax * 0.12f * 255).toInt() and 0xFF) shl 24) or beamRgb
+                    val c3 = beamRgb
+                    fillPaint.shader = LinearGradient(
+                        (p0.first + p1.first) * 0.5f, (p0.second + p1.second) * 0.5f,
+                        (p2.first + p3.first) * 0.5f, (p2.second + p3.second) * 0.5f,
+                        intArrayOf(c0, c1, c2, c3),
+                        floatArrayOf(0f, 0.38f, 0.75f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    reusableBeamPath.reset()
+                    reusableBeamPath.moveTo(p0.first, p0.second)
+                    reusableBeamPath.lineTo(p1.first, p1.second)
+                    reusableBeamPath.lineTo(p2.first, p2.second)
+                    reusableBeamPath.lineTo(p3.first, p3.second)
+                    reusableBeamPath.close()
+                    canvas.drawPath(reusableBeamPath, fillPaint)
+                }
             }
             fillPaint.shader = null
         }

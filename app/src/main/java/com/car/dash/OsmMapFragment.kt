@@ -465,6 +465,18 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 )
                             } catch (_: Exception) { null }
                         }
+                        if (!AppConfig.isNetworkOnline(ctx)) {
+                            // Smart Offline Auto-Fallback: avoid WebView stalls/errors when hotspot drops
+                            val emptyPng = android.util.Base64.decode(
+                                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+                                android.util.Base64.DEFAULT
+                            )
+                            return android.webkit.WebResourceResponse(
+                                "image/png",
+                                null,
+                                java.io.ByteArrayInputStream(emptyPng)
+                            )
+                        }
                     }
                     return super.shouldInterceptRequest(view, request)
                 }
@@ -2749,6 +2761,17 @@ class OsmMapFragment : Fragment(), LocationListener {
                       varying vec3 v_col;
                       varying float v_em;
                       void main() {
+                        if (u_is_shadow > 1.5) {
+                          float along = clamp(v_norm.y, 0.0, 1.0);
+                          float edge = clamp(v_norm.z, 0.0, 1.0);
+                          float lenFade = pow(1.0 - along, 1.95);
+                          float sideFade = pow(edge, 1.45);
+                          float lensHot = pow(1.0 - along, 4.2) * 0.42;
+                          float a = clamp((lenFade * sideFade + lensHot * sideFade) * u_alpha, 0.0, 0.92);
+                          if (a <= 0.004) discard;
+                          gl_FragColor = vec4(v_col, a);
+                          return;
+                        }
                         if (u_is_shadow > 0.5) {
                           vec2 uv = vec2(v_norm.x, v_norm.z);
                           float d = length(uv);
@@ -2889,39 +2912,98 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                     if (carHeadlightBeam > 0 && this.beamVbo) {
                       const isHigh = carHeadlightBeam >= 2;
-                      const reach = isHigh ? 6.8 : 4.2;
-                      const spread = isHigh ? 1.75 : 1.15;
-                      const br = isHigh ? 0.88 : 1.00;
-                      const bg = isHigh ? 0.96 : 0.94;
-                      const bb = isHigh ? 1.00 : 0.56;
-                      const y0 = 0.08;
-                      const zFront = 1.65;
-                      const beamVerts = new Float32Array([
-                        // Left headlight cone (2 triangles)
-                        -0.62, y0, zFront, 0,1,0, br,bg,bb, 1.0,
-                        -0.38, y0, zFront, 0,1,0, br,bg,bb, 1.0,
-                        -0.50 - spread, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
-                        -0.38, y0, zFront, 0,1,0, br,bg,bb, 1.0,
-                        -0.50 + spread * 0.45, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
-                        -0.50 - spread, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
-                        // Right headlight cone (2 triangles)
-                         0.38, y0, zFront, 0,1,0, br,bg,bb, 1.0,
-                         0.62, y0, zFront, 0,1,0, br,bg,bb, 1.0,
-                         0.50 + spread, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
-                         0.38, y0, zFront, 0,1,0, br,bg,bb, 1.0,
-                         0.50 + spread, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
-                         0.50 - spread * 0.45, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0
-                      ]);
+                      const is3D = (!perfMode2D && typeof map.getPitch === 'function' && map.getPitch() > 15);
+                      const reach = isHigh ? 8.2 : 5.4;
+                      const br = isHigh ? 0.90 : 1.00;
+                      const bg = isHigh ? 0.97 : 0.95;
+                      const bb = isHigh ? 1.00 : 0.72;
+                      const zFront = 1.62;
+                      const verts = [];
+                      const pushV = (x, y, z, along, edge) => {
+                        verts.push(x, y, z, 0.0, along, edge, br, bg, bb, 1.0);
+                      };
+                      const originsX = [-0.54, 0.54];
+                      if (is3D) {
+                        // 3D Mode: Volumetric tapered cylindrical/conical headlight beams fading smoothly to 0% at tip
+                        const segs = 12;
+                        const rings = 4;
+                        const rStart = 0.13;
+                        const rEnd = isHigh ? 1.35 : 0.95;
+                        const yStart = 0.46;
+                        const yEnd = 0.16;
+                        for (let side = 0; side < 2; side++) {
+                          const ox = originsX[side];
+                          const flareX = side === 0 ? -0.22 : 0.22;
+                          for (let rIdx = 0; rIdx < rings; rIdx++) {
+                            const t0 = rIdx / rings;
+                            const t1 = (rIdx + 1) / rings;
+                            const z0 = zFront + reach * t0;
+                            const z1 = zFront + reach * t1;
+                            const rad0 = rStart + (rEnd - rStart) * t0;
+                            const rad1 = rStart + (rEnd - rStart) * t1;
+                            const yc0 = yStart + (yEnd - yStart) * t0;
+                            const yc1 = yStart + (yEnd - yStart) * t1;
+                            const xc0 = ox + flareX * t0;
+                            const xc1 = ox + flareX * t1;
+                            for (let sIdx = 0; sIdx < segs; sIdx++) {
+                              const a0 = (sIdx / segs) * Math.PI * 2.0;
+                              const a1 = ((sIdx + 1) / segs) * Math.PI * 2.0;
+                              // Soft silhouette falloff around cylinder circumference
+                              const e0 = 0.30 + 0.70 * Math.abs(Math.sin(a0));
+                              const e1 = 0.30 + 0.70 * Math.abs(Math.sin(a1));
+                              const x00 = xc0 + Math.cos(a0) * rad0;
+                              const y00 = Math.max(0.03, yc0 + Math.sin(a0) * rad0 * 0.62);
+                              const x01 = xc0 + Math.cos(a1) * rad0;
+                              const y01 = Math.max(0.03, yc0 + Math.sin(a1) * rad0 * 0.62);
+                              const x10 = xc1 + Math.cos(a0) * rad1;
+                              const y10 = Math.max(0.03, yc1 + Math.sin(a0) * rad1 * 0.62);
+                              const x11 = xc1 + Math.cos(a1) * rad1;
+                              const y11 = Math.max(0.03, yc1 + Math.sin(a1) * rad1 * 0.62);
+                              pushV(x00, y00, z0, t0, e0);
+                              pushV(x01, y01, z0, t0, e1);
+                              pushV(x10, y10, z1, t1, e0);
+                              pushV(x01, y01, z0, t0, e1);
+                              pushV(x11, y11, z1, t1, e1);
+                              pushV(x10, y10, z1, t1, e0);
+                            }
+                          }
+                        }
+                      } else {
+                        // 2D Top-Down Mode: Clean flat ground-plane soft gradient light fans
+                        const y0 = 0.08;
+                        const halfStart = 0.16;
+                        const halfEnd = isHigh ? 1.55 : 1.08;
+                        for (let side = 0; side < 2; side++) {
+                          const ox = originsX[side];
+                          const flareX = side === 0 ? -0.18 : 0.18;
+                          // Left half of cone (outer edge=0 -> center spine=1)
+                          pushV(ox - halfStart, y0, zFront, 0.0, 0.0);
+                          pushV(ox, y0, zFront, 0.0, 1.0);
+                          pushV(ox + flareX - halfEnd, y0, zFront + reach, 1.0, 0.0);
+                          pushV(ox, y0, zFront, 0.0, 1.0);
+                          pushV(ox + flareX, y0, zFront + reach, 1.0, 1.0);
+                          pushV(ox + flareX - halfEnd, y0, zFront + reach, 1.0, 0.0);
+                          // Right half of cone (center spine=1 -> outer edge=0)
+                          pushV(ox, y0, zFront, 0.0, 1.0);
+                          pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
+                          pushV(ox + flareX, y0, zFront + reach, 1.0, 1.0);
+                          pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
+                          pushV(ox + flareX + halfEnd, y0, zFront + reach, 1.0, 0.0);
+                          pushV(ox + flareX, y0, zFront + reach, 1.0, 1.0);
+                        }
+                      }
+                      const beamVerts = new Float32Array(verts);
                       if (this.hasVao) gl.bindVertexArray(null);
                       gl.enable(gl.BLEND);
-                      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
                       gl.depthMask(false);
-                      gl.uniform1f(this.uIsShadow, 0.0);
-                      gl.uniform1f(this.uAlpha, isHigh ? 0.55 : 0.36);
+                      gl.uniform1f(this.uIsShadow, 2.0);
+                      gl.uniform1f(this.uAlpha, is3D ? (isHigh ? 0.34 : 0.24) : (isHigh ? 0.58 : 0.42));
                       gl.bindBuffer(gl.ARRAY_BUFFER, this.beamVbo);
                       gl.bufferData(gl.ARRAY_BUFFER, beamVerts, gl.DYNAMIC_DRAW);
                       this.bindAttrs(gl, this.beamVbo);
-                      gl.drawArrays(gl.TRIANGLES, 0, 12);
+                      gl.drawArrays(gl.TRIANGLES, 0, beamVerts.length / 10);
+                      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                       gl.depthMask(true);
                       gl.disable(gl.BLEND);
                     }
