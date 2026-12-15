@@ -1862,12 +1862,12 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                   function resize2D() {
                     if (!active2D) return;
-                    var w = window.innerWidth || 800;
-                    var h = window.innerHeight || 480;
+                    var bw = window.innerWidth || 800;
+                    var bh = window.innerHeight || 480;
+                    var w = (state.is3D && !state.isOverview) ? Math.round(bw * 1.60) : bw;
+                    var h = (state.is3D && !state.isOverview) ? Math.round(bh * 1.85) : bh;
                     c.width = Math.round(w * dpr);
                     c.height = Math.round(h * dpr);
-                    c.style.width = w + 'px';
-                    c.style.height = h + 'px';
                     draw2D();
                   }
 
@@ -1981,8 +1981,8 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                   function draw2D() {
                     if (!active2D) return;
-                    var w = window.innerWidth || 800;
-                    var h = window.innerHeight || 480;
+                    var w = Math.round(c.width / dpr) || (window.innerWidth || 800);
+                    var h = Math.round(c.height / dpr) || (window.innerHeight || 480);
                     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                     ctx.fillStyle = state.dark ? '#0b0f17' : '#e2e8f0';
                     ctx.fillRect(0, 0, w, h);
@@ -2068,7 +2068,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       ctx.stroke();
                     }
 
-                    if (!(window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated)) {
+                    if (state.isOverview || !(window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated)) {
                       drawCar2D(w, h);
                     }
                   }
@@ -2121,15 +2121,24 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                   function apply2D3DTilt() {
                     if (!active2D) return;
-                    if (state.is3D) {
-                      c.style.transformOrigin = '50% 66%';
-                      c.style.transition = 'transform 0.35s ease';
-                      c.style.transform = 'perspective(760px) rotateX(48deg) scale(1.48)';
+                    if (state.is3D && !state.isOverview) {
+                      c.style.left = '-30%';
+                      c.style.top = '-55%';
+                      c.style.width = '160%';
+                      c.style.height = '185%';
+                      c.style.transformOrigin = '50% 68%';
+                      c.style.transition = 'transform 0.32s ease';
+                      c.style.transform = 'perspective(900px) rotateX(42deg)';
                     } else {
+                      c.style.left = '0';
+                      c.style.top = '0';
+                      c.style.width = '100%';
+                      c.style.height = '100%';
                       c.style.transformOrigin = '50% 50%';
-                      c.style.transition = 'transform 0.35s ease';
+                      c.style.transition = 'transform 0.32s ease';
                       c.style.transform = 'none';
                     }
+                    resize2D();
                   }
 
                   window.__startZeroWebGl2D = function() {
@@ -2173,18 +2182,28 @@ class OsmMapFragment : Fragment(), LocationListener {
                     window.clearTrafficRoute = function() { state.routeCoords = []; state.dest = null; state.stops = []; draw2D(); };
                     window.showRouteOverview = function(minLon, minLat, maxLon, maxLat) {
                       state.exploring = true;
+                      state.isOverview = true;
                       state.lon = (minLon + maxLon) * 0.5;
                       state.lat = (minLat + maxLat) * 0.5;
                       var span = Math.max(Math.abs(maxLon - minLon), Math.abs(maxLat - minLat), 0.004);
-                      state.zoom = Math.max(5, Math.min(16, Math.log(360 / (span * 2.2)) / Math.LN2));
+                      state.zoom = Math.max(3, Math.min(16, Math.log(360 / (span * 2.3)) / Math.LN2));
+                      if (window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated) {
+                        window.VektorMapBridge.onZeroWebGlActivated(false);
+                      }
+                      apply2D3DTilt();
                       draw2D();
                     };
                     window.resumeChaseCamera = function(z, p, lat, lon, bearing) {
                       state.exploring = false;
+                      state.isOverview = false;
                       if (typeof lat === 'number') { state.lat = lat; state.carLat = lat; }
                       if (typeof lon === 'number') { state.lon = lon; state.carLon = lon; }
                       if (typeof z === 'number') state.zoom = Math.max(4, Math.min(18.5, z));
                       if (typeof bearing === 'number') state.bearing = bearing;
+                      if (window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated) {
+                        window.VektorMapBridge.onZeroWebGlActivated(true);
+                      }
+                      apply2D3DTilt();
                       draw2D();
                     };
                     window.applyCamPreset = window.resumeChaseCamera;
@@ -2213,31 +2232,36 @@ class OsmMapFragment : Fragment(), LocationListener {
                     };
                   };
 
-                  // Probe WebGL2 + ES2020 capability (Android 9 WebView fails this -> instant Zero-WebGL 2D Engine!)
+                  // 3-Tier Map Engine Probe:
+                  // Tier 1: WebGL2 + ES2020 -> MapLibre GL v4.7.1 (True 3D Vector Map)
+                  // Tier 2: WebGL1 (Android 9!) -> MapLibre GL v2.4.0 (True 3D Vector Map on WebGL1!)
+                  // Tier 3: No WebGL / Load Timeout -> Edge-to-Edge Zero-WebGL Canvas Fallback
                   var webgl2Ok = false;
+                  var webgl1Ok = false;
                   var es2020Ok = false;
                   try {
                     var tc = document.createElement('canvas');
                     webgl2Ok = !!tc.getContext('webgl2');
-                  } catch (e) { webgl2Ok = false; }
+                    webgl1Ok = webgl2Ok || !!(tc.getContext('webgl') || tc.getContext('experimental-webgl'));
+                  } catch (e) { webgl2Ok = false; webgl1Ok = false; }
                   try {
                     es2020Ok = (new Function('var o={a:1}; return (o?.a ?? 0) === 1;')()) === true;
                   } catch (e) { es2020Ok = false; }
 
-                  if (!webgl2Ok || !es2020Ok || $perfMode) {
+                  if (!webgl1Ok) {
                     window.__startZeroWebGl2D();
                   } else {
-                    // Load MapLibre GL dynamically with 4s safety fallback to Zero-WebGL 2D Engine
+                    var mlVer = (webgl2Ok && es2020Ok) ? '4.7.1' : '2.4.0';
                     window.__mapLibreLoaded = false;
                     setTimeout(function() {
                       if (!window.__mapLibreLoaded) window.__startZeroWebGl2D();
-                    }, 4000);
+                    }, 5500);
                     var css = document.createElement('link');
                     css.rel = 'stylesheet';
-                    css.href = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css';
+                    css.href = 'https://unpkg.com/maplibre-gl@' + mlVer + '/dist/maplibre-gl.css';
                     document.head.appendChild(css);
                     var js = document.createElement('script');
-                    js.src = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js';
+                    js.src = 'https://unpkg.com/maplibre-gl@' + mlVer + '/dist/maplibre-gl.js';
                     js.onerror = function() { window.__startZeroWebGl2D(); };
                     js.onload = function() {
                       try {

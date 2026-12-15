@@ -287,6 +287,10 @@ class MediaHubFragment : Fragment() {
         val layers = LayerDrawable(arrayOf(bgTrack, clipProg)).apply {
             setId(0, android.R.id.background)
             setId(1, android.R.id.progress)
+            setLayerHeight(0, trackH)
+            setLayerGravity(0, Gravity.CENTER_VERTICAL)
+            setLayerHeight(1, trackH)
+            setLayerGravity(1, Gravity.CENTER_VERTICAL)
         }
         val thumbDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
