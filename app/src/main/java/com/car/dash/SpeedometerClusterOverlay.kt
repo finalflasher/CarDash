@@ -414,9 +414,11 @@ class SpeedometerClusterOverlay(
     ) {
         obdConnected = obd?.connected == true
         obdDeviceName = obd?.deviceName ?: ""
-        targetSpeed = if (obdConnected && obd?.speedKmh != null) obd.speedKmh.toFloat() else gpsSpeedKmh
-        targetRpm = if (obdConnected && obd?.rpm != null) {
-            obd.rpm.toFloat()
+        val obdSpd = obd?.speedKmh?.takeIf { it >= 0 }
+        val obdRpm = obd?.rpm?.takeIf { it > 0 }
+        targetSpeed = if (obdConnected && obdSpd != null) obdSpd.toFloat() else gpsSpeedKmh
+        targetRpm = if (obdConnected && obdRpm != null) {
+            obdRpm.toFloat()
         } else {
             // Smooth estimated RPM curve for 5-speed Elite i20 petrol/CNG
             val s = targetSpeed.coerceIn(0f, 180f)
@@ -429,10 +431,10 @@ class SpeedometerClusterOverlay(
                 else -> 2850f + (s - 100f) * 32f
             }.coerceIn(800f, 6500f)
         }
-        coolantC = obd?.coolantC ?: if (cpuTempC > 10f) cpuTempC.roundToInt() else null
-        engineLoadPct = obd?.engineLoadPct
-        throttlePct = obd?.throttlePct
-        batteryV = obd?.batteryVolts ?: if (batteryVolts > 5f) batteryVolts else null
+        coolantC = obd?.coolantC?.takeIf { it > -900 } ?: if (cpuTempC > 10f) cpuTempC.roundToInt() else null
+        engineLoadPct = obd?.engineLoadPct?.takeIf { it >= 0 }
+        throttlePct = obd?.throttlePct?.takeIf { it >= 0 }
+        batteryV = obd?.voltageV?.takeIf { it > 4f } ?: if (batteryVolts > 5f) batteryVolts else null
         cngRemainKm = cngRangeKm
         tripKm = tripDistanceKm
         gForceVal = gForce
