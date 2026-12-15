@@ -151,6 +151,7 @@ class MediaHubFragment : Fragment() {
     private lateinit var kinoContinuePill: Button
     private lateinit var driveFitPill: Button
     private var expandedShelfKey: String? = null
+    private var userCollapsedDriveFitInNav: Boolean = false
     private var continueShelfReady = false
     private var driveFitShelfReady = false
     private var continuePillBaseLabel = "Continue"
@@ -1483,6 +1484,9 @@ class MediaHubFragment : Fragment() {
             setPadding(AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false))
             setOnClickListener {
                 expandedShelfKey = if (expandedShelfKey == "drivefit") null else "drivefit"
+                if (activeNavEtaMin > 0) {
+                    userCollapsedDriveFitInNav = (expandedShelfKey != "drivefit")
+                }
                 syncShelfPillsVisibility()
             }
         }
@@ -2019,8 +2023,12 @@ class MediaHubFragment : Fragment() {
         val wasIdle = activeNavEtaMin <= 0
         activeNavEtaMin = remainingMinutes.coerceAtLeast(0)
         activeNavDestName = destName
-        if (wasIdle && activeNavEtaMin > 0) {
-            expandedShelfKey = "FIT"
+        if (activeNavEtaMin <= 0) {
+            userCollapsedDriveFitInNav = false
+            if (expandedShelfKey == "drivefit") expandedShelfKey = null
+        } else if (wasIdle) {
+            userCollapsedDriveFitInNav = false
+            expandedShelfKey = "drivefit"
         }
         if (isAdded) {
             uiHandler.post {
@@ -2221,6 +2229,9 @@ class MediaHubFragment : Fragment() {
             "Drive Picks (${sorted.size})"
         }
         driveFitShelfReady = true
+        if (activeNavEtaMin > 0 && !userCollapsedDriveFitInNav && expandedShelfKey == null) {
+            expandedShelfKey = "drivefit"
+        }
         syncShelfPillsVisibility()
     }
 
@@ -3415,7 +3426,7 @@ class MediaHubFragment : Fragment() {
             listAdapter.submit(cached)
         }
 
-        expandedShelfKey = null
+        expandedShelfKey = if (activeNavEtaMin > 0 && !userCollapsedDriveFitInNav && (tab == MediaSourceType.YOUTUBE || tab == MediaSourceType.KINO)) "drivefit" else null
         continueShelfReady = false
         driveFitShelfReady = false
         syncShelfPillsVisibility()

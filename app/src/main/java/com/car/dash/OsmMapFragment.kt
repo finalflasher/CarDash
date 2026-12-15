@@ -65,7 +65,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -3699,6 +3701,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         destName: String,
         destSubtitle: String
     ): List<ActiveRouteData> = withContext(Dispatchers.IO) {
+        val merged = ArrayList<ActiveRouteData>()
         try {
             val coordList = (listOf(origin) + waypoints + listOf(destPt))
                 .joinToString(";") { "${it.longitude},${it.latitude}" }
@@ -3706,68 +3709,214 @@ class OsmMapFragment : Fragment(), LocationListener {
             val candidateUrls = listOf(
                 "https://router.project-osrm.org/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&$altFlag",
                 "https://routing.openstreetmap.de/routed-car/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&$altFlag",
-                "https://router.project-osrm.org/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&alternatives=false"
+                "http://router.project-osrm.org/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&$altFlag",
+                "http://router.project-osrm.org/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&alternatives=false"
             )
             var bodyStr = ""
             for (u in candidateUrls) {
                 try {
-                    val req = Request.Builder().url(u).header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)").build()
+                    val req = Request.Builder()
+                        .url(u)
+                        .header("User-Agent", TurboNetwork.CHROME_MOBILE_UA)
+                        .build()
                     val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
                     respObj.use { resp ->
                         if (resp.isSuccessful) {
                             val s = resp.body?.string().orEmpty()
                             if (s.contains("routes")) {
                                 bodyStr = s
+                                Log.d("VektorRoute", "OSRM OK from ${u.substringBefore("/route")}")
                             }
+                        } else {
+                            Log.w("VektorRoute", "OSRM HTTP ${resp.code} from ${u.substringBefore("/route")}")
                         }
                     }
                     if (bodyStr.isNotEmpty()) break
-                } catch (_: Exception) {}
+                } catch (e: Exception) {
+                    Log.e("VektorRoute", "OSRM fail ${u.substringBefore("/route")}: ${e.javaClass.simpleName}: ${e.message}")
+                }
             }
-            if (bodyStr.isEmpty()) return@withContext emptyList()
-            run {
+            if (bodyStr.isNotEmpty()) {
                 val root = JSONObject(bodyStr)
-                val routesArr = root.optJSONArray("routes") ?: return@withContext emptyList()
-                val out = ArrayList<ActiveRouteData>(minOf(routesArr.length(), 3))
-                for (rIdx in 0 until minOf(routesArr.length(), 3)) {
-                    val rObj = routesArr.getJSONObject(rIdx)
-                    val distKm = rObj.optDouble("distance", 0.0) / 1000.0
-                    val durMin = (rObj.optDouble("duration", 0.0) / 60.0).roundToInt().coerceAtLeast(1)
-                    val coords = rObj.getJSONObject("geometry").getJSONArray("coordinates")
-                    val pts = ArrayList<MapPt>(coords.length())
-                    for (i in 0 until coords.length()) {
-                        val c = coords.getJSONArray(i)
-                        pts.add(MapPt(c.getDouble(1), c.getDouble(0)))
-                    }
-                    val steps = ArrayList<NavStep>()
-                    var summaryRoad = ""
-                    val legs = rObj.optJSONArray("legs")
-                    if (legs != null && legs.length() > 0) {
-                        for (legIdx in 0 until legs.length()) {
-                            val leg = legs.getJSONObject(legIdx)
-                            if (legIdx == 0) summaryRoad = leg.optString("summary", "").trim()
-                            val rawSteps = leg.optJSONArray("steps") ?: continue
-                            for (i in 0 until rawSteps.length()) {
-                                val st = rawSteps.getJSONObject(i)
-                                val man = st.optJSONObject("maneuver") ?: continue
-                                val loc = man.optJSONArray("location") ?: continue
-                                val pt = MapPt(loc.getDouble(1), loc.getDouble(0))
-                                val (uiText, speech) = formatManeuver(
-                                    man.optString("type", "continue"),
-                                    man.optString("modifier", ""),
-                                    st.optString("name", "").trim()
-                                )
-                                steps.add(NavStep(uiText, speech, pt, st.optDouble("distance", 0.0)))
+                val routesArr = root.optJSONArray("routes")
+                if (routesArr != null) {
+                    for (rIdx in 0 until minOf(routesArr.length(), 3)) {
+                        val rObj = routesArr.getJSONObject(rIdx)
+                        val distKm = rObj.optDouble("distance", 0.0) / 1000.0
+                        val durMin = (rObj.optDouble("duration", 0.0) / 60.0).roundToInt().coerceAtLeast(1)
+                        val coords = rObj.getJSONObject("geometry").getJSONArray("coordinates")
+                        val pts = ArrayList<MapPt>(coords.length())
+                        for (i in 0 until coords.length()) {
+                            val c = coords.getJSONArray(i)
+                            pts.add(MapPt(c.getDouble(1), c.getDouble(0)))
+                        }
+                        if (pts.size < 2) continue
+                        val steps = ArrayList<NavStep>()
+                        var summaryRoad = ""
+                        val legs = rObj.optJSONArray("legs")
+                        if (legs != null && legs.length() > 0) {
+                            for (legIdx in 0 until legs.length()) {
+                                val leg = legs.getJSONObject(legIdx)
+                                if (legIdx == 0) summaryRoad = leg.optString("summary", "").trim()
+                                val rawSteps = leg.optJSONArray("steps") ?: continue
+                                for (i in 0 until rawSteps.length()) {
+                                    val st = rawSteps.getJSONObject(i)
+                                    val man = st.optJSONObject("maneuver") ?: continue
+                                    val loc = man.optJSONArray("location") ?: continue
+                                    val pt = MapPt(loc.getDouble(1), loc.getDouble(0))
+                                    val (uiText, speech) = formatManeuver(
+                                        man.optString("type", "continue"),
+                                        man.optString("modifier", ""),
+                                        st.optString("name", "").trim()
+                                    )
+                                    steps.add(NavStep(uiText, speech, pt, st.optDouble("distance", 0.0)))
+                                }
                             }
                         }
+                        merged.add(ActiveRouteData(destName, destSubtitle, destPt, pts, distKm, durMin, steps, summaryRoad))
                     }
-                    out.add(ActiveRouteData(destName, destSubtitle, destPt, pts, distKm, durMin, steps, summaryRoad))
                 }
-                out.sortedBy { it.totalDurMin }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("VektorRoute", "OSRM parse error: ${e.message}")
+        }
+
+        // Fallback & alternate-route enrichment via Valhalla (gives real road-following alternates when OSRM fails or returns only 1 route)
+        if (merged.isEmpty() || (waypoints.isEmpty() && merged.size < 2)) {
+            val valRoutes = fetchValhallaRoutes(origin, waypoints, destPt, destName, destSubtitle)
+            for (vr in valRoutes) {
+                val duplicate = merged.any { existing ->
+                    kotlin.math.abs(existing.totalDistKm - vr.totalDistKm) < 1.2 &&
+                        kotlin.math.abs(existing.totalDurMin - vr.totalDurMin) <= 3
+                }
+                if (!duplicate) merged.add(vr)
+            }
+        }
+
+        merged.sortedBy { it.totalDurMin }.take(3)
+    }
+
+    private suspend fun fetchValhallaRoutes(
+        origin: MapPt,
+        waypoints: List<MapPt>,
+        destPt: MapPt,
+        destName: String,
+        destSubtitle: String
+    ): List<ActiveRouteData> {
+        return try {
+            val locs = JSONArray()
+            (listOf(origin) + waypoints + listOf(destPt)).forEach { pt ->
+                locs.put(JSONObject().apply {
+                    put("lat", pt.latitude)
+                    put("lon", pt.longitude)
+                })
+            }
+            val payload = JSONObject().apply {
+                put("locations", locs)
+                put("costing", "auto")
+                if (waypoints.isEmpty()) put("alternates", 2)
+                put("directions_options", JSONObject().apply { put("units", "kilometers") })
+            }.toString()
+
+            val req = Request.Builder()
+                .url("https://valhalla1.openstreetmap.de/route")
+                .header("User-Agent", TurboNetwork.CHROME_MOBILE_UA)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+            val bodyStr = respObj.use { resp ->
+                if (resp.isSuccessful) resp.body?.string().orEmpty() else {
+                    Log.w("VektorRoute", "Valhalla HTTP ${resp.code}")
+                    ""
+                }
+            }
+            if (bodyStr.isEmpty()) return emptyList()
+            val root = JSONObject(bodyStr)
+            val out = ArrayList<ActiveRouteData>()
+            fun parseTrip(tripObj: JSONObject) {
+                val legs = tripObj.optJSONArray("legs") ?: return
+                val allPts = ArrayList<MapPt>()
+                val steps = ArrayList<NavStep>()
+                var summaryRoad = ""
+                for (lIdx in 0 until legs.length()) {
+                    val leg = legs.getJSONObject(lIdx)
+                    val shapePts = decodePolyline6(leg.optString("shape", ""))
+                    if (shapePts.isEmpty()) continue
+                    if (allPts.isNotEmpty()) allPts.addAll(shapePts.drop(1)) else allPts.addAll(shapePts)
+                    val mans = leg.optJSONArray("maneuvers")
+                    if (mans != null) {
+                        for (mIdx in 0 until mans.length()) {
+                            val m = mans.getJSONObject(mIdx)
+                            val bIdx = m.optInt("begin_shape_index", 0).coerceIn(0, shapePts.lastIndex)
+                            val instr = m.optString("instruction", "").trim()
+                            val streetArr = m.optJSONArray("street_names")
+                            val road = if (streetArr != null && streetArr.length() > 0) streetArr.optString(0, "").trim() else ""
+                            if (summaryRoad.isBlank() && road.isNotBlank() && mIdx > 0) summaryRoad = road
+                            val arrow = when (m.optInt("type", 0)) {
+                                9, 10, 11, 18, 20 -> "↱"
+                                14, 15, 16, 19, 21 -> "↰"
+                                12, 13 -> "↺"
+                                26, 27 -> "⟳"
+                                4, 5, 6 -> "🏁"
+                                else -> "↑"
+                            }
+                            val ui = if (instr.isNotBlank()) "$arrow $instr" else "$arrow Continue"
+                            val speech = instr.ifBlank { "Continue straight" }
+                            steps.add(NavStep(ui, speech, shapePts[bIdx], m.optDouble("length", 0.0) * 1000.0))
+                        }
+                    }
+                }
+                if (allPts.size < 2) return
+                val sum = tripObj.optJSONObject("summary")
+                val distKm = sum?.optDouble("length", 0.0) ?: 0.0
+                val durMin = ((sum?.optDouble("time", 0.0) ?: 0.0) / 60.0).roundToInt().coerceAtLeast(1)
+                out.add(ActiveRouteData(destName, destSubtitle, destPt, allPts, distKm, durMin, steps, summaryRoad))
+            }
+            root.optJSONObject("trip")?.let { parseTrip(it) }
+            val alts = root.optJSONArray("alternates")
+            if (alts != null) {
+                for (aIdx in 0 until alts.length()) {
+                    alts.optJSONObject(aIdx)?.optJSONObject("trip")?.let { parseTrip(it) }
+                }
+            }
+            Log.d("VektorRoute", "Valhalla OK: ${out.size} route(s), pts[0]=${out.firstOrNull()?.points?.size ?: 0}")
+            out
+        } catch (e: Exception) {
+            Log.e("VektorRoute", "Valhalla fail: ${e.javaClass.simpleName}: ${e.message}")
             emptyList()
         }
+    }
+
+    private fun decodePolyline6(encoded: String): List<MapPt> {
+        if (encoded.isEmpty()) return emptyList()
+        val pts = ArrayList<MapPt>(encoded.length / 4)
+        var index = 0
+        val len = encoded.length
+        var lat = 0
+        var lng = 0
+        while (index < len) {
+            var b: Int
+            var shift = 0
+            var result = 0
+            do {
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20 && index < len)
+            lat += if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+
+            shift = 0
+            result = 0
+            while (index < len) {
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+                if (b < 0x20) break
+            }
+            lng += if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            pts.add(MapPt(lat / 1e6, lng / 1e6))
+        }
+        return pts
     }
 
     private fun formatManeuver(type: String, modifier: String, road: String): Pair<String, String> {
