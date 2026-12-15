@@ -445,6 +445,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             webViewClient = object : android.webkit.WebViewClient() {
+                private val tileClient = okhttp3.OkHttpClient()
                 override fun shouldInterceptRequest(
                     view: WebView?,
                     request: android.webkit.WebResourceRequest?
@@ -474,7 +475,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 .url(u)
                                 .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
                                 .build()
-                            val resp = httpClient.newCall(req).execute()
+                            val resp = tileClient.newCall(req).execute()
                             if (resp.isSuccessful) {
                                 val bytes = resp.body?.bytes()
                                 resp.close()
