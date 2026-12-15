@@ -300,7 +300,7 @@ class MediaHubFragment : Fragment() {
         val padH = AppConfig.dp(ctx, 8, false)
         val padV = AppConfig.dp(ctx, 10, false)
         seek.setPadding(padH, padV, padH, padV)
-        seek.minHeight = AppConfig.dp(ctx, 26, false)
+        seek.minimumHeight = AppConfig.dp(ctx, 26, false)
     }
 
     private fun setTrackLoadingState(loading: Boolean, entry: MediaEntry? = null) {
