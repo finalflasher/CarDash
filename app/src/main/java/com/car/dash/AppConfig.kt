@@ -108,7 +108,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "4.1.1"
+    const val APP_VERSION = "4.1.3"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -1154,4 +1154,73 @@ object AppConfig {
     }
 
     fun sp(ctx: Context, baseSp: Float): Float = baseSp * getFontScale(ctx)
+
+    fun isZlinkDisabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("disable_zlink_app", false)
+
+    fun setZlinkDisabled(ctx: Context, disabled: Boolean) {
+        prefs(ctx).edit().putBoolean("disable_zlink_app", disabled).apply()
+    }
+
+    fun isZlinkPackage(pkg: String, label: String = ""): Boolean {
+        val p = pkg.lowercase(Locale.US)
+        val l = label.lowercase(Locale.US)
+        return p.contains("zlink") || p.contains("zjinnova") || p.contains("carletter") ||
+            p.contains("tlink") || p.contains("carlink") || l.contains("zlink") || l.contains("tlink")
+    }
+
+    fun findInstalledZlinkPackages(ctx: Context): List<String> {
+        val pm = ctx.packageManager
+        val known = listOf(
+            "com.zjinnova.zlink",
+            "com.zlink.android",
+            "com.zjinnova.zlink5",
+            "com.carletter.car",
+            "cn.carbit.link"
+        )
+        val found = LinkedHashSet<String>()
+        for (pkg in known) {
+            try {
+                pm.getPackageInfo(pkg, 0)
+                found.add(pkg)
+            } catch (_: Exception) {}
+        }
+        try {
+            val intent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+                addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            }
+            @Suppress("DEPRECATION")
+            val infos = pm.queryIntentActivities(intent, 0)
+            for (ri in infos) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                val lbl = ri.loadLabel(pm)?.toString().orEmpty()
+                if (isZlinkPackage(pkg, lbl)) found.add(pkg)
+            }
+        } catch (_: Exception) {}
+        return found.toList()
+    }
+
+    fun applyZlinkDisableState(ctx: Context, disable: Boolean): Pair<List<String>, Boolean> {
+        val pkgs = findInstalledZlinkPackages(ctx)
+        var systemApplied = false
+        for (pkg in pkgs) {
+            val cmd = if (disable) {
+                "pm disable-user --user 0 $pkg; am force-stop $pkg"
+            } else {
+                "pm enable $pkg"
+            }
+            for (shellCmd in listOf(arrayOf("su", "-c", cmd), arrayOf("sh", "-c", cmd))) {
+                try {
+                    val proc = Runtime.getRuntime().exec(shellCmd)
+                    val code = proc.waitFor()
+                    if (code == 0) {
+                        systemApplied = true
+                        break
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+        return pkgs to systemApplied
+    }
+
 }

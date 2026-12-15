@@ -282,6 +282,11 @@ class MainActivity : AppCompatActivity() {
             resetDockTimer()
         }
 
+        findViewById<View>(R.id.btnAllApps).setOnClickListener {
+            showAppDrawerDialog()
+            resetDockTimer()
+        }
+
         btnDockUpdate.setOnClickListener {
             latestAvailableRelease?.let { showUpdateAvailableDialog(it) }
             resetDockTimer()
@@ -1399,6 +1404,82 @@ class MainActivity : AppCompatActivity() {
                 ).show()
             }
 
+            val zlinkCard = addCard(rightPane, "Headunit Apps & Zlink")
+            val zlinkPkgs = AppConfig.findInstalledZlinkPackages(ctx)
+            val zlinkStatusTv = TextView(ctx).apply {
+                text = if (zlinkPkgs.isEmpty()) {
+                    "Zlink package not detected on this device (hiding rule still active if installed)."
+                } else {
+                    "Detected: ${zlinkPkgs.joinToString(", ")}"
+                }
+                textSize = 11.5f
+                setTextColor(p.textSecondary)
+                setPadding(0, 0, 0, 6)
+            }
+            zlinkCard.addView(zlinkStatusTv)
+            addToggle(
+                zlinkCard,
+                "Disable & Hide Zlink (CarPlay / Android Auto)",
+                AppConfig.isZlinkDisabled(ctx)
+            ) { on ->
+                AppConfig.setZlinkDisabled(ctx, on)
+                val (pkgs, sysOk) = AppConfig.applyZlinkDisableState(ctx, on)
+                val msg = when {
+                    pkgs.isEmpty() -> if (on) "Zlink hidden from Apps drawer" else "Zlink enabled in Apps drawer"
+                    sysOk -> if (on) "Zlink disabled & stopped!" else "Zlink re-enabled!"
+                    on -> "Zlink hidden in Vektor. Tap 'Zlink App Info' below to disable system auto-launch."
+                    else -> "Zlink unhidden in Vektor."
+                }
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+            }
+            val headunitBtnRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 4, 0, 0)
+            }
+            val btnOpenDrawer = Button(ctx).apply {
+                text = "All Apps"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.primary, 12)
+                setTextColor(p.onPrimary)
+                setOnClickListener {
+                    dialog.dismiss()
+                    showAppDrawerDialog()
+                }
+            }
+            val btnAndroidSettings = Button(ctx).apply {
+                text = "Android Settings"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                setTextColor(p.textPrimary)
+                setOnClickListener {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+                    } catch (_: Exception) {}
+                }
+            }
+            headunitBtnRow.addView(btnOpenDrawer, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
+            headunitBtnRow.addView(btnAndroidSettings, LinearLayout.LayoutParams(0, -2, 1f))
+            if (zlinkPkgs.isNotEmpty()) {
+                val btnZlinkInfo = Button(ctx).apply {
+                    text = "Zlink App Info"
+                    isAllCaps = false
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                    setTextColor(p.textPrimary)
+                    setOnClickListener {
+                        try {
+                            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.parse("package:${zlinkPkgs.first()}")
+                            })
+                        } catch (_: Exception) {}
+                    }
+                }
+                headunitBtnRow.addView(btnZlinkInfo, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = 6 })
+            }
+            zlinkCard.addView(headunitBtnRow)
+
             val kinoCard = addCard(rightPane, "Kino Movie Library")
             val kinoInput = EditText(ctx).apply {
                 setText(AppConfig.getKinoAlbumUrl(ctx))
@@ -2010,6 +2091,190 @@ class MainActivity : AppCompatActivity() {
         }
         AppConfig.styleDialogWindow(d.window)
         d.show()
+    }
+
+    private fun showAppDrawerDialog() {
+        val ctx = this
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val tfNorm = AppConfig.getTypeface(ctx, extraBold = false)
+        val hideZlink = AppConfig.isZlinkDisabled(ctx)
+
+        val pm = ctx.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        data class AppEntry(val label: String, val pkg: String, val icon: android.graphics.drawable.Drawable)
+
+        @Suppress("DEPRECATION")
+        val resolved = pm.queryIntentActivities(mainIntent, 0)
+        val apps = resolved.mapNotNull { ri ->
+            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+            if (pkg == ctx.packageName) return@mapNotNull null
+            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+            if (hideZlink && AppConfig.isZlinkPackage(pkg, label)) return@mapNotNull null
+            val icon = try { ri.loadIcon(pm) } catch (_: Exception) { null } ?: return@mapNotNull null
+            AppEntry(label, pkg, icon)
+        }.distinctBy { it.pkg }.sortedBy { it.label.lowercase(java.util.Locale.US) }
+
+        val dialog = AlertDialog.Builder(ctx).create()
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.floatingSurfaceBg(ctx, p, 20)
+            setPadding(AppConfig.dp(ctx, 18), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 18), AppConfig.dp(ctx, 14))
+        }
+
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, AppConfig.dp(ctx, 10))
+        }
+        val titleTv = TextView(ctx).apply {
+            text = "All Apps (${apps.size})"
+            textSize = AppConfig.sp(ctx, 17f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+        }
+        val searchEt = EditText(ctx).apply {
+            hint = "Filter apps..."
+            setHintTextColor(p.textSecondary)
+            setTextColor(p.textPrimary)
+            textSize = AppConfig.sp(ctx, 13f)
+            isSingleLine = true
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+            setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 7), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 7))
+        }
+        val btnSysSettings = Button(ctx).apply {
+            text = "System"
+            isAllCaps = false
+            typeface = tfBold
+            textSize = AppConfig.sp(ctx, 12f)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+            setTextColor(p.textPrimary)
+            setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6))
+            setOnClickListener {
+                dialog.dismiss()
+                try { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
+            }
+        }
+        val btnClose = Button(ctx).apply {
+            text = "✕"
+            isAllCaps = false
+            typeface = tfBold
+            textSize = AppConfig.sp(ctx, 13f)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+            setTextColor(p.textPrimary)
+            setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6))
+            setOnClickListener { dialog.dismiss() }
+        }
+        header.addView(titleTv, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 12) })
+        header.addView(searchEt, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
+        header.addView(btnSysSettings, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6) })
+        header.addView(btnClose, LinearLayout.LayoutParams(-2, -2))
+        root.addView(header)
+
+        val scroll = ScrollView(ctx).apply { isVerticalScrollBarEnabled = true }
+        val gridContainer = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(gridContainer)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 420)))
+
+        val cols = 5
+        fun renderGrid(filter: String) {
+            gridContainer.removeAllViews()
+            val q = filter.trim().lowercase(java.util.Locale.US)
+            val filtered = if (q.isEmpty()) apps else apps.filter {
+                it.label.lowercase(java.util.Locale.US).contains(q) || it.pkg.lowercase(java.util.Locale.US).contains(q)
+            }
+            if (filtered.isEmpty()) {
+                gridContainer.addView(TextView(ctx).apply {
+                    text = "No matching apps found"
+                    setTextColor(p.textSecondary)
+                    textSize = AppConfig.sp(ctx, 14f)
+                    gravity = Gravity.CENTER
+                    setPadding(0, AppConfig.dp(ctx, 40), 0, AppConfig.dp(ctx, 40))
+                })
+                return
+            }
+            val iconSz = AppConfig.dp(ctx, 46)
+            filtered.chunked(cols).forEach { rowItems ->
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, AppConfig.dp(ctx, 4), 0, AppConfig.dp(ctx, 4))
+                }
+                for (cIdx in 0 until cols) {
+                    if (cIdx >= rowItems.size) {
+                        row.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+                        continue
+                    }
+                    val app = rowItems[cIdx]
+                    val tile = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
+                        setPadding(AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 10))
+                        setOnClickListener {
+                            dialog.dismiss()
+                            try {
+                                val launch = pm.getLaunchIntentForPackage(app.pkg)
+                                if (launch != null) {
+                                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    startActivity(launch)
+                                } else {
+                                    Toast.makeText(ctx, "Cannot launch ${app.label}", Toast.LENGTH_SHORT).show()
+                                }
+                            } catch (_: Exception) {
+                                Toast.makeText(ctx, "Failed to open ${app.label}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        setOnLongClickListener {
+                            dialog.dismiss()
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.parse("package:${app.pkg}")
+                                })
+                            } catch (_: Exception) {}
+                            true
+                        }
+                    }
+                    tile.addView(ImageView(ctx).apply {
+                        setImageDrawable(app.icon)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    }, LinearLayout.LayoutParams(iconSz, iconSz).apply { bottomMargin = AppConfig.dp(ctx, 6) })
+                    tile.addView(TextView(ctx).apply {
+                        text = app.label
+                        setTextColor(p.textPrimary)
+                        textSize = AppConfig.sp(ctx, 11.5f)
+                        typeface = tfNorm
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    row.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        marginEnd = if (cIdx < cols - 1) AppConfig.dp(ctx, 8) else 0
+                    })
+                }
+                gridContainer.addView(row)
+            }
+        }
+
+        searchEt.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderGrid(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        renderGrid("")
+
+        dialog.setView(root)
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(
+                (resources.displayMetrics.widthPixels * 0.86f).toInt(),
+                WindowManager.LayoutParams.WRAP_CONTENT
+            )
+        }
     }
 
     private fun showDock() {

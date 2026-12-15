@@ -1625,7 +1625,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         limit: Int = 10
     ): List<PlaceSuggestion> = kotlinx.coroutines.coroutineScope {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val ua = "Vektor/${AppConfig.APP_VERSION} (com.car.dash)"
+        val ua = TurboNetwork.CHROME_MOBILE_UA
+
+        fun foldAscii(s: String): String {
+            return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+                .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+                .lowercase(Locale.US)
+        }
 
         // Parallel Source 1: Photon (fast fuzzy autocomplete)
         val photonDeferred = async(Dispatchers.IO) {
@@ -1648,25 +1654,26 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 val name = props.optString("name").ifBlank { props.optString("street") }.ifBlank { query }
                                 val parts = listOf(
                                     props.optString("street"), props.optString("district"),
-                                    props.optString("city"), props.optString("state")
+                                    props.optString("city"), props.optString("county"), props.optString("state")
                                 ).filter { it.isNotBlank() && !it.equals(name, ignoreCase = true) }.distinct()
                                 list.add(PlaceSuggestion(name, parts.take(3).joinToString(", "), lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
                             }
                         }
                     }
+                    Unit
                 }
             } catch (_: Exception) {}
             list
         }
 
-        // Parallel Source 2: Nominatim (richer Indian POIs, malls, sectors, landmarks with viewbox bias)
+        // Parallel Source 2: Nominatim (Indian POIs, towns, colonies, sectors)
         val nominatimDeferred = async(Dispatchers.IO) {
             val list = mutableListOf<PlaceSuggestion>()
             try {
-                val d = 0.65
+                val d = 0.85
                 val vb = "${biasLon - d},${biasLat + d},${biasLon + d},${biasLat - d}"
                 val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&countrycodes=in&viewbox=$vb&limit=8"
-                val req = Request.Builder().url(url).header("User-Agent", ua).build()
+                val req = Request.Builder().url(url).header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)").build()
                 val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
                 respObj.use { resp ->
                     if (resp.isSuccessful) {
@@ -1683,17 +1690,86 @@ class OsmMapFragment : Fragment(), LocationListener {
                             list.add(PlaceSuggestion(rawName, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
                         }
                     }
+                    Unit
                 }
             } catch (_: Exception) {}
             list
         }
 
-        val combined = (photonDeferred.await() + nominatimDeferred.await()).sortedBy { it.distKm }
+        // Parallel Source 3: ArcGIS World Geocoder (free Indian city/locality/address ranking)
+        val arcgisDeferred = async(Dispatchers.IO) {
+            val list = mutableListOf<PlaceSuggestion>()
+            try {
+                val url = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=$encoded&countryCode=IND&location=$biasLon,$biasLat&maxLocations=6&outFields=PlaceName,Place_addr,City,Region&f=json"
+                val req = Request.Builder().url(url).header("User-Agent", ua).build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                respObj.use { resp ->
+                    if (resp.isSuccessful) {
+                        val cands = JSONObject(resp.body?.string().orEmpty()).optJSONArray("candidates")
+                        if (cands != null) {
+                            for (i in 0 until cands.length()) {
+                                val c = cands.optJSONObject(i) ?: continue
+                                val loc = c.optJSONObject("location") ?: continue
+                                val lat = loc.optDouble("y", Double.NaN)
+                                val lon = loc.optDouble("x", Double.NaN)
+                                if (lat.isNaN() || lon.isNaN()) continue
+                                val addr = c.optString("address").trim()
+                                if (addr.isBlank()) continue
+                                val attrs = c.optJSONObject("attributes")
+                                val pName = attrs?.optString("PlaceName").orEmpty().trim()
+                                    .ifBlank { addr.substringBefore(",").trim() }
+                                val sub = addr.substringAfter(",", "").trim()
+                                list.add(PlaceSuggestion(pName, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+                            }
+                        }
+                    }
+                    Unit
+                }
+            } catch (_: Exception) {}
+            list
+        }
+
+        val allRaw = photonDeferred.await() + nominatimDeferred.await() + arcgisDeferred.await()
+
+        // Relevance-first ranking: match query place/city anchor tokens BEFORE sorting by distance
+        val genericWords = setOf("sector", "sec", "road", "rd", "phase", "block", "nagar", "colony", "street", "st", "lane", "near", "main", "marg", "chowk", "india", "new", "east", "west", "north", "south")
+        val qTokens = foldAscii(query).split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        val anchorTokens = qTokens.filter { it.length >= 4 && it !in genericWords }
+
+        fun relevanceScore(item: PlaceSuggestion): Double {
+            val hay = foldAscii("${item.name} ${item.subtitle}")
+            val nameFold = foldAscii(item.name)
+            val hayWords = hay.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }.toSet()
+            var score = 0.0
+            for (tok in qTokens) {
+                val isAnchor = tok in anchorTokens
+                val w = if (isAnchor) 300.0 else 60.0
+                when {
+                    tok in hayWords -> score += w
+                    hay.contains(tok) -> score += w * 0.65
+                }
+                if (nameFold.startsWith(tok)) score += if (isAnchor) 120.0 else 25.0
+            }
+            // Distance tie-breaker (smooth log penalty so closer matching city beats far-away same-name village)
+            val distPenalty = kotlin.math.ln(item.distKm.coerceAtLeast(0.5) + 1.0) * 18.0
+            return score - distPenalty
+        }
+
+        val anchorMatched = if (anchorTokens.isNotEmpty()) {
+            allRaw.filter { item ->
+                val hay = foldAscii("${item.name} ${item.subtitle}")
+                anchorTokens.any { hay.contains(it) }
+            }
+        } else emptyList()
+
+        val pool = if (anchorMatched.isNotEmpty()) anchorMatched else allRaw
+        val ranked = pool.sortedByDescending { relevanceScore(it) }
+
         val deduped = mutableListOf<PlaceSuggestion>()
-        for (item in combined) {
+        for (item in ranked) {
             val isDup = deduped.any { existing ->
-                haversineKm(existing.lat, existing.lon, item.lat, item.lon) < 0.14 &&
-                    existing.name.lowercase().take(12) == item.name.lowercase().take(12)
+                haversineKm(existing.lat, existing.lon, item.lat, item.lon) < 0.25 &&
+                    foldAscii(existing.name).take(12) == foldAscii(item.name).take(12)
             }
             if (!isDup) deduped.add(item)
             if (deduped.size >= limit) break
