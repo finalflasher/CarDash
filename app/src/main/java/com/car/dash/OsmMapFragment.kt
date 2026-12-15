@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Canvas
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.location.GnssStatus
@@ -122,6 +124,8 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private lateinit var mapRoot: FrameLayout
     private var webMapView: WebView? = null
+    private var car3dOverlay: Car3DMapOverlayView? = null
+    private var usingZeroWebGlEngine: Boolean = false
     private lateinit var speedText: TextView
     private lateinit var unitText: TextView
     private lateinit var speedCard: LinearLayout
@@ -347,9 +351,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             "window.setCarHeadlights && window.setCarHeadlights($beam, $spd, $brk);",
             null
         )
+        car3dOverlay?.syncState(
+            is3D = !AppConfig.isMapPerformanceMode(requireContext()),
+            speedKmh = spd,
+            braking = brk
+        )
     }
 
     fun reloadCarAvatar() {
+        car3dOverlay?.reloadVehicle()
         if (!isAdded) return
         pushCarMeshToMap()
     }
@@ -423,6 +433,20 @@ class OsmMapFragment : Fragment(), LocationListener {
             settings.databaseEnabled = true
             addJavascriptInterface(object {
                 @JavascriptInterface
+                fun onZeroWebGlActivated(active: Boolean) {
+                    activity?.runOnUiThread {
+                        if (!isAdded) return@runOnUiThread
+                        usingZeroWebGlEngine = active
+                        car3dOverlay?.isVisible = active
+                        car3dOverlay?.syncState(
+                            is3D = !AppConfig.isMapPerformanceMode(requireContext()),
+                            speedKmh = currentSpeedKmh,
+                            braking = liveHardBraking
+                        )
+                    }
+                }
+
+                @JavascriptInterface
                 fun onCarTapped() {
                     activity?.runOnUiThread {
                         if (isAdded) (activity as? MainActivity)?.showQuickCarPicker()
@@ -452,6 +476,13 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
         mapRoot.addView(webMapView, FrameLayout.LayoutParams(-1, -1))
+        val overlay3d = Car3DMapOverlayView(ctx).apply {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        car3dOverlay = overlay3d
+        mapRoot.addView(overlay3d, FrameLayout.LayoutParams(-1, -1))
         loadOpenFreeMapHtml(webMapView!!)
 
         // Top Search Bar
@@ -1009,6 +1040,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             "window.setPerformanceMode && window.setPerformanceMode($perf2D, $zoom, $pitch, $currentLat, $currentLon, $brg);",
             null
         )
+        car3dOverlay?.syncState(is3D = !perf2D, speedKmh = currentSpeedKmh, braking = liveHardBraking)
     }
 
     private fun updateViewModeChipStyle() {
@@ -1754,7 +1786,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   var dpr = Math.min(window.devicePixelRatio || 1, 2);
                   var state = {
                     lat: $currentLat, lon: $currentLon, bearing: $currentBearing,
-                    zoom: ${initZoom}, dark: $dark,
+                    zoom: ${initZoom}, dark: $dark, is3D: ${!perfMode},
                     carLat: $currentLat, carLon: $currentLon,
                     dest: $initDestJs, stops: [], routeCoords: [],
                     cams: [], exploring: false, relockTimer: null,
@@ -1795,11 +1827,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                   }
 
                   function tileUrl(z, x, y, fallbackOsm) {
-                    var sub = ['a', 'b', 'c'][(Math.abs(x + y)) % 3];
                     if (fallbackOsm) return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
                     return state.dark
-                      ? 'https://' + sub + '.basemaps.cartocdn.com/dark_all/' + z + '/' + x + '/' + y + '.png'
-                      : 'https://' + sub + '.basemaps.cartocdn.com/rastertiles/voyager/' + z + '/' + x + '/' + y + '.png';
+                      ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/' + z + '/' + y + '/' + x
+                      : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/' + z + '/' + y + '/' + x;
                   }
 
                   function getTile(z, x, y) {
@@ -2037,7 +2068,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                       ctx.stroke();
                     }
 
-                    drawCar2D(w, h);
+                    if (!(window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated)) {
+                      drawCar2D(w, h);
+                    }
                   }
 
                   // Touch pan + pinch-to-zoom for Zero-WebGL 2D engine
@@ -2086,11 +2119,28 @@ class OsmMapFragment : Fragment(), LocationListener {
                     state.relockTimer = setTimeout(function() { state.exploring = false; }, 12000);
                   }, false);
 
+                  function apply2D3DTilt() {
+                    if (!active2D) return;
+                    if (state.is3D) {
+                      c.style.transformOrigin = '50% 66%';
+                      c.style.transition = 'transform 0.35s ease';
+                      c.style.transform = 'perspective(760px) rotateX(48deg) scale(1.48)';
+                    } else {
+                      c.style.transformOrigin = '50% 50%';
+                      c.style.transition = 'transform 0.35s ease';
+                      c.style.transform = 'none';
+                    }
+                  }
+
                   window.__startZeroWebGl2D = function() {
                     if (active2D) return;
                     active2D = true;
                     document.getElementById('map').style.display = 'none';
                     c.style.display = 'block';
+                    apply2D3DTilt();
+                    if (window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated) {
+                      window.VektorMapBridge.onZeroWebGlActivated(true);
+                    }
                     window.addEventListener('resize', resize2D);
                     resize2D();
 
@@ -2098,6 +2148,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                     window.triggerResize = resize2D;
                     window.setCarMesh = function(b64, rgb, isStock) { state.carRgb = rgb || [56,189,248]; state.isStock = !!isStock; draw2D(); };
                     window.setPerformanceMode = function(isPerf, z, p, lat, lon, bearing) {
+                      state.is3D = !isPerf;
+                      apply2D3DTilt();
                       if (typeof lat === 'number') { state.lat = lat; state.carLat = lat; }
                       if (typeof lon === 'number') { state.lon = lon; state.carLon = lon; }
                       if (typeof z === 'number') state.zoom = Math.max(4, Math.min(18.5, z));
@@ -5359,5 +5411,106 @@ class OsmMapFragment : Fragment(), LocationListener {
             wv.destroy()
         }
         webMapView = null
+    }
+}
+
+
+/**
+ * Native 60fps 3D Sketchfab Car Overlay for the Zero-WebGL Android 9 Map Engine.
+ * Draws the user's real 3D car model (Elite i20 / selected vehicle) with live Low/High Beam
+ * headlight cones, taillight/brake glow, and speed-based smoke/dust particles in both 3D Chase
+ * and 2D Top-Down modes without needing WebGL2.
+ */
+class Car3DMapOverlayView(ctx: Context) : View(ctx) {
+    private var style: CarAvatarStyle = AppConfig.getCarAvatarStyle(ctx)
+    private var paintColor: CarPaintColor = AppConfig.getCarPaintColor(ctx)
+    private var is3DMode: Boolean = !AppConfig.isMapPerformanceMode(ctx)
+    private var speedKmh: Int = 0
+    private var isBraking: Boolean = false
+
+    private data class DustPuff(var x: Float, var y: Float, var r: Float, var a: Float)
+    private val puffs = ArrayList<DustPuff>(20)
+    private val puffPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    init {
+        CarAvatarRenderer.init(ctx)
+    }
+
+    fun reloadVehicle() {
+        style = AppConfig.getCarAvatarStyle(context)
+        paintColor = AppConfig.getCarPaintColor(context)
+        invalidate()
+    }
+
+    fun syncState(is3D: Boolean, speedKmh: Int, braking: Boolean) {
+        this.is3DMode = is3D
+        this.speedKmh = speedKmh
+        this.isBraking = braking
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 1f || h <= 1f) return
+
+        val cx = w * 0.5f
+        val cy = if (is3DMode) h * 0.62f else h * 0.50f
+        val scale = (minOf(w, h) * if (is3DMode) 0.145f else 0.115f).coerceIn(38f, 96f)
+        val night = AppConfig.isNightNow(context)
+        val beam = AppConfig.getEffectiveHeadlightBeam(context)
+
+        if (speedKmh > 10 && puffs.size < 18) {
+            puffs.add(
+                DustPuff(
+                    x = cx + (Math.random().toFloat() - 0.5f) * scale * 0.55f,
+                    y = cy + scale * 0.42f,
+                    r = scale * 0.08f,
+                    a = 0.42f
+                )
+            )
+        }
+        val iter = puffs.iterator()
+        while (iter.hasNext()) {
+            val pt = iter.next()
+            pt.y += 1.9f
+            pt.r += 0.45f
+            pt.a -= 0.025f
+            if (pt.a <= 0.02f) {
+                iter.remove()
+            } else {
+                puffPaint.color = Color.argb((pt.a * 255).toInt(), 203, 213, 225)
+                canvas.drawCircle(pt.x, pt.y, pt.r, puffPaint)
+            }
+        }
+
+        val camPos = if (is3DMode) {
+            CarAvatarRenderer.Vec3(0f, 5.4f, -11.2f)
+        } else {
+            CarAvatarRenderer.Vec3(0f, 14.0f, -1.2f)
+        }
+        CarAvatarRenderer.drawMesh3D(
+            canvas = canvas,
+            mesh = CarAvatarRenderer.getMesh(context, style),
+            paintColor = paintColor,
+            centerX = cx,
+            centerY = cy,
+            scalePx = scale,
+            camPos = camPos,
+            camTarget = CarAvatarRenderer.Vec3(0f, 0.35f, 0.25f),
+            yawDeg = 0f,
+            pitchDeg = 0f,
+            rollDeg = 0f,
+            isNight = night || beam > 0,
+            isBraking = isBraking,
+            drawHeadlightBeams = beam > 0,
+            focalMult = 5.4f,
+            headlightBeamLevel = beam
+        )
+
+        if (speedKmh > 10 || puffs.isNotEmpty()) {
+            postInvalidateOnAnimation()
+        }
     }
 }
