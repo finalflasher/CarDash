@@ -531,7 +531,7 @@ object KinoParser {
         val cleanByKey = HashMap<String, String>()
         for (fk in franchiseKeys) {
             val base = movieFranchiseGroups[fk]?.firstOrNull()?.third?.first?.trim().orEmpty()
-            cleanByKey[fk] = base.lowercase(Locale.US).replace(Regex("[^a-z0-9\s]"), " ").replace(Regex("\s+"), " ").trim()
+            cleanByKey[fk] = base.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ").replace(Regex("\\s+"), " ").trim()
         }
         // Sort candidate base titles shortest-first so "avatar" claims "avatar the way of water"
         val sortedByLen = franchiseKeys.sortedBy { cleanByKey[it]?.length ?: 999 }
