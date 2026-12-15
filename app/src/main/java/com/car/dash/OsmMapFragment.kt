@@ -450,7 +450,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     request: android.webkit.WebResourceRequest?
                 ): android.webkit.WebResourceResponse? {
                     val u = request?.url?.toString() ?: return null
-                    val m = Regex("tile\\.openstreetmap\\.org/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
+                    val m = Regex("(?:tile\\.openstreetmap\\.org|basemaps\\.cartocdn\\.com/(?:dark_all|rastertiles/voyager))/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
                     if (m != null) {
                         val z = m.groupValues[1].toIntOrNull() ?: return null
                         val x = m.groupValues[2].toIntOrNull() ?: return null
@@ -2036,11 +2036,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                   }
 
                   function tileUrl(z, x, y, isAlt) {
+                    var sub = ['a','b','c','d'][(Math.abs(x + y) + (isAlt ? 2 : 0)) % 4];
                     if (state.dark) {
-                      if (!isAlt) return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
-                      return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/' + Math.min(z, 16) + '/' + y + '/' + x;
+                      if (!isAlt) return 'https://' + sub + '.basemaps.cartocdn.com/dark_all/' + z + '/' + x + '/' + y + '.png';
+                      return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
                     }
-                    if (!isAlt) return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/' + z + '/' + y + '/' + x;
+                    if (!isAlt) return 'https://' + sub + '.basemaps.cartocdn.com/rastertiles/voyager/' + z + '/' + x + '/' + y + '.png';
                     return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
                   }
 
@@ -2061,7 +2062,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
                     img.onload = function() {
                       entry.ok = true;
-                      if (state.dark) {
+                      if (state.dark && entry.triedAlt) {
                         try {
                           var dc = document.createElement('canvas');
                           dc.width = 256; dc.height = 256;
@@ -3281,7 +3282,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   stopMarkers = [];
                   map.triggerRepaint();
                 };
-                window.showRouteOverview = function(minLon, minLat, maxLon, maxLat) {
+                window.showRouteOverview = function(minLon, minLat, maxLon, maxLat, bottomPadPx) {
                   isOverviewLock = true;
                   userExploring = true;
                   applyTrafficOpacity(true);
@@ -3289,11 +3290,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                   try {
                     const spanLon = Math.max(Math.abs(maxLon - minLon), 0.004);
                     const spanLat = Math.max(Math.abs(maxLat - minLat), 0.004);
-                    const padLon = spanLon * 0.08;
-                    const padLat = spanLat * 0.08;
+                    const padLon = spanLon * 0.10;
+                    const padLat = spanLat * 0.10;
+                    const maxAllowB = Math.max(180, Math.round((window.innerHeight || 720) * 0.56));
+                    const bPad = (typeof bottomPadPx === 'number' && bottomPadPx > 60)
+                      ? Math.min(bottomPadPx, maxAllowB)
+                      : Math.min(320, maxAllowB);
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
-                      { padding: { top: 88, bottom: 268, left: 48, right: 60 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
+                      { padding: { top: 94, bottom: bPad, left: 52, right: 64 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
                     );
                   } catch (e) {
                     map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 600 });
@@ -4097,11 +4102,17 @@ class OsmMapFragment : Fragment(), LocationListener {
                     selectPreviewRoute(0)
                     val allPts = routes.flatMap { it.points } + origin + destPt
                     val b = computeBounds(allPts)
-                    webMapView?.evaluateJavascript(
-                        "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
-                            "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]});",
-                        null
-                    )
+                    previewCard.post {
+                        if (!isAdded) return@post
+                        val dens = resources.displayMetrics.density.coerceAtLeast(1f)
+                        val cardH = previewCard.height.takeIf { it > 80 } ?: AppConfig.dp(requireContext(), 230, false)
+                        val bottomPadCss = ((cardH / dens) + 46f).toInt().coerceIn(220, 440)
+                        webMapView?.evaluateJavascript(
+                            "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
+                                "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}, $bottomPadCss);",
+                            null
+                        )
+                    }
                 }
             } else {
                 val directKm = haversineKm(origin.latitude, origin.longitude, destPt.latitude, destPt.longitude)

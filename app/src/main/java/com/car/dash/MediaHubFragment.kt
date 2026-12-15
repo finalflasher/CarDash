@@ -1714,7 +1714,7 @@ class MediaHubFragment : Fragment() {
         val spans = when (tab) {
             MediaSourceType.KINO -> (dpW / 155f).toInt().coerceIn(2, 5)
             MediaSourceType.YOUTUBE -> (dpW / 240f).toInt().coerceIn(1, 3)
-            MediaSourceType.YT_MUSIC -> (dpW / 285f).toInt().coerceIn(1, 2)
+            MediaSourceType.YT_MUSIC -> (dpW / 205f).toInt().coerceIn(1, 3)
         }
         val curLm = recycler.layoutManager as? GridLayoutManager
         if (curLm == null || curLm.spanCount != spans) {

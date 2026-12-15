@@ -58,6 +58,7 @@ enum class ColorPalette(val id: Int, val label: String, val swatchHex: Int) {
 }
 
 enum class CarAvatarStyle(val id: Int, val label: String, val assetFile: String?) {
+    HYUNDAI_I20(15, "Hyundai i20", "hyundai_i20.vmesh"),
     SUPER_CAR(1, "Super Car", "super_car.vmesh"),
     GTR_R35(5, "Sports Coupe", "gtr_r35.vmesh"),
     HATCHBACK(0, "Hatchback", "hatchback.vmesh"),
@@ -69,7 +70,7 @@ enum class CarAvatarStyle(val id: Int, val label: String, val assetFile: String?
     ARROW(4, "3D Arrow", null);
 
     companion object {
-        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: SUPER_CAR
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: HYUNDAI_I20
     }
 }
 
@@ -78,6 +79,7 @@ enum class CarPaintColor(val id: Int, val label: String, val hex: Int, val accen
     CRIMSON_RED(0, "Crimson Red", 0xFFE53935.toInt(), 0xFFFF8A80.toInt()),
     ELECTRIC_CYAN(1, "Electric Cyan", 0xFF06B6D4.toInt(), 0xFF67E8F9.toInt()),
     COBALT_BLUE(2, "Cobalt Blue", 0xFF2563EB.toInt(), 0xFF60A5FA.toInt()),
+    SLEEK_SILVER(9, "Sleek Silver", 0xFFCBD5E1.toInt(), 0xFF38BDF8.toInt()),
     PEARL_WHITE(3, "Pearl White", 0xFFE2E8F0.toInt(), 0xFF38BDF8.toInt()),
     OBSIDIAN_MATTE(4, "Obsidian Matte", 0xFF334155.toInt(), 0xFF38BDF8.toInt()),
     SOLAR_YELLOW(5, "Solar Yellow", 0xFFFACC15.toInt(), 0xFFFEF08A.toInt()),
@@ -1306,7 +1308,7 @@ object AppConfig {
     }
 
     fun getCockpitMidWidget(ctx: Context): String =
-        prefs(ctx).getString("cockpit_mid_widget", "nav") ?: "nav"
+        prefs(ctx).getString("cockpit_mid_widget", "car3d") ?: "car3d"
 
     fun setCockpitMidWidget(ctx: Context, widget: String) {
         prefs(ctx).edit().putString("cockpit_mid_widget", widget).apply()
@@ -1317,6 +1319,20 @@ object AppConfig {
 
     fun setCockpitShiftRpm(ctx: Context, rpm: Int) {
         prefs(ctx).edit().putInt("cockpit_shift_rpm", rpm.coerceIn(4000, 7000)).apply()
+    }
+
+    fun getCockpitUiScale(ctx: Context): Float =
+        prefs(ctx).getFloat("cockpit_ui_scale", 0.95f).coerceIn(0.75f, 1.25f)
+
+    fun setCockpitUiScale(ctx: Context, scale: Float) {
+        prefs(ctx).edit().putFloat("cockpit_ui_scale", scale.coerceIn(0.75f, 1.25f)).apply()
+    }
+
+    fun getCockpitTextScale(ctx: Context): Float =
+        prefs(ctx).getFloat("cockpit_text_scale", 1.00f).coerceIn(0.75f, 1.35f)
+
+    fun setCockpitTextScale(ctx: Context, scale: Float) {
+        prefs(ctx).edit().putFloat("cockpit_text_scale", scale.coerceIn(0.75f, 1.35f)).apply()
     }
 
     fun isCockpitRedlineFlash(ctx: Context): Boolean =
