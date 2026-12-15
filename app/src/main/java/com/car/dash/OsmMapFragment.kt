@@ -3730,6 +3730,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         } else {
                             Log.w("VektorRoute", "OSRM HTTP ${resp.code} from ${u.substringBefore("/route")}")
                         }
+                        Unit
                     }
                     if (bodyStr.isNotEmpty()) break
                 } catch (e: Exception) {
