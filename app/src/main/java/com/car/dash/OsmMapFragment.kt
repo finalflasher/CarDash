@@ -351,6 +351,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         syncCarDynamicStateToMap()
     }
 
+    fun getCurrentSpeedKmh(): Int = currentSpeedKmh
+    fun getCurrentSpeedLimitKmh(): Int = 60
+    fun getCurrentTripKm(): Double = tripDistanceMeters / 1000.0
+
     fun syncCarDynamicStateToMap() {
         if (!isAdded) return
         val beam = AppConfig.getEffectiveHeadlightBeam(requireContext())
@@ -440,6 +444,31 @@ class OsmMapFragment : Fragment(), LocationListener {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
+            webViewClient = object : android.webkit.WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    val u = request?.url?.toString() ?: return null
+                    val m = Regex("tile\\.openstreetmap\\.org/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
+                    if (m != null) {
+                        val z = m.groupValues[1].toIntOrNull() ?: return null
+                        val x = m.groupValues[2].toIntOrNull() ?: return null
+                        val y = m.groupValues[3].toIntOrNull() ?: return null
+                        val f = OfflineMapManager.tileFile(ctx, z, x, y)
+                        if (f.exists() && f.length() > 512L) {
+                            return try {
+                                android.webkit.WebResourceResponse(
+                                    "image/png",
+                                    null,
+                                    java.io.FileInputStream(f)
+                                )
+                            } catch (_: Exception) { null }
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+            }
             addJavascriptInterface(object {
                 @JavascriptInterface
                 fun onZeroWebGlActivated(active: Boolean) {
@@ -2414,13 +2443,20 @@ class OsmMapFragment : Fragment(), LocationListener {
                     };
                     window.clearTrafficRoute = function() { state.routeFeatures = []; state.dest = null; state.stops = []; draw2D(); };
                     window.getMapCenterCoords = function() { return state.lat + ',' + state.lon; };
+                    window.getMapBoundsCoords = function() {
+                      var dLat = 120 / Math.pow(2, state.zoom);
+                      var dLon = 180 / Math.pow(2, state.zoom);
+                      return (state.lat - dLat*0.35) + ',' + (state.lon - dLon*0.35) + ',' + (state.lat + dLat*0.35) + ',' + (state.lon + dLon*0.35);
+                    };
                     window.showRouteOverview = function(minLon, minLat, maxLon, maxLat) {
                       state.exploring = true;
                       state.isOverview = true;
+                      var spanLat = Math.max(Math.abs(maxLat - minLat), 0.004);
+                      var spanLon = Math.max(Math.abs(maxLon - minLon), 0.004);
+                      var span = Math.max(spanLon, spanLat);
                       state.lon = (minLon + maxLon) * 0.5;
-                      state.lat = (minLat + maxLat) * 0.5;
-                      var span = Math.max(Math.abs(maxLon - minLon), Math.abs(maxLat - minLat), 0.004);
-                      state.zoom = Math.max(3, Math.min(16, Math.log(360 / (span * 2.3)) / Math.LN2));
+                      state.lat = (minLat + maxLat) * 0.5 - spanLat * 0.24;
+                      state.zoom = Math.max(3, Math.min(15.5, Math.log(360 / (span * 2.75)) / Math.LN2));
                       if (window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated) {
                         window.VektorMapBridge.onZeroWebGlActivated(false);
                       }
@@ -2757,6 +2793,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     this.uIsShadow = gl.getUniformLocation(this.program, 'u_is_shadow');
                     this.bodyVbo = gl.createBuffer();
                     this.shadowVbo = gl.createBuffer();
+                    this.beamVbo = gl.createBuffer();
                     this.hasVao = (typeof gl.createVertexArray === 'function');
                     this.bodyVao = this.hasVao ? gl.createVertexArray() : null;
                     this.shadowVao = this.hasVao ? gl.createVertexArray() : null;
@@ -2769,6 +2806,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
                     if (this.bodyVbo) gl.deleteBuffer(this.bodyVbo);
                     if (this.shadowVbo) gl.deleteBuffer(this.shadowVbo);
+                    if (this.beamVbo) gl.deleteBuffer(this.beamVbo);
                     if (this.program) gl.deleteProgram(this.program);
                     this.program = null;
                   },
@@ -2848,6 +2886,45 @@ class OsmMapFragment : Fragment(), LocationListener {
                     if (this.hasVao) gl.bindVertexArray(this.bodyVao);
                     else this.bindAttrs(gl, this.bodyVbo);
                     gl.drawArrays(gl.TRIANGLES, 0, carBodyVertCount);
+
+                    if (carHeadlightBeam > 0 && this.beamVbo) {
+                      const isHigh = carHeadlightBeam >= 2;
+                      const reach = isHigh ? 6.8 : 4.2;
+                      const spread = isHigh ? 1.75 : 1.15;
+                      const br = isHigh ? 0.88 : 1.00;
+                      const bg = isHigh ? 0.96 : 0.94;
+                      const bb = isHigh ? 1.00 : 0.56;
+                      const y0 = 0.08;
+                      const zFront = 1.65;
+                      const beamVerts = new Float32Array([
+                        // Left headlight cone (2 triangles)
+                        -0.62, y0, zFront, 0,1,0, br,bg,bb, 1.0,
+                        -0.38, y0, zFront, 0,1,0, br,bg,bb, 1.0,
+                        -0.50 - spread, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
+                        -0.38, y0, zFront, 0,1,0, br,bg,bb, 1.0,
+                        -0.50 + spread * 0.45, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
+                        -0.50 - spread, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
+                        // Right headlight cone (2 triangles)
+                         0.38, y0, zFront, 0,1,0, br,bg,bb, 1.0,
+                         0.62, y0, zFront, 0,1,0, br,bg,bb, 1.0,
+                         0.50 + spread, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
+                         0.38, y0, zFront, 0,1,0, br,bg,bb, 1.0,
+                         0.50 + spread, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0,
+                         0.50 - spread * 0.45, y0, zFront + reach, 0,1,0, br,bg,bb, 1.0
+                      ]);
+                      if (this.hasVao) gl.bindVertexArray(null);
+                      gl.enable(gl.BLEND);
+                      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                      gl.depthMask(false);
+                      gl.uniform1f(this.uIsShadow, 0.0);
+                      gl.uniform1f(this.uAlpha, isHigh ? 0.55 : 0.36);
+                      gl.bindBuffer(gl.ARRAY_BUFFER, this.beamVbo);
+                      gl.bufferData(gl.ARRAY_BUFFER, beamVerts, gl.DYNAMIC_DRAW);
+                      this.bindAttrs(gl, this.beamVbo);
+                      gl.drawArrays(gl.TRIANGLES, 0, 12);
+                      gl.depthMask(true);
+                      gl.disable(gl.BLEND);
+                    }
 
                     if (this.hasVao) gl.bindVertexArray(null);
                     gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -3134,7 +3211,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     const padLat = spanLat * 0.08;
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
-                      { padding: { top: 115, bottom: 95, left: 60, right: 60 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
+                      { padding: { top: 88, bottom: 268, left: 48, right: 60 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
                     );
                   } catch (e) {
                     map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 600 });
@@ -3216,6 +3293,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                 window.getMapCenterCoords = function() {
                   var ctr = map.getCenter();
                   return ctr.lat + ',' + ctr.lng;
+                };
+                window.getMapBoundsCoords = function() {
+                  var b = map.getBounds();
+                  var s = b.getSouth(), n = b.getNorth(), w = b.getWest(), e = b.getEast();
+                  var dLat = (n - s) * 0.18, dLon = (e - w) * 0.18;
+                  return (s + dLat) + ',' + (w + dLon) + ',' + (n - dLat) + ',' + (e - dLon);
                 };
                 map.on('load', function() { window.__mapLibreLoaded = true; });
                 map.on('error', function() { if (!window.__mapLibreLoaded) window.__startZeroWebGl2D(); });
@@ -3601,6 +3684,135 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
+    private var offlineAreaOverlay: FrameLayout? = null
+    private var offlineDownloadJob: Job? = null
+
+    fun openOfflineMapDownloaderOverlay() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val rootView = view as? ViewGroup ?: return
+        offlineAreaOverlay?.let { rootView.removeView(it) }
+
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+
+        val ov = FrameLayout(ctx).apply {
+            isClickable = false
+            isFocusable = false
+        }
+
+        // Translucent Rectangular Selection Box in center (pan/zoom map behind it!)
+        val rectBox = View(ctx).apply {
+            background = GradientDrawable().apply {
+                setColor(0x1A38BDF8)
+                setStroke(AppConfig.dp(ctx, 3, false), 0xFF38BDF8.toInt(), AppConfig.dp(ctx, 10, false).toFloat(), AppConfig.dp(ctx, 6, false).toFloat())
+                cornerRadius = AppConfig.dp(ctx, 14, false).toFloat()
+            }
+        }
+        ov.addView(rectBox, FrameLayout.LayoutParams(
+            (resources.displayMetrics.widthPixels * 0.36f).toInt().coerceAtLeast(220),
+            (resources.displayMetrics.heightPixels * 0.44f).toInt().coerceAtLeast(180),
+            Gravity.CENTER
+        ).apply { bottomMargin = AppConfig.dp(ctx, 36, false) })
+
+        // Bottom control bar with storage estimate & Download button
+        val bar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.floatingSurfaceBg(ctx, p, 16)
+            val pad = AppConfig.dp(ctx, 12, false)
+            setPadding(pad, pad, pad, pad)
+            isClickable = true
+        }
+        val infoTv = TextView(ctx).apply {
+            text = "Pan/zoom map to frame area • Free Storage: ${OfflineMapManager.formatBytes(OfflineMapManager.getFreeBytes(ctx))}"
+            textSize = AppConfig.sp(ctx, 12f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+            setPadding(0, 0, 0, AppConfig.dp(ctx, 8, false))
+        }
+        val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnEst = Button(ctx).apply {
+            text = "Estimate Size"
+            isAllCaps = false
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+            setTextColor(p.textPrimary)
+        }
+        val btnDownload = Button(ctx).apply {
+            text = "Download Area"
+            isAllCaps = false
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, 0xFF10B981.toInt(), 12)
+            setTextColor(Color.WHITE)
+        }
+        val btnClose = Button(ctx).apply {
+            text = "Close"
+            isAllCaps = false
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+            setTextColor(p.textPrimary)
+            setOnClickListener {
+                offlineDownloadJob?.cancel()
+                rootView.removeView(ov)
+                offlineAreaOverlay = null
+            }
+        }
+        fun fetchBounds(onReady: (Double, Double, Double, Double) -> Unit) {
+            webMapView?.evaluateJavascript("window.getMapBoundsCoords ? window.getMapBoundsCoords() : '';") { raw ->
+                val parts = raw.orEmpty().trim('"').split(",").mapNotNull { it.trim().toDoubleOrNull() }
+                if (parts.size == 4) onReady(parts[0], parts[1], parts[2], parts[3])
+                else onReady(currentLat - 0.08, currentLon - 0.10, currentLat + 0.08, currentLon + 0.10)
+            }
+        }
+        btnEst.setOnClickListener {
+            fetchBounds { s, w, n, e ->
+                val count = OfflineMapManager.estimateTileCount(s, w, n, e, 11, 15).coerceAtMost(1600)
+                val est = OfflineMapManager.formatBytes(OfflineMapManager.estimateBytes(count))
+                val free = OfflineMapManager.formatBytes(OfflineMapManager.getFreeBytes(ctx))
+                infoTv.text = "Selected Area: ~$count tiles (~$est) • Free Storage: $free"
+            }
+        }
+        btnDownload.setOnClickListener {
+            fetchBounds { s, w, n, e ->
+                btnDownload.isEnabled = false
+                btnEst.isEnabled = false
+                offlineDownloadJob?.cancel()
+                offlineDownloadJob = lifecycleScope.launch {
+                    val reg = OfflineMapManager.downloadRegion(
+                        ctx = ctx,
+                        name = "Area ${String.format(Locale.US, "%.2f,%.2f", (s + n) * 0.5, (w + e) * 0.5)}",
+                        minLat = s, minLon = w, maxLat = n, maxLon = e,
+                        minZ = 11, maxZ = 15
+                    ) { done, total ->
+                        activity?.runOnUiThread {
+                            infoTv.text = "Downloading offline map: $done / $total tiles..."
+                        }
+                    }
+                    if (!isAdded) return@launch
+                    btnDownload.isEnabled = true
+                    btnEst.isEnabled = true
+                    if (reg != null) {
+                        infoTv.text = "Downloaded ${reg.tileCount} tiles (${OfflineMapManager.formatBytes(reg.sizeBytes)}) • Ready Offline!"
+                        Toast.makeText(ctx, "Offline map area saved!", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        btnRow.addView(btnEst, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
+        btnRow.addView(btnDownload, LinearLayout.LayoutParams(0, -2, 1.2f).apply { marginEnd = 6 })
+        btnRow.addView(btnClose, LinearLayout.LayoutParams(-2, -2))
+        bar.addView(infoTv)
+        bar.addView(btnRow)
+        ov.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            val m = AppConfig.dp(ctx, 12, false)
+            setMargins(m, 0, m, m)
+        })
+
+        offlineAreaOverlay = ov
+        rootView.addView(ov, ViewGroup.LayoutParams(-1, -1))
+        btnEst.performClick()
+    }
+
     private fun confirmOriginPinFromMap() {
         isPickingOriginPin = false
         if (::pinPickerOverlay.isInitialized) pinPickerOverlay.isVisible = false
@@ -3929,6 +4141,44 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
 
+        val ctxSafe = context
+        if (merged.isNotEmpty() && ctxSafe != null) {
+            val best = merged.minByOrNull { it.totalDurMin }
+            if (best != null && best.points.size >= 3) {
+                OfflineMapManager.cacheRouteJson(
+                    ctxSafe, origin.latitude, origin.longitude, destPt.latitude, destPt.longitude,
+                    destName, best.totalDistKm, best.totalDurMin, best.summaryRoad,
+                    best.points.map { it.latitude to it.longitude }
+                )
+            }
+        } else if (merged.isEmpty() && ctxSafe != null) {
+            // Offline fallback: match previously cached road route!
+            val cached = OfflineMapManager.findCachedOfflineRoute(ctxSafe, origin.latitude, origin.longitude, destPt.latitude, destPt.longitude)
+            if (cached != null) {
+                val pArr = cached.optJSONArray("pts")
+                val pts = ArrayList<MapPt>()
+                if (pArr != null) {
+                    for (i in 0 until pArr.length()) {
+                        val c = pArr.optJSONArray(i) ?: continue
+                        pts.add(MapPt(c.getDouble(0), c.getDouble(1)))
+                    }
+                }
+                if (pts.size >= 2) {
+                    merged.add(
+                        ActiveRouteData(
+                            destName = destName,
+                            destSubtitle = destSubtitle,
+                            destPoint = destPt,
+                            points = pts,
+                            totalDistKm = cached.optDouble("distKm", haversineKm(origin.latitude, origin.longitude, destPt.latitude, destPt.longitude)),
+                            totalDurMin = cached.optInt("durMin", 15).coerceAtLeast(1),
+                            steps = listOf(NavStep("↑ Follow Offline Route", "Following offline cached route", pts.first(), 0.0)),
+                            summaryRoad = (cached.optString("summary").ifBlank { "Offline Route" })
+                        )
+                    )
+                }
+            }
+        }
         merged.sortedBy { it.totalDurMin }.take(3)
     }
 

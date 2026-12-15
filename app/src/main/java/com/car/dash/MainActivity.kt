@@ -93,6 +93,25 @@ class MainActivity : AppCompatActivity() {
     private var lastMiniPlaying = false
     private var lastMiniHasMedia = false
     private var headunitSensors: HeadunitSensors? = null
+    private var obdManager: ObdTelemetryManager? = null
+    private var clusterOverlay: SpeedometerClusterOverlay? = null
+    private val clusterTicker = object : Runnable {
+        override fun run() {
+            val ov = clusterOverlay ?: return
+            val mf = supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment
+            ov.updateLiveTelemetry(
+                gpsSpeed = mf?.getCurrentSpeedKmh()?.toFloat() ?: 0f,
+                limitKmh = mf?.getCurrentSpeedLimitKmh() ?: 60,
+                tripDistKm = mf?.getCurrentTripKm() ?: 0.0,
+                cngKm = (AppConfig.getCngFullRangeKm(this@MainActivity) - AppConfig.getCngTankDrivenMeters(this@MainActivity) / 1000f).coerceAtLeast(0f).toInt(),
+                volts = lastVoltVal,
+                cpuC = lastCpuTemp,
+                g = lastGForce,
+                obdData = obdManager?.latest ?: ObdLiveData()
+            )
+            handler.postDelayed(this, 250L)
+        }
+    }
     private var bootSplash: BootSplashOverlay? = null
     private var activeSettingsDialogView: View? = null
     private var lastVoltVal: Float? = null
@@ -219,7 +238,7 @@ class MainActivity : AppCompatActivity() {
                     ?.updateHeadunitTelemetry(lastVoltVal, lastVoltLbl, lastCpuTemp, lastCpuHot, lastGForce, lastHardBrake)
             },
             onHeadlightChanged = { on ->
-                AppConfig.setIllHeadlightsActive(on)
+                AppConfig.setIllHeadlightsActive(on, explicit = true)
                 applyGlobalAppearance()
                 val mf = supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment
                 mf?.syncCarDynamicStateToMap()
@@ -298,6 +317,11 @@ class MainActivity : AppCompatActivity() {
             resetDockTimer()
         }
 
+        findViewById<View>(R.id.btnSpeedometer).setOnClickListener {
+            openSpeedometerCluster()
+            resetDockTimer()
+        }
+
         btnDockUpdate.setOnClickListener {
             latestAvailableRelease?.let { showUpdateAvailableDialog(it) }
             resetDockTimer()
@@ -354,10 +378,19 @@ class MainActivity : AppCompatActivity() {
                             val relX = (ev.rawX - splitLocBuf[0]).coerceIn(sw * 0.25f, sw * 0.75f)
                             val rawPct = (relX / sw) * 100f
                             leftWeight = (if (panelsSwapped) 100f - rawPct else rawPct).coerceIn(25f, 75f)
-                            // Lightweight placeholder guide: move only divider bar during drag, zero panel re-layout until finger lifts!
-                            val curCenterX = divider.left + divider.width * 0.5f
-                            divider.translationX = relX - curCenterX
-                            divider.alpha = 0.95f
+                            if (AppConfig.isRealtimePanelResize(this)) {
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (kotlin.math.abs(leftWeight - lastAppliedDragWeight) >= 0.8f && (now - lastDragLayoutMs) >= 32L) {
+                                    lastDragLayoutMs = now
+                                    lastAppliedDragWeight = leftWeight
+                                    applySplitState(deferHeavyRefresh = true)
+                                }
+                            } else {
+                                // Lightweight placeholder guide: move only divider bar during drag, zero panel re-layout until finger lifts!
+                                val curCenterX = divider.left + divider.width * 0.5f
+                                divider.translationX = relX - curCenterX
+                                divider.alpha = 0.95f
+                            }
                         }
                     }
                 }
@@ -529,6 +562,7 @@ class MainActivity : AppCompatActivity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         val media = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
+        if (clusterOverlay != null) { closeSpeedometerCluster(); return }
         if (media?.handleBackPress() == true) return
         // Keep Home launcher alive in RAM instead of finish()
     }
@@ -1004,6 +1038,45 @@ class MainActivity : AppCompatActivity() {
 
         // ---- TAB 1: NAVIGATION & GPS ----
         fun renderNavigationTab() {
+            val offlineMapCard = addCard(rightPane, "Offline Maps (Select Area & Download)")
+            val regs = OfflineMapManager.listRegions(ctx)
+            val usedBytes = OfflineMapManager.getTotalTilesBytes(ctx)
+            val freeBytes = OfflineMapManager.getFreeBytes(ctx)
+            offlineMapCard.addView(TextView(ctx).apply {
+                text = "Saved Regions: ${regs.size} • Offline Map Size: ${OfflineMapManager.formatBytes(usedBytes)} • Free Storage: ${OfflineMapManager.formatBytes(freeBytes)}"
+                textSize = AppConfig.sp(ctx, 12f)
+                setTextColor(p.textSecondary)
+                setPadding(0, 0, 0, AppConfig.dp(ctx, 8, false))
+            })
+            val omRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val btnSelArea = Button(ctx).apply {
+                text = "Select & Download Map Area"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.primary, 12)
+                setTextColor(p.onPrimary)
+                setOnClickListener {
+                    dialog.dismiss()
+                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.openOfflineMapDownloaderOverlay()
+                }
+            }
+            val btnClearMaps = Button(ctx).apply {
+                text = "Clear"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                setTextColor(p.textPrimary)
+                setOnClickListener {
+                    OfflineMapManager.clearAllOfflineMaps(ctx)
+                    Toast.makeText(ctx, "Offline map tiles cleared", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                    showSettingsDialog(1)
+                }
+            }
+            omRow.addView(btnSelArea, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 8 })
+            omRow.addView(btnClearMaps, LinearLayout.LayoutParams(-2, -2))
+            offlineMapCard.addView(omRow)
+
             val perfCard = addCard(rightPane, "Map View & Performance")
             addToggle(
                 perfCard,
@@ -1304,6 +1377,10 @@ class MainActivity : AppCompatActivity() {
             }
             addToggle(dockCard, "Smooth Animations", AppConfig.isSmoothAnimations(ctx)) {
                 AppConfig.setSmoothAnimations(ctx, it)
+            }
+            addToggle(dockCard, "Real-Time Panel Resize (Live Scaling)", AppConfig.isRealtimePanelResize(ctx)) {
+                AppConfig.setRealtimePanelResize(ctx, it)
+                Toast.makeText(ctx, if (it) "Live Panel Scaling: ON" else "Fast Placeholder Resize: ON", Toast.LENGTH_SHORT).show()
             }
             val initSwipeMs = AppConfig.getSwipeAnimDurationMs(ctx).toInt()
             fun swipeSpeedTag(ms: Int): String = when {
@@ -2056,6 +2133,33 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.END
             setPadding(0, AppConfig.dp(ctx, 12, false), 0, 0)
         }
+        var activeRel = rel
+        val btnRefreshUpd = Button(ctx).apply {
+            text = "Refresh"
+            isAllCaps = false
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+            setTextColor(p.textPrimary)
+            setOnClickListener {
+                text = "Checking..."
+                isEnabled = false
+                lifecycleScope.launch {
+                    val fresh = OtaUpdater.checkLatest()
+                    isEnabled = true
+                    text = "Refresh"
+                    if (fresh != null) {
+                        activeRel = fresh
+                        latestAvailableRelease = fresh
+                        titleTv.text = "Update Available: Vektor v${fresh.version}"
+                        subTv.text = "Installed: v${AppConfig.APP_VERSION}  →  New: v${fresh.version}"
+                        notesTv.text = OtaUpdater.formatReleaseNotes(fresh.notes, fresh.version)
+                        Toast.makeText(ctx, "Latest release: v${fresh.version}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(ctx, "Already on latest build (v${AppConfig.APP_VERSION})", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
         val btnLater = Button(ctx).apply {
             text = "Later"
             isAllCaps = false
@@ -2308,6 +2412,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openSpeedometerCluster() {
+        if (clusterOverlay != null) return
+        if (obdManager == null) {
+            obdManager = ObdTelemetryManager { _ -> }
+        }
+        val ov = SpeedometerClusterOverlay(
+            ctx = this,
+            onConnectObdClick = { showObdDevicePicker() },
+            onCloseClick = { closeSpeedometerCluster() }
+        )
+        clusterOverlay = ov
+        (rootFrame as? ViewGroup)?.addView(ov, FrameLayout.LayoutParams(-1, -1))
+        handler.removeCallbacks(clusterTicker)
+        handler.post(clusterTicker)
+    }
+
+    private fun closeSpeedometerCluster() {
+        handler.removeCallbacks(clusterTicker)
+        clusterOverlay?.let { (rootFrame as? ViewGroup)?.removeView(it) }
+        clusterOverlay = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun showObdDevicePicker() {
+        val mgr = obdManager ?: ObdTelemetryManager { _ -> }.also { obdManager = it }
+        val devices = mgr.listPairedDevices()
+        if (devices.isEmpty()) {
+            Toast.makeText(this, "No paired Bluetooth OBD-II devices found. Pair ELM327 in Android Bluetooth Settings first.", Toast.LENGTH_LONG).show()
+            try { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) {}
+            return
+        }
+        val names = devices.map { "${it.name ?: "Unknown"} (${it.address})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Select OBD-II Bluetooth Adapter")
+            .setItems(names) { _, which ->
+                mgr.connect(devices[which])
+            }
+            .setNeutralButton("Disconnect") { _, _ -> mgr.disconnect() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun showDock() {
         animateDock(true)
         resetDockTimer()
@@ -2394,6 +2540,9 @@ class MainActivity : AppCompatActivity() {
         stopActiveVoiceRecognizer()
         headunitSensors?.stop()
         headunitSensors = null
+        obdManager?.disconnect()
+        obdManager = null
+        closeSpeedometerCluster()
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
     }

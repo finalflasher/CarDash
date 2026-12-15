@@ -110,10 +110,8 @@ class HeadunitSensors(
                 val on = extractBoolExtra(intent, listOf("ill", "state", "status", "on", "value", "val"))
                 if (on != null) {
                     illExplicitFromBroadcast = true
-                    if (headlightsOn != on) {
-                        headlightsOn = on
-                        onHeadlightChanged(on)
-                    }
+                    headlightsOn = on
+                    onHeadlightChanged(on)
                 }
             }
 

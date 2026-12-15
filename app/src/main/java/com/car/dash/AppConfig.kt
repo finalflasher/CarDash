@@ -110,7 +110,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "4.1.6"
+    const val APP_VERSION = "4.2.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -446,9 +446,12 @@ object AppConfig {
     // Live Topway ILL headlight signal (updated by HeadunitSensors)
     @Volatile var illHeadlightsActive: Boolean = false
         private set
+    @Volatile var illExplicitOverride: Boolean = false
+        private set
 
-    fun setIllHeadlightsActive(active: Boolean) {
-        if (illHeadlightsActive != active) {
+    fun setIllHeadlightsActive(active: Boolean, explicit: Boolean = false) {
+        if (explicit) illExplicitOverride = true
+        if (illHeadlightsActive != active || explicit) {
             illHeadlightsActive = active
             cachedPaletteKey = -1
             cachedNightAutoMs = 0L
@@ -477,7 +480,7 @@ object AppConfig {
             HeadlightBeamMode.OFF -> 0
             HeadlightBeamMode.LOW -> 1
             HeadlightBeamMode.HIGH -> 2
-            HeadlightBeamMode.AUTO -> if (illHeadlightsActive || isNightNow(ctx)) 1 else 0
+            HeadlightBeamMode.AUTO -> if (illExplicitOverride) { if (illHeadlightsActive) 1 else 0 } else if (illHeadlightsActive || isNightNow(ctx)) 1 else 0
         }
     }
 
@@ -1269,6 +1272,14 @@ object AppConfig {
         } catch (_: Exception) {
             720
         }
+    }
+
+
+    fun isRealtimePanelResize(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("realtime_panel_resize", false)
+
+    fun setRealtimePanelResize(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("realtime_panel_resize", enabled).apply()
     }
 
 }

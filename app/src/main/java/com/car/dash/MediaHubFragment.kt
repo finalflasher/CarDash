@@ -1585,6 +1585,25 @@ class MediaHubFragment : Fragment() {
                 mediaRoot.removeCallbacks(resizeRelayoutRunnable)
                 mediaRoot.postDelayed(resizeRelayoutRunnable, 50L)
             }
+            recycler.post { updateDynamicGridColumns() }
+        }
+    }
+
+    private fun updateDynamicGridColumns(tab: MediaSourceType = currentTab) {
+        if (!isAdded || !::recycler.isInitialized) return
+        val ctx = requireContext()
+        val pxW = (recycler.width.takeIf { it > 120 }
+            ?: mediaRoot.width.takeIf { it > 120 }
+            ?: (resources.displayMetrics.widthPixels * (lastMediaSplitPct / 100f)).roundToInt())
+        val dpW = pxW / resources.displayMetrics.density
+        val spans = when (tab) {
+            MediaSourceType.KINO -> (dpW / 155f).toInt().coerceIn(2, 5)
+            MediaSourceType.YOUTUBE -> (dpW / 240f).toInt().coerceIn(1, 3)
+            MediaSourceType.YT_MUSIC -> (dpW / 285f).toInt().coerceIn(1, 2)
+        }
+        val curLm = recycler.layoutManager as? GridLayoutManager
+        if (curLm == null || curLm.spanCount != spans) {
+            recycler.layoutManager = GridLayoutManager(ctx, spans)
         }
     }
 
@@ -1593,6 +1612,7 @@ class MediaHubFragment : Fragment() {
         lastIsSplitMode = isSplitMode
         if (!isAdded || !::mediaRoot.isInitialized) return
         evaluatePanelTheatreMode(animate = true)
+        recycler.post { updateDynamicGridColumns() }
     }
 
     private fun shouldUsePanelTheatreMode(wantVideoOverride: Boolean? = null): Boolean {
@@ -2765,6 +2785,29 @@ class MediaHubFragment : Fragment() {
         }
 
         val forYouSelected = activePlaylistBrowseId == null && !musicShowHistoryChip && (!isMusic || !musicShowPlaylistsPanel)
+        if (isMusic) {
+            val stInfo = OfflineMusicManager.getStorageInfo(ctx)
+            val dlLabel = if (stInfo.count > 0) "Downloads (${stInfo.count})" else "Downloads"
+            val dlSelected = (activePlaylistBrowseId == "__OFFLINE_DOWNLOADS__")
+            val dlChip = makeChip(dlLabel, dlSelected) {
+                activePlaylistBrowseId = "__OFFLINE_DOWNLOADS__"
+                musicShowPlaylistsPanel = false
+                val items = OfflineMusicManager.listDownloadedEntries(ctx)
+                val info = OfflineMusicManager.getStorageInfo(ctx)
+                activePlaylistHeaderTitle.text = "Offline (${info.count}) • ${OfflineMusicManager.formatBytes(info.usedBytes)} used • ${OfflineMusicManager.formatBytes(info.freeBytes)} free"
+                activePlaylistHeaderRow.isVisible = true
+                listAdapter.submit(items)
+                if (items.isEmpty()) {
+                    showTransientStatus("No downloaded songs yet — tap 'Download List' to save songs offline!")
+                }
+                renderPlaylistChips(tab)
+            }
+            val btnDlAll = makeChip("⬇ Save Offline", false) {
+                showOfflineMusicDownloadDialog()
+            }
+            playlistChipsRow.addView(dlChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+            playlistChipsRow.addView(btnDlAll, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        }
         val forYouBtn = makeChip("For You", forYouSelected) {
             activePlaylistBrowseId = null
             musicShowHistoryChip = false
@@ -3430,7 +3473,7 @@ class MediaHubFragment : Fragment() {
         updateTabColors()
         suggestBox.isVisible = false
         val isKino = (tab == MediaSourceType.KINO)
-        recycler.layoutManager = if (isKino) GridLayoutManager(requireContext(), 2) else LinearLayoutManager(requireContext())
+        updateDynamicGridColumns(tab)
         val cached = tabCache[tab].orEmpty()
 
         if (!isKino) {
@@ -4872,7 +4915,20 @@ class MediaHubFragment : Fragment() {
                 requestMediaAudioFocus()
                 when (entry.sourceType) {
                     MediaSourceType.KINO -> playKinoFast(entry, forcedSeekMs)
-                    MediaSourceType.YT_MUSIC -> playYouTubeOrMusicNative(entry, audioOnly = true, forcedSeekMs = forcedSeekMs)
+                    MediaSourceType.YT_MUSIC -> {
+                        val localF = OfflineMusicManager.getLocalFile(requireContext(), OfflineMusicManager.keyFor(entry))
+                        if (localF != null) {
+                            withContext(Dispatchers.Main) {
+                                player.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(localF)))
+                                player.prepare()
+                                player.playWhenReady = true
+                                setTrackLoadingState(false, entry)
+                                showTransientStatus("Playing Offline: ${entry.title}")
+                            }
+                        } else {
+                            playYouTubeOrMusicNative(entry, audioOnly = true, forcedSeekMs = forcedSeekMs)
+                        }
+                    }
                     MediaSourceType.YOUTUBE -> playYouTubeOrMusicNative(entry, audioOnly = false, forcedSeekMs = forcedSeekMs)
                 }
             } catch (ce: CancellationException) {
@@ -5035,6 +5091,45 @@ class MediaHubFragment : Fragment() {
         if (currentPlayingList.isEmpty()) return
         currentPlayingIndex = (currentPlayingIndex + 1) % currentPlayingList.size
         playEntry(currentPlayingList[currentPlayingIndex])
+    }
+
+    private fun showOfflineMusicDownloadDialog() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val info = OfflineMusicManager.getStorageInfo(ctx)
+        val candidates = (tabCache[MediaSourceType.YT_MUSIC].orEmpty() + AppConfig.getMediaHistory(ctx, isMusic = true))
+            .distinctBy { OfflineMusicManager.keyFor(it) }
+            .filter { OfflineMusicManager.keyFor(it).isNotBlank() && !OfflineMusicManager.isDownloaded(ctx, OfflineMusicManager.keyFor(it)) }
+            .take(15)
+        val msg = "Offline Music Used: ${OfflineMusicManager.formatBytes(info.usedBytes)} (${info.count} songs)\n" +
+            "Available Storage: ${OfflineMusicManager.formatBytes(info.freeBytes)}\n\n" +
+            if (candidates.isEmpty()) "Current list songs are already downloaded!"
+            else "Download ${candidates.size} songs (~${candidates.size * 4} MB) for offline driving?"
+
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle("Offline Music Downloads")
+            .setMessage(msg)
+            .setPositiveButton(if (candidates.isNotEmpty()) "Download (${candidates.size})" else "OK") { _, _ ->
+                if (candidates.isEmpty()) return@setPositiveButton
+                lifecycleScope.launch {
+                    var ok = 0
+                    for ((idx, song) in candidates.withIndex()) {
+                        if (!isAdded) break
+                        showTransientStatus("Downloading ${idx + 1}/${candidates.size}: ${song.title}...")
+                        val resolved = try { YtExtractor.getPlayableStream(ctx, song.url, audioOnly = true, maxHeight = 360) } catch (_: Exception) { null }
+                        val url = (resolved?.audioUrl ?: resolved?.videoUrl).orEmpty()
+                        if (url.isNotBlank() && OfflineMusicManager.downloadEntry(ctx, song, url)) {
+                            ok++
+                        }
+                    }
+                    if (isAdded) {
+                        showTransientStatus("Saved $ok/${candidates.size} songs for offline playback!")
+                        renderPlaylistChips(MediaSourceType.YT_MUSIC)
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     fun handleBackPressIfNeeded(): Boolean {
