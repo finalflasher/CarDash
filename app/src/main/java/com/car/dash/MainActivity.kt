@@ -59,6 +59,10 @@ import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        @Volatile private var coldBootPlayed = false
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var leftWeight = 55f
     private var panelsSwapped = false
@@ -196,8 +200,9 @@ class MainActivity : AppCompatActivity() {
         applySplitState()
         applyGlobalAppearance()
 
-        // Minimal cool cold-boot animation (Elite i20 silhouette + VEKTOR sweep)
-        if (savedInstanceState == null) {
+        // Minimal cool cold-boot animation (once per process start, never on Home/RAM resume)
+        if (savedInstanceState == null && !coldBootPlayed) {
+            coldBootPlayed = true
             val splash = BootSplashOverlay(this)
             bootSplash = splash
             (rootFrame as? ViewGroup)?.addView(splash, FrameLayout.LayoutParams(-1, -1))
@@ -345,20 +350,20 @@ class MainActivity : AppCompatActivity() {
                             (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setPanelResizing(true)
                         }
                         if (dividerMoved) {
-                            val relX = (ev.rawX - splitLocBuf[0]).coerceIn(0f, splitRoot.width.toFloat())
-                            val rawPct = (relX / splitRoot.width.toFloat()) * 100f
-                            val nextWeight = (if (panelsSwapped) 100f - rawPct else rawPct).coerceIn(25f, 75f)
-                            leftWeight = nextWeight
-                            val now = android.os.SystemClock.uptimeMillis()
-                            if (kotlin.math.abs(nextWeight - lastAppliedDragWeight) >= 0.8f && (now - lastDragLayoutMs) >= 32L) {
-                                lastDragLayoutMs = now
-                                lastAppliedDragWeight = nextWeight
-                                applySplitState(deferHeavyRefresh = true)
-                            }
+                            val sw = splitRoot.width.toFloat()
+                            val relX = (ev.rawX - splitLocBuf[0]).coerceIn(sw * 0.25f, sw * 0.75f)
+                            val rawPct = (relX / sw) * 100f
+                            leftWeight = (if (panelsSwapped) 100f - rawPct else rawPct).coerceIn(25f, 75f)
+                            // Lightweight placeholder guide: move only divider bar during drag, zero panel re-layout until finger lifts!
+                            val curCenterX = divider.left + divider.width * 0.5f
+                            divider.translationX = relX - curCenterX
+                            divider.alpha = 0.95f
                         }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    divider.translationX = 0f
+                    divider.alpha = 1f
                     if (dividerMoved) {
                         applySplitState(deferHeavyRefresh = false)
                         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setPanelResizing(false)
@@ -1417,6 +1422,18 @@ class MainActivity : AppCompatActivity() {
                     Toast.LENGTH_SHORT
                 ).show()
             }
+            addToggle(
+                musicFilterCard,
+                "Auto Video Quality by Network (Wi-Fi / Hotspot)",
+                AppConfig.isAutoVideoQualityByNetwork(ctx)
+            ) { on ->
+                AppConfig.setAutoVideoQualityByNetwork(ctx, on)
+                Toast.makeText(
+                    ctx,
+                    if (on) "Adaptive Network Video Quality: ON" else "Adaptive Network Video Quality: OFF",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
 
             val zlinkCard = addCard(rightPane, "Headunit Apps & Zlink")
             val zlinkPkgs = AppConfig.findInstalledZlinkPackages(ctx)
@@ -2371,6 +2388,13 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         enableImmersiveMode()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val mf = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
+        if (mf != null && mf.handleBackPressIfNeeded()) return
+        // Keep Home launcher alive in RAM instead of calling finish()
     }
 
     override fun onDestroy() {

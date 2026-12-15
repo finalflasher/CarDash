@@ -1880,7 +1880,13 @@ class MediaHubFragment : Fragment() {
 
     private fun computeDesiredVideoMaxHeight(): Int {
         if (isFullscreen) {
-            return if (currentPlayingEntry?.sourceType == MediaSourceType.KINO) 2160 else 1080
+            val baseFs = if (currentPlayingEntry?.sourceType == MediaSourceType.KINO) 2160 else 1080
+            val ctx = context ?: return baseFs
+            return if (AppConfig.isAutoVideoQualityByNetwork(ctx)) {
+                minOf(baseFs, AppConfig.getNetworkCapMaxHeight(ctx))
+            } else {
+                baseFs
+            }
         }
         if (isFeedCompactMode && currentTab != MediaSourceType.KINO) return 360
         if (!isAdded || !::mediaRoot.isInitialized) return 480
@@ -1894,10 +1900,16 @@ class MediaHubFragment : Fragment() {
         } else {
             (panelW.toFloat() / ratio).roundToInt()
         })
-        return when {
+        val layoutCap = when {
             panelFrac <= 0.34f || effH <= 360 -> 360
             panelFrac <= 0.54f || effH <= 460 -> 480
             else -> 720
+        }
+        val ctx = context ?: return layoutCap
+        return if (AppConfig.isAutoVideoQualityByNetwork(ctx)) {
+            minOf(layoutCap, AppConfig.getNetworkCapMaxHeight(ctx))
+        } else {
+            layoutCap
         }
     }
 
@@ -5025,6 +5037,14 @@ class MediaHubFragment : Fragment() {
         playEntry(currentPlayingList[currentPlayingIndex])
     }
 
+    fun handleBackPressIfNeeded(): Boolean {
+        if (isFullscreen) {
+            toggleFullscreen()
+            return true
+        }
+        return false
+    }
+
     fun swcPrev() {
         if (currentPlayingList.isEmpty()) return
         currentPlayingIndex = if (currentPlayingIndex <= 0) currentPlayingList.lastIndex else currentPlayingIndex - 1
@@ -5407,22 +5427,38 @@ class MediaHubFragment : Fragment() {
                 synchronized(prev) { prev.add(ref) }
                 return
             }
+            val appCtx = iv.context.applicationContext
             scope.launch(Dispatchers.IO) {
                 var bmp: Bitmap? = null
                 try {
-                    val rb = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
-                    if (url.contains("googleusercontent.com")) {
-                        rb.header("Origin", "https://photos.google.com")
-                        rb.header("Referer", "https://photos.google.com/")
+                    val thumbDir = java.io.File(appCtx.cacheDir, "vektor_thumbs").apply { if (!exists()) mkdirs() }
+                    val keyHash = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(url.toByteArray())
+                        .joinToString("") { "%02x".format(it) }
+                    val diskFile = java.io.File(thumbDir, "$keyHash.img")
+                    if (diskFile.exists() && diskFile.length() > 128L) {
+                        val diskBytes = diskFile.readBytes()
+                        bmp = decodeDownsampledRgb565(diskBytes, maxDim)
+                        bmp?.let { cache.put(url, it) }
                     }
-                    TurboNetwork.backgroundClient.newCall(rb.build()).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val bytes = resp.body?.bytes()
-                            if (bytes != null) {
-                                bmp = decodeDownsampledRgb565(bytes, maxDim)
-                                bmp?.let { cache.put(url, it) }
+                    if (bmp == null) {
+                        val rb = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA)
+                        if (url.contains("googleusercontent.com")) {
+                            rb.header("Origin", "https://photos.google.com")
+                            rb.header("Referer", "https://photos.google.com/")
+                        }
+                        TurboNetwork.backgroundClient.newCall(rb.build()).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val bytes = resp.body?.bytes()
+                                if (bytes != null && bytes.size > 128) {
+                                    bmp = decodeDownsampledRgb565(bytes, maxDim)
+                                    if (bmp != null) {
+                                        cache.put(url, bmp!!)
+                                        try { diskFile.writeBytes(bytes) } catch (_: Exception) {}
+                                    }
+                                }
                             }
                         }
                     }

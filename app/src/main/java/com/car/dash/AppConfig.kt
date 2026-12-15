@@ -110,7 +110,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "4.1.4"
+    const val APP_VERSION = "4.1.6"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -1241,6 +1241,34 @@ object AppConfig {
             }
         }
         return pkgs to systemApplied
+    }
+
+
+    fun isAutoVideoQualityByNetwork(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("auto_video_quality_net", true)
+
+    fun setAutoVideoQualityByNetwork(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("auto_video_quality_net", enabled).apply()
+    }
+
+    fun getNetworkCapMaxHeight(ctx: Context): Int {
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return 720
+            val net = cm.activeNetwork ?: return 480
+            val caps = cm.getNetworkCapabilities(net) ?: return 480
+            val downKbps = caps.linkDownstreamBandwidthKbps
+            val isUnmetered = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val isWifi = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+            when {
+                isWifi && isUnmetered && downKbps >= 15000 -> 2160
+                (isWifi && isUnmetered) || downKbps >= 6000 -> 1080
+                downKbps >= 2500 || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 720
+                else -> 480
+            }
+        } catch (_: Exception) {
+            720
+        }
     }
 
 }

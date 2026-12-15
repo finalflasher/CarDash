@@ -1994,11 +1994,13 @@ class OsmMapFragment : Fragment(), LocationListener {
                     return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
                   }
 
-                  function tileUrl(z, x, y, fallbackOsm) {
-                    if (fallbackOsm) return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
-                    return state.dark
-                      ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/' + z + '/' + y + '/' + x
-                      : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/' + z + '/' + y + '/' + x;
+                  function tileUrl(z, x, y, isAlt) {
+                    if (state.dark) {
+                      if (!isAlt) return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
+                      return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/' + Math.min(z, 16) + '/' + y + '/' + x;
+                    }
+                    if (!isAlt) return 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/' + z + '/' + y + '/' + x;
+                    return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
                   }
 
                   function getTile(z, x, y) {
@@ -2009,18 +2011,30 @@ class OsmMapFragment : Fragment(), LocationListener {
                     var entry = tileCache[key];
                     if (entry) return entry;
                     var img = new Image();
-                    img.crossOrigin = 'anonymous';
-                    entry = { img: img, ok: false, triedOsm: false };
+                    entry = { img: img, ok: false, triedAlt: false };
                     tileCache[key] = entry;
                     tileKeys.push(key);
                     if (tileKeys.length > MAX_TILES) {
                       var old = tileKeys.shift();
                       delete tileCache[old];
                     }
-                    img.onload = function() { entry.ok = true; draw2D(); };
+                    img.onload = function() {
+                      entry.ok = true;
+                      if (state.dark) {
+                        try {
+                          var dc = document.createElement('canvas');
+                          dc.width = 256; dc.height = 256;
+                          var dctx = dc.getContext('2d');
+                          try { dctx.filter = 'invert(92%) hue-rotate(180deg) brightness(95%) contrast(92%)'; } catch (e) {}
+                          dctx.drawImage(img, 0, 0, 256, 256);
+                          entry.darkCanvas = dc;
+                        } catch (e) {}
+                      }
+                      scheduleDraw2D();
+                    };
                     img.onerror = function() {
-                      if (!entry.triedOsm) {
-                        entry.triedOsm = true;
+                      if (!entry.triedAlt) {
+                        entry.triedAlt = true;
                         img.src = tileUrl(z, wx, y, true);
                       }
                     };
@@ -2147,6 +2161,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                     ctx.restore();
                   }
 
+                  var drawRafPending = false;
+                  function scheduleDraw2D() {
+                    if (drawRafPending) return;
+                    drawRafPending = true;
+                    (window.requestAnimationFrame || function(fn){ return setTimeout(fn, 16); })(function() {
+                      drawRafPending = false;
+                      draw2D();
+                    });
+                  }
+
                   function draw2D() {
                     if (!active2D) return;
                     var w = Math.round(c.width / dpr) || (window.innerWidth || 800);
@@ -2155,7 +2179,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     ctx.fillStyle = state.dark ? '#0b0f17' : '#e2e8f0';
                     ctx.fillRect(0, 0, w, h);
 
-                    var zInt = Math.max(3, Math.min(19, Math.floor(state.zoom)));
+                    var zInt = Math.max(3, Math.min(17, Math.floor(state.zoom)));
                     var scale = Math.pow(2, state.zoom - zInt);
                     var tilePx = 256 * scale;
                     var centerX = lon2x(state.lon, zInt) * tilePx;
@@ -2167,11 +2191,24 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                     for (var col = startCol; col <= endCol; col++) {
                       for (var row = startRow; row <= endRow; row++) {
+                        var dx = Math.floor(w * 0.5 + col * tilePx - centerX);
+                        var dy = Math.floor(h * 0.5 + row * tilePx - centerY);
+                        var dw = Math.ceil(tilePx) + 1;
                         var t = getTile(zInt, col, row);
                         if (t && t.ok) {
-                          var dx = Math.floor(w * 0.5 + col * tilePx - centerX);
-                          var dy = Math.floor(h * 0.5 + row * tilePx - centerY);
-                          ctx.drawImage(t.img, dx, dy, Math.ceil(tilePx) + 1, Math.ceil(tilePx) + 1);
+                          ctx.drawImage((state.dark && t.darkCanvas) ? t.darkCanvas : t.img, dx, dy, dw, dw);
+                        } else if (zInt > 4) {
+                          var pz = zInt - 1;
+                          var pCol = Math.floor(col / 2);
+                          var pRow = Math.floor(row / 2);
+                          var pn = Math.pow(2, pz);
+                          var pKey = (state.dark ? 'd_' : 'l_') + pz + '_' + (((pCol % pn) + pn) % pn) + '_' + pRow;
+                          var ptile = tileCache[pKey];
+                          if (ptile && ptile.ok) {
+                            var sx = (col & 1) ? 128 : 0;
+                            var sy = (row & 1) ? 128 : 0;
+                            ctx.drawImage((state.dark && ptile.darkCanvas) ? ptile.darkCanvas : ptile.img, sx, sy, 128, 128, dx, dy, dw, dw);
+                          }
                         }
                       }
                     }
@@ -2248,7 +2285,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       ctx.stroke();
                     }
 
-                    if (state.isOverview || !(window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated)) {
+                    if (state.isOverview || state.exploring || !(window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated)) {
                       drawCar2D(w, h);
                     }
                   }
@@ -2256,9 +2293,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                   // Touch pan + pinch-to-zoom for Zero-WebGL 2D engine
                   var dragStart = null;
                   var pinchDist = 0;
+                  var twoFingerMidY = 0;
                   c.addEventListener('touchstart', function(e) {
                     if (!active2D) return;
-                    state.exploring = true;
+                    if (!state.exploring) {
+                      state.exploring = true;
+                      if (window.VektorMapBridge && window.VektorMapBridge.onZeroWebGlActivated) {
+                        window.VektorMapBridge.onZeroWebGlActivated(false);
+                      }
+                    }
                     if (state.relockTimer) clearTimeout(state.relockTimer);
                     if (e.touches.length === 1) {
                       dragStart = { x: e.touches[0].clientX, y: e.touches[0].clientY, lat: state.lat, lon: state.lon };
@@ -2267,6 +2310,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       var dx = e.touches[0].clientX - e.touches[1].clientX;
                       var dy = e.touches[0].clientY - e.touches[1].clientY;
                       pinchDist = Math.sqrt(dx * dx + dy * dy);
+                      twoFingerMidY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
                       dragStart = null;
                     }
                   }, false);
@@ -2280,17 +2324,25 @@ class OsmMapFragment : Fragment(), LocationListener {
                       var py0 = lat2y(dragStart.lat, state.zoom) * 256 - dy;
                       state.lon = x2lon(px0 / 256, state.zoom);
                       state.lat = Math.max(-85, Math.min(85, y2lat(py0 / 256, state.zoom)));
-                      draw2D();
+                      scheduleDraw2D();
                     } else if (e.touches.length === 2 && pinchDist > 0) {
                       var pdx = e.touches[0].clientX - e.touches[1].clientX;
                       var pdy = e.touches[0].clientY - e.touches[1].clientY;
                       var nd = Math.sqrt(pdx * pdx + pdy * pdy);
+                      var midY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
+                      var dMidY = midY - twoFingerMidY;
+                      twoFingerMidY = midY;
                       var ratio = nd / pinchDist;
                       if (ratio > 0.5 && ratio < 2.0) {
-                        state.zoom = Math.max(4, Math.min(19, state.zoom + Math.log(ratio) / Math.LN2));
+                        state.zoom = Math.max(4, Math.min(18.5, state.zoom + Math.log(ratio) / Math.LN2));
                         pinchDist = nd;
-                        draw2D();
                       }
+                      if (Math.abs(dMidY) > 1.5 && Math.abs(nd - pinchDist) < 12) {
+                        state.is3D = dMidY < 0 ? true : (dMidY > 4 ? false : state.is3D);
+                        state.isOverview = !state.is3D;
+                        apply2D3DTilt();
+                      }
+                      scheduleDraw2D();
                     }
                   }, false);
                   c.addEventListener('touchend', function() {
