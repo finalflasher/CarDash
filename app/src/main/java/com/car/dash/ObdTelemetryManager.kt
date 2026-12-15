@@ -17,7 +17,7 @@ import java.io.OutputStream
 import java.util.Locale
 import java.util.UUID
 
-data class ObdLiveData(
+data class ClusterObdData(
     val connected: Boolean = false,
     val deviceName: String = "",
     val statusText: String = "GPS Mode • Tap to connect OBD-II",
@@ -31,13 +31,13 @@ data class ObdLiveData(
 )
 
 class ObdTelemetryManager(
-    private val onUpdate: (ObdLiveData) -> Unit
+    private val onUpdate: (ClusterObdData) -> Unit
 ) {
     private val sppUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
     private var socket: BluetoothSocket? = null
-    @Volatile var latest: ObdLiveData = ObdLiveData()
+    @Volatile var latest: ClusterObdData = ClusterObdData()
         private set
 
     @SuppressLint("MissingPermission")
@@ -59,7 +59,7 @@ class ObdTelemetryManager(
     fun connect(device: BluetoothDevice) {
         disconnect()
         val devName = try { device.name ?: device.address } catch (_: Exception) { "OBD-II" }
-        emit(ObdLiveData(connected = false, deviceName = devName, statusText = "Connecting to $devName..."))
+        emit(ClusterObdData(connected = false, deviceName = devName, statusText = "Connecting to $devName..."))
         pollJob = scope.launch {
             try {
                 @Suppress("DEPRECATION")
@@ -76,7 +76,7 @@ class ObdTelemetryManager(
                     delay(120)
                 }
 
-                var data = ObdLiveData(connected = true, deviceName = devName, statusText = "OBD-II Live • $devName")
+                var data = ClusterObdData(connected = true, deviceName = devName, statusText = "OBD-II Live • $devName")
                 emit(data)
 
                 while (isActive && sock.isConnected) {
@@ -108,7 +108,7 @@ class ObdTelemetryManager(
                     delay(180)
                 }
             } catch (e: Exception) {
-                emit(ObdLiveData(connected = false, deviceName = devName, statusText = "OBD disconnected (${e.message?.take(28) ?: "retry"})"))
+                emit(ClusterObdData(connected = false, deviceName = devName, statusText = "OBD disconnected (${e.message?.take(28) ?: "retry"})"))
             } finally {
                 try { socket?.close() } catch (_: Exception) {}
                 socket = null
@@ -121,13 +121,14 @@ class ObdTelemetryManager(
         pollJob = null
         try { socket?.close() } catch (_: Exception) {}
         socket = null
-        emit(ObdLiveData())
+        emit(ClusterObdData())
     }
 
     private fun sendCommand(inp: InputStream, out: OutputStream, cmd: String, timeoutMs: Long): String {
         return try {
             while (inp.available() > 0) inp.read()
             out.write((cmd + "\r").toByteArray(Charsets.US_ASCII))
+").toByteArray(Charsets.US_ASCII))
             out.flush()
             val sb = StringBuilder()
             val start = System.currentTimeMillis()
@@ -141,7 +142,7 @@ class ObdTelemetryManager(
                     Thread.sleep(15)
                 }
             }
-            sb.toString().replace("\s+".toRegex(), "").uppercase(Locale.US)
+            sb.toString().replace(Regex("\\s+"), "").uppercase(Locale.US)
         } catch (_: Exception) {
             ""
         }
@@ -156,7 +157,7 @@ class ObdTelemetryManager(
         return IntArray(count) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16) }
     }
 
-    private fun emit(d: ObdLiveData) {
+    private fun emit(d: ClusterObdData) {
         latest = d
         scope.launch(Dispatchers.Main) { onUpdate(d) }
     }

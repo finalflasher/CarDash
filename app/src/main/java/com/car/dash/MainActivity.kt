@@ -104,10 +104,10 @@ class MainActivity : AppCompatActivity() {
                 limitKmh = mf?.getCurrentSpeedLimitKmh() ?: 60,
                 tripDistKm = mf?.getCurrentTripKm() ?: 0.0,
                 cngKm = (AppConfig.getCngFullRangeKm(this@MainActivity) - AppConfig.getCngTankDrivenMeters(this@MainActivity) / 1000f).coerceAtLeast(0f).toInt(),
-                volts = lastVoltVal,
-                cpuC = lastCpuTemp,
+                volts = lastVoltVal ?: 0f,
+                cpuC = lastCpuTemp.toFloat(),
                 g = lastGForce,
-                obdData = obdManager?.latest ?: ObdLiveData()
+                obdData = obdManager?.latest ?: ClusterObdData()
             )
             handler.postDelayed(this, 250L)
         }

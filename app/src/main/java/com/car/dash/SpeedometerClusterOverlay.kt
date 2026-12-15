@@ -34,7 +34,7 @@ class SpeedometerClusterOverlay(
     private var mcuVoltageV: Float = 0f
     private var cpuTempC: Float = 0f
     private var gForce: Float = 0f
-    private var obd: ObdLiveData = ObdLiveData()
+    private var obd: ClusterObdData = ClusterObdData()
 
     private val gaugeView: ClusterGaugeCanvasView
     private val obdStatusTv: TextView
@@ -156,7 +156,7 @@ class SpeedometerClusterOverlay(
         volts: Float,
         cpuC: Float,
         g: Float,
-        obdData: ObdLiveData
+        obdData: ClusterObdData
     ) {
         gpsSpeedKmh = gpsSpeed
         speedLimitKmh = limitKmh
