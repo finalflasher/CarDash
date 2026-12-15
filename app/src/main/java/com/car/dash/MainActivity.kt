@@ -1,5 +1,9 @@
 package com.car.dash
 
+import android.app.AlertDialog
+import android.net.Uri
+import android.view.WindowManager
+
 import android.Manifest
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
