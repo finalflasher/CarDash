@@ -52,7 +52,7 @@ class SpeedometerClusterOverlay(
     private var navHint: String = ""
     private var nowPlayingTitle: String = ""
     private var headlightsBeamLevel: Int = 0
-    private var cockpitTheme: Int = 0 // 0=GT Cyan, 1=M-Sport Red, 2=Track Amber
+    private var cockpitTheme: String = "gt" // "gt"=GT Cyan, "msport"=M-Sport Red, "amber"=Track Amber
 
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -295,8 +295,8 @@ class SpeedometerClusterOverlay(
     }
 
     private fun getAccentColor(): Int = when (cockpitTheme) {
-        1 -> 0xFFEF4444.toInt() // M-Sport Red
-        2 -> 0xFFF59E0B.toInt() // Track Amber
+        "msport", "nline" -> 0xFFEF4444.toInt() // M-Sport Red
+        "amber" -> 0xFFF59E0B.toInt() // Track Amber
         else -> 0xFF38BDF8.toInt() // GT Cyan
     }
 
@@ -351,8 +351,8 @@ class SpeedometerClusterOverlay(
         val themeRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val themes = listOf("GT Cyan" to 0, "M-Sport" to 1, "Track Gold" to 2)
-        for ((name, id) in themes) {
+        val themes = listOf("GT Cyan" to "gt", "M-Sport" to "msport", "Track Gold" to "amber")
+        themes.forEachIndexed { idx, (name, id) ->
             val active = cockpitTheme == id
             val chip = TextView(ctx).apply {
                 text = name
@@ -375,7 +375,7 @@ class SpeedometerClusterOverlay(
                 }
             }
             themeRow.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply {
-                rightMargin = if (id < 2) dp(6) else 0
+                rightMargin = if (idx < 2) dp(6) else 0
             })
         }
         settingsDrawerCard.addView(themeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
@@ -497,7 +497,7 @@ class SpeedometerClusterOverlay(
         glCarView.syncState(
             beamLevel = beam,
             braking = gForceVal < -0.25f,
-            paintHex = paint.hex,
+            paintHex = if (paint.isStock) 0xFFCBD5E1.toInt() else paint.hex,
             accentHex = getAccentColor()
         )
         when {

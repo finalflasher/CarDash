@@ -13,13 +13,10 @@
                 android:endColor="#05070C" />
         </shape>
     </item>
-    <!-- Centered Vektor emblem -->
+    <!-- Centered Vektor vector emblem -->
     <item
-        android:width="148dp"
-        android:height="148dp"
-        android:gravity="center">
-        <bitmap
-            android:gravity="fill"
-            android:src="@mipmap/ic_launcher_round" />
-    </item>
+        android:width="156dp"
+        android:height="156dp"
+        android:drawable="@drawable/ic_launcher_foreground"
+        android:gravity="center" />
 </layer-list>
