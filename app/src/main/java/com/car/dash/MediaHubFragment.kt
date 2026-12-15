@@ -2016,8 +2016,12 @@ class MediaHubFragment : Fragment() {
     }
 
     fun onNavigationEtaUpdated(remainingMinutes: Int, destName: String) {
+        val wasIdle = activeNavEtaMin <= 0
         activeNavEtaMin = remainingMinutes.coerceAtLeast(0)
         activeNavDestName = destName
+        if (wasIdle && activeNavEtaMin > 0) {
+            expandedShelfKey = "FIT"
+        }
         if (isAdded) {
             uiHandler.post {
                 refreshDriveFitShelf()

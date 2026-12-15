@@ -1217,7 +1217,7 @@ class MainActivity : AppCompatActivity() {
                         AppConfig.setThemeMode(ctx, mode)
                         applyGlobalAppearance()
                         dialog.dismiss()
-                        showSettingsDialog(2)
+                        showSettingsDialog(0)
                     }
                 }
                 modeRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
@@ -1254,7 +1254,7 @@ class MainActivity : AppCompatActivity() {
                             AppConfig.setColorPalette(ctx, pal)
                             applyGlobalAppearance()
                             dialog.dismiss()
-                            showSettingsDialog(2)
+                            showSettingsDialog(0)
                         }
                     }
                     val dotSz = AppConfig.dp(ctx, 14, false)
@@ -1645,7 +1645,7 @@ class MainActivity : AppCompatActivity() {
             otaCard.addView(btnCheckUpdate, LinearLayout.LayoutParams(-1, -2))
         }
 
-        val tabLabels = listOf("Vehicle & 3D", "Navigation", "Appearance", "Media & App")
+        val tabLabels = listOf("Appearance", "Navigation", "Vehicle & 3D", "Media & App")
         val tabBtns = mutableListOf<Button>()
 
         fun selectTab(idx: Int) {
@@ -1659,9 +1659,9 @@ class MainActivity : AppCompatActivity() {
             rightPane.removeAllViews()
             rightScroll.scrollTo(0, 0)
             when (idx) {
-                0 -> renderVehicleTab()
+                0 -> renderAppearanceTab()
                 1 -> renderNavigationTab()
-                2 -> renderAppearanceTab()
+                2 -> renderVehicleTab()
                 else -> renderMediaSystemTab()
             }
         }

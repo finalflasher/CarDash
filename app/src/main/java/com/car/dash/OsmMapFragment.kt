@@ -180,6 +180,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var customOriginPt: MapPt? = null
     private var customOriginName: String? = null
     private var ipGeoFetchedOnce: Boolean = false
+    private lateinit var pinPickerOverlay: FrameLayout
+    private var isPickingOriginPin: Boolean = false
     private lateinit var previewMeta: TextView
     private lateinit var btnStartNav: Button
     private lateinit var btnClosePreview: Button
@@ -488,6 +490,56 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         car3dOverlay = overlay3d
         mapRoot.addView(overlay3d, FrameLayout.LayoutParams(-1, -1))
+
+        pinPickerOverlay = FrameLayout(ctx).apply {
+            visibility = View.GONE
+            elevation = AppConfig.dp(ctx, 12, false).toFloat()
+            val pinCross = TextView(ctx).apply {
+                text = "📍"
+                textSize = 30f
+                gravity = Gravity.CENTER
+            }
+            addView(pinCross, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { bottomMargin = AppConfig.dp(ctx, 16, false) })
+
+            val bar = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val pNow = AppConfig.getPalette(ctx)
+                background = AppConfig.floatingSurfaceBg(ctx, pNow, 16)
+                setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 8, false))
+                val lbl = TextView(ctx).apply {
+                    text = "Move map to place Start Pin"
+                    textSize = AppConfig.sp(ctx, 12.5f)
+                    typeface = AppConfig.getTypeface(ctx, extraBold = true)
+                    setTextColor(pNow.textPrimary)
+                }
+                val btnOk = Button(ctx).apply {
+                    text = "Confirm Pin"
+                    isAllCaps = false
+                    typeface = AppConfig.getTypeface(ctx, extraBold = true)
+                    background = AppConfig.roundedBg(ctx, pNow.primary, 10)
+                    setTextColor(pNow.onPrimary)
+                    setOnClickListener { confirmOriginPinFromMap() }
+                }
+                val btnCancel = Button(ctx).apply {
+                    text = "Cancel"
+                    isAllCaps = false
+                    background = AppConfig.roundedBg(ctx, pNow.surfaceContainer, 10, pNow.outline)
+                    setTextColor(pNow.textPrimary)
+                    setOnClickListener {
+                        isPickingOriginPin = false
+                        pinPickerOverlay.isVisible = false
+                    }
+                }
+                addView(lbl, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+                addView(btnOk, LinearLayout.LayoutParams(-2, AppConfig.dp(ctx, 36, false)).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+                addView(btnCancel, LinearLayout.LayoutParams(-2, AppConfig.dp(ctx, 36, false)))
+            }
+            addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                setMargins(AppConfig.dp(ctx, 16, false), 0, AppConfig.dp(ctx, 16, false), AppConfig.dp(ctx, 56, false))
+            })
+        }
+        mapRoot.addView(pinPickerOverlay, FrameLayout.LayoutParams(-1, -1))
         loadOpenFreeMapHtml(webMapView!!)
 
         // Top Search Bar
@@ -739,35 +791,43 @@ class OsmMapFragment : Fragment(), LocationListener {
             visibility = View.GONE
             elevation = AppConfig.dp(ctx, 6, false).toFloat()
         }
-        val originRow = LinearLayout(ctx).apply {
+        val endpointsRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+        }
+        val endpointsCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
         }
         btnOriginPill = TextView(ctx).apply {
             text = "● From: Current Location (GPS)"
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            textSize = AppConfig.sp(ctx, 11.5f)
+            textSize = AppConfig.sp(ctx, 12f)
             typeface = AppConfig.getTypeface(ctx, extraBold = true)
-            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false))
             setOnClickListener { showChooseOriginDialog() }
         }
-        btnSwapOriginDest = TextView(ctx).apply {
-            text = "⇅ Swap"
-            textSize = AppConfig.sp(ctx, 11f)
-            typeface = AppConfig.getTypeface(ctx, extraBold = true)
-            gravity = Gravity.CENTER
-            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
-            setOnClickListener { swapOriginAndDestination() }
-        }
-        originRow.addView(btnOriginPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
-        originRow.addView(btnSwapOriginDest, LinearLayout.LayoutParams(-2, -2))
-        previewCard.addView(originRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
-
         previewTitle = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
         }
+        endpointsCol.addView(btnOriginPill, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+        endpointsCol.addView(previewTitle, LinearLayout.LayoutParams(-1, -2))
+
+        btnSwapOriginDest = TextView(ctx).apply {
+            text = "⇅"
+            textSize = AppConfig.sp(ctx, 18f)
+            typeface = AppConfig.getTypeface(ctx, extraBold = true)
+            gravity = Gravity.CENTER
+            minWidth = AppConfig.dp(ctx, 44, false)
+            minHeight = AppConfig.dp(ctx, 64, false)
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false))
+            setOnClickListener { swapOriginAndDestination() }
+        }
+        endpointsRow.addView(endpointsCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        endpointsRow.addView(btnSwapOriginDest, LinearLayout.LayoutParams(AppConfig.dp(ctx, 46, false), LinearLayout.LayoutParams.MATCH_PARENT))
+        previewCard.addView(endpointsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         previewMeta = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -798,7 +858,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             visibility = View.GONE
             addView(routeOptionsRow, ViewGroup.LayoutParams(-2, -2))
         }
-        previewCard.addView(previewTitle)
+        // previewTitle is inside endpointsCol above
         previewCard.addView(previewMeta)
         previewCard.addView(routeOptionsScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
         previewCard.addView(previewBtnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
@@ -1818,7 +1878,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     lat: $currentLat, lon: $currentLon, bearing: $currentBearing,
                     zoom: ${initZoom}, dark: $dark, is3D: ${!perfMode},
                     carLat: $currentLat, carLon: $currentLon,
-                    dest: $initDestJs, stops: [], routeCoords: [],
+                    dest: $initDestJs, stops: [], routeFeatures: [],
                     cams: [], exploring: false, relockTimer: null,
                     beam: ${AppConfig.getEffectiveHeadlightBeam(ctx)},
                     speedKmh: ${currentSpeedKmh}, braking: false,
@@ -1827,14 +1887,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   };
                   try {
                     var initR = $initRouteJson;
-                    if (initR && initR.features && initR.features.length) {
-                      for (var fi = 0; fi < initR.features.length; fi++) {
-                        var g = initR.features[fi].geometry;
-                        if (g && g.type === 'LineString' && g.coordinates) {
-                          state.routeCoords = state.routeCoords.concat(g.coordinates);
-                        }
-                      }
-                    }
+                    if (initR && initR.features) state.routeFeatures = initR.features;
                   } catch (e) {}
                   try {
                     var initC = $initSpeedCamsJson;
@@ -2038,22 +2091,34 @@ class OsmMapFragment : Fragment(), LocationListener {
                       }
                     }
 
-                    // Route polyline
-                    if (state.routeCoords && state.routeCoords.length > 1) {
+                    if (state.routeFeatures && state.routeFeatures.length > 0) {
                       ctx.save();
                       ctx.lineCap = 'round';
                       ctx.lineJoin = 'round';
-                      ctx.beginPath();
-                      for (var i = 0; i < state.routeCoords.length; i++) {
-                        var pt = latLonToScreen(state.routeCoords[i][1], state.routeCoords[i][0], w, h);
-                        if (i === 0) ctx.moveTo(pt[0], pt[1]); else ctx.lineTo(pt[0], pt[1]);
+                      for (var rf = 0; rf < state.routeFeatures.length; rf++) {
+                        var feat = state.routeFeatures[rf];
+                        var coords = feat && feat.geometry && feat.geometry.coordinates;
+                        if (!coords || coords.length < 2) continue;
+                        var props = feat.properties || {};
+                        var segCol = props.color || '#1A73E8';
+                        var segOp = (typeof props.opacity === 'number') ? props.opacity : 1.0;
+                        var isAlt = !!props.isAlt;
+                        ctx.globalAlpha = segOp;
+                        ctx.beginPath();
+                        for (var ci2 = 0; ci2 < coords.length; ci2++) {
+                          var pt2 = latLonToScreen(coords[ci2][1], coords[ci2][0], w, h);
+                          if (ci2 === 0) ctx.moveTo(pt2[0], pt2[1]); else ctx.lineTo(pt2[0], pt2[1]);
+                        }
+                        if (!isAlt) {
+                          ctx.strokeStyle = 'rgba(15,23,42,0.32)';
+                          ctx.lineWidth = 10;
+                          ctx.stroke();
+                        }
+                        ctx.strokeStyle = segCol;
+                        ctx.lineWidth = isAlt ? 5 : 6.5;
+                        ctx.stroke();
                       }
-                      ctx.strokeStyle = 'rgba(14,165,233,0.35)';
-                      ctx.lineWidth = 11;
-                      ctx.stroke();
-                      ctx.strokeStyle = '#38bdf8';
-                      ctx.lineWidth = 5;
-                      ctx.stroke();
+                      ctx.globalAlpha = 1.0;
                       ctx.restore();
                     }
 
@@ -2148,6 +2213,13 @@ class OsmMapFragment : Fragment(), LocationListener {
                     if (state.relockTimer) clearTimeout(state.relockTimer);
                     state.relockTimer = setTimeout(function() { state.exploring = false; }, 12000);
                   }, false);
+                  c.addEventListener('wheel', function(e) {
+                    if (!active2D) return;
+                    e.preventDefault();
+                    state.exploring = true;
+                    state.zoom = Math.max(3, Math.min(19, state.zoom - (e.deltaY || 0) * 0.0025));
+                    draw2D();
+                  }, { passive: false });
 
                   function apply2D3DTilt() {
                     if (!active2D) return;
@@ -2200,16 +2272,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                     window.setSpeedCameras = function(gj) { state.cams = (gj && gj.features) ? gj.features : []; draw2D(); };
                     window.setStopPins = function(arr) { state.stops = arr || []; draw2D(); };
                     window.setTrafficRoute = function(gj) {
-                      state.routeCoords = [];
-                      if (gj && gj.features) {
-                        for (var i = 0; i < gj.features.length; i++) {
-                          var g = gj.features[i].geometry;
-                          if (g && g.type === 'LineString' && g.coordinates) state.routeCoords = state.routeCoords.concat(g.coordinates);
-                        }
-                      }
+                      state.routeFeatures = (gj && gj.features) ? gj.features : [];
                       draw2D();
                     };
-                    window.clearTrafficRoute = function() { state.routeCoords = []; state.dest = null; state.stops = []; draw2D(); };
+                    window.clearTrafficRoute = function() { state.routeFeatures = []; state.dest = null; state.stops = []; draw2D(); };
+                    window.getMapCenterCoords = function() { return state.lat + ',' + state.lon; };
                     window.showRouteOverview = function(minLon, minLat, maxLon, maxLat) {
                       state.exploring = true;
                       state.isOverview = true;
@@ -3009,6 +3076,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                   carHeadlightBeam = beam || 0;
                   map.triggerRepaint();
                 };
+                window.getMapCenterCoords = function() {
+                  var ctr = map.getCenter();
+                  return ctr.lat + ',' + ctr.lng;
+                };
                 map.on('load', function() { window.__mapLibreLoaded = true; });
                 map.on('error', function() { if (!window.__mapLibreLoaded) window.__startZeroWebGl2D(); });
                 };
@@ -3079,6 +3150,28 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun buildRouteGeoJson(segments: List<Pair<List<MapPt>, Int>>): String {
         val features = JSONArray()
+        if (previewRoutes.size > 1) {
+            previewRoutes.forEachIndexed { idx, alt ->
+                if (idx != selectedRouteIndex && alt.points.size >= 2) {
+                    val altCoords = JSONArray()
+                    for (pt in alt.points) {
+                        altCoords.put(JSONArray().apply { put(pt.longitude); put(pt.latitude) })
+                    }
+                    features.put(JSONObject().apply {
+                        put("type", "Feature")
+                        put("properties", JSONObject().apply {
+                            put("color", "#64748B")
+                            put("opacity", 0.42)
+                            put("isAlt", true)
+                        })
+                        put("geometry", JSONObject().apply {
+                            put("type", "LineString")
+                            put("coordinates", altCoords)
+                        })
+                    })
+                }
+            }
+        }
         for ((pts, colorInt) in segments) {
             if (pts.size < 2) continue
             val coords = JSONArray()
@@ -3091,7 +3184,11 @@ class OsmMapFragment : Fragment(), LocationListener {
             val hex = String.format(Locale.US, "#%06X", colorInt and 0xFFFFFF)
             features.put(JSONObject().apply {
                 put("type", "Feature")
-                put("properties", JSONObject().apply { put("color", hex) })
+                put("properties", JSONObject().apply {
+                    put("color", hex)
+                    put("opacity", 1.0)
+                    put("isAlt", false)
+                })
                 put("geometry", JSONObject().apply {
                     put("type", "LineString")
                     put("coordinates", coords)
@@ -3367,8 +3464,30 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
+    private fun confirmOriginPinFromMap() {
+        isPickingOriginPin = false
+        if (::pinPickerOverlay.isInitialized) pinPickerOverlay.isVisible = false
+        webMapView?.evaluateJavascript("window.getMapCenterCoords ? window.getMapCenterCoords() : '';") { raw ->
+            val cleaned = raw?.trim()?.trim('"').orEmpty()
+            val parts = cleaned.split(",")
+            val lat = parts.getOrNull(0)?.toDoubleOrNull()
+            val lon = parts.getOrNull(1)?.toDoubleOrNull()
+            if (lat != null && lon != null) {
+                customOriginPt = MapPt(lat, lon)
+                customOriginName = String.format(Locale.US, "Pinned (%.4f, %.4f)", lat, lon)
+                updateOriginPillUi()
+                pendingRoute?.let { previewRouteToPoint(it.destPoint, it.destName, it.destSubtitle) }
+            }
+        }
+    }
+
     private fun swapOriginAndDestination() {
         val curRoute = pendingRoute ?: return
+        if (isNavigating) {
+            isNavigating = false
+            navBanner.isVisible = false
+            btnAddStopNav.isVisible = false
+        }
         val oldOriginPt = customOriginPt ?: MapPt(currentLat, currentLon)
         val oldOriginName = customOriginName ?: "Current Location"
         customOriginPt = curRoute.destPoint
@@ -3396,7 +3515,23 @@ class OsmMapFragment : Fragment(), LocationListener {
                     pendingRoute?.let { previewRouteToPoint(it.destPoint, it.destName, it.destSubtitle) }
                 }
             }
-            body.addView(btnUseGps, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 42, false)).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
+            val quickOriginRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val btnPinMap = Button(ctx).apply {
+                text = "📍 Pin on Map"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+                setTextColor(p.textPrimary)
+                setOnClickListener {
+                    dlg.dismiss()
+                    isPickingOriginPin = true
+                    if (::pinPickerOverlay.isInitialized) pinPickerOverlay.isVisible = true
+                    previewCard.isVisible = false
+                }
+            }
+            quickOriginRow.addView(btnUseGps, LinearLayout.LayoutParams(0, AppConfig.dp(ctx, 42, false), 1f).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+            quickOriginRow.addView(btnPinMap, LinearLayout.LayoutParams(0, AppConfig.dp(ctx, 42, false), 1f))
+            body.addView(quickOriginRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
 
             val searchRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val input = EditText(ctx).apply {
@@ -3568,13 +3703,30 @@ class OsmMapFragment : Fragment(), LocationListener {
             val coordList = (listOf(origin) + waypoints + listOf(destPt))
                 .joinToString(";") { "${it.longitude},${it.latitude}" }
             val altFlag = if (waypoints.isEmpty()) "alternatives=3" else "alternatives=false"
-            val osrmUrl =
-                "https://router.project-osrm.org/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&$altFlag"
-            val req = Request.Builder().url(osrmUrl).header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)").build()
-            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
-            respObj.use { resp ->
-                if (!resp.isSuccessful) return@withContext emptyList()
-                val root = JSONObject(resp.body?.string().orEmpty())
+            val candidateUrls = listOf(
+                "https://router.project-osrm.org/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&$altFlag",
+                "https://routing.openstreetmap.de/routed-car/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&$altFlag",
+                "https://router.project-osrm.org/route/v1/driving/$coordList?overview=full&geometries=geojson&steps=true&alternatives=false"
+            )
+            var bodyStr = ""
+            for (u in candidateUrls) {
+                try {
+                    val req = Request.Builder().url(u).header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)").build()
+                    val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                    respObj.use { resp ->
+                        if (resp.isSuccessful) {
+                            val s = resp.body?.string().orEmpty()
+                            if (s.contains(""routes"")) {
+                                bodyStr = s
+                            }
+                        }
+                    }
+                    if (bodyStr.isNotEmpty()) break
+                } catch (_: Exception) {}
+            }
+            if (bodyStr.isEmpty()) return@withContext emptyList()
+            run {
+                val root = JSONObject(bodyStr)
                 val routesArr = root.optJSONArray("routes") ?: return@withContext emptyList()
                 val out = ArrayList<ActiveRouteData>(minOf(routesArr.length(), 3))
                 for (rIdx in 0 until minOf(routesArr.length(), 3)) {
@@ -3744,6 +3896,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun updateTurnByTurnProgress(curPt: MapPt) {
         val route = pendingRoute ?: return
+        if (customOriginPt != null) return
 
         if (activeStops.isNotEmpty()) {
             val nextStop = activeStops.first()
