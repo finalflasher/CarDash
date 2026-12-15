@@ -3665,6 +3665,26 @@ class MediaHubFragment : Fragment() {
         }
     }
 
+    fun dismissSearchOverlaysIfOutside(rawX: Float, rawY: Float) {
+        if (!isAdded) return
+        fun inside(v: View?): Boolean {
+            if (v == null || !v.isVisible) return false
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            return rawX >= loc[0] && rawX <= loc[0] + v.width && rawY >= loc[1] && rawY <= loc[1] + v.height
+        }
+        val inSearch = (::searchBar.isInitialized && inside(searchBar)) ||
+            (::suggestBox.isInitialized && inside(suggestBox))
+        if (!inSearch && ::suggestBox.isInitialized && suggestBox.isVisible) {
+            suggestBox.isVisible = false
+            if (::inputBox.isInitialized) {
+                val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                imm?.hideSoftInputFromWindow(inputBox.windowToken, 0)
+                inputBox.clearFocus()
+            }
+        }
+    }
+
     fun handleBackPress(): Boolean {
         if (!isAdded) return false
         if (currentTab == MediaSourceType.KINO && (kinoActiveSeries != null || kinoActiveMovieCollection != null)) {

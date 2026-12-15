@@ -175,6 +175,11 @@ class OsmMapFragment : Fragment(), LocationListener {
     // Location Preview Card (Name + Distance + ETA + Multi-Route Chips + Start Navigation / Close)
     private lateinit var previewCard: LinearLayout
     private lateinit var previewTitle: TextView
+    private lateinit var btnOriginPill: TextView
+    private lateinit var btnSwapOriginDest: TextView
+    private var customOriginPt: MapPt? = null
+    private var customOriginName: String? = null
+    private var ipGeoFetchedOnce: Boolean = false
     private lateinit var previewMeta: TextView
     private lateinit var btnStartNav: Button
     private lateinit var btnClosePreview: Button
@@ -734,6 +739,31 @@ class OsmMapFragment : Fragment(), LocationListener {
             visibility = View.GONE
             elevation = AppConfig.dp(ctx, 6, false).toFloat()
         }
+        val originRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btnOriginPill = TextView(ctx).apply {
+            text = "● From: Current Location (GPS)"
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            textSize = AppConfig.sp(ctx, 11.5f)
+            typeface = AppConfig.getTypeface(ctx, extraBold = true)
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+            setOnClickListener { showChooseOriginDialog() }
+        }
+        btnSwapOriginDest = TextView(ctx).apply {
+            text = "⇅ Swap"
+            textSize = AppConfig.sp(ctx, 11f)
+            typeface = AppConfig.getTypeface(ctx, extraBold = true)
+            gravity = Gravity.CENTER
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+            setOnClickListener { swapOriginAndDestination() }
+        }
+        originRow.addView(btnOriginPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        originRow.addView(btnSwapOriginDest, LinearLayout.LayoutParams(-2, -2))
+        previewCard.addView(originRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+
         previewTitle = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -3307,17 +3337,179 @@ class OsmMapFragment : Fragment(), LocationListener {
         (activity as? MainActivity)?.updateNavigationEta(route.totalDurMin, route.destName)
     }
 
+    fun dismissSearchOverlaysIfOutside(rawX: Float, rawY: Float) {
+        if (!isAdded) return
+        fun inside(v: View?): Boolean {
+            if (v == null || !v.isVisible) return false
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            return rawX >= loc[0] && rawX <= loc[0] + v.width && rawY >= loc[1] && rawY <= loc[1] + v.height
+        }
+        val inSearch = (::searchBar.isInitialized && inside(searchBar)) ||
+            (::searchSuggestionsBox.isInitialized && inside(searchSuggestionsBox))
+        if (!inSearch && ::searchSuggestionsBox.isInitialized && searchSuggestionsBox.isVisible) {
+            searchSuggestionsBox.isVisible = false
+            if (::searchInput.isInitialized) hideKeyboard(searchInput)
+        }
+    }
+
+    private fun updateOriginPillUi() {
+        if (!isAdded || !::btnOriginPill.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val label = customOriginName?.takeIf { it.isNotBlank() } ?: "Current Location (GPS)"
+        btnOriginPill.text = "● From: $label"
+        btnOriginPill.setTextColor(if (customOriginPt != null) p.primary else p.textPrimary)
+        btnOriginPill.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+        if (::btnSwapOriginDest.isInitialized) {
+            btnSwapOriginDest.setTextColor(p.textPrimary)
+            btnSwapOriginDest.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+        }
+    }
+
+    private fun swapOriginAndDestination() {
+        val curRoute = pendingRoute ?: return
+        val oldOriginPt = customOriginPt ?: MapPt(currentLat, currentLon)
+        val oldOriginName = customOriginName ?: "Current Location"
+        customOriginPt = curRoute.destPoint
+        customOriginName = curRoute.destName
+        updateOriginPillUi()
+        previewRouteToPoint(oldOriginPt, oldOriginName, "", autoResumeNav = false)
+    }
+
+    private fun showChooseOriginDialog() {
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        AppConfig.showMinimalDialog(ctx, "Choose Starting Point", "Default uses your live GPS location", widthFrac = 0.56f) { dlg, body ->
+            val btnUseGps = Button(ctx).apply {
+                text = "● Use Current Location (GPS)"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.primary, 12)
+                setTextColor(p.onPrimary)
+                setOnClickListener {
+                    customOriginPt = null
+                    customOriginName = null
+                    updateOriginPillUi()
+                    dlg.dismiss()
+                    pendingRoute?.let { previewRouteToPoint(it.destPoint, it.destName, it.destSubtitle) }
+                }
+            }
+            body.addView(btnUseGps, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 42, false)).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
+
+            val searchRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val input = EditText(ctx).apply {
+                hint = "Search custom starting point..."
+                setHintTextColor(p.textSecondary)
+                setTextColor(p.textPrimary)
+                textSize = AppConfig.sp(ctx, 13f)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+                setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false))
+                isSingleLine = true
+            }
+            val resultsCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            val btnGo = Button(ctx).apply {
+                text = "Search"
+                isAllCaps = false
+                typeface = tfBold
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+                setTextColor(p.textPrimary)
+                setOnClickListener {
+                    val q = input.text?.toString().orEmpty().trim()
+                    if (q.length < 2) return@setOnClickListener
+                    resultsCol.removeAllViews()
+                    val loadingTv = TextView(ctx).apply { text = "Searching..."; setTextColor(p.textSecondary); textSize = AppConfig.sp(ctx, 12f) }
+                    resultsCol.addView(loadingTv)
+                    lifecycleScope.launch {
+                        val list = fetchPlacesNearPoint(q, currentLat, currentLon, limit = 6)
+                        if (!isAdded) return@launch
+                        resultsCol.removeAllViews()
+                        if (list.isEmpty()) {
+                            resultsCol.addView(TextView(ctx).apply { text = "No matches found"; setTextColor(p.textSecondary) })
+                        } else {
+                            list.forEach { place ->
+                                val row = TextView(ctx).apply {
+                                    text = "${place.name}${if (place.subtitle.isNotBlank()) " — ${place.subtitle}" else ""}"
+                                    setTextColor(p.textPrimary)
+                                    textSize = AppConfig.sp(ctx, 12.5f)
+                                    maxLines = 2
+                                    setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 9, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 9, false))
+                                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 8)
+                                    setOnClickListener {
+                                        customOriginPt = MapPt(place.lat, place.lon)
+                                        customOriginName = place.name
+                                        updateOriginPillUi()
+                                        dlg.dismiss()
+                                        pendingRoute?.let { previewRouteToPoint(it.destPoint, it.destName, it.destSubtitle) }
+                                    }
+                                }
+                                resultsCol.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 5, false) })
+                            }
+                        }
+                    }
+                }
+            }
+            searchRow.addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+            searchRow.addView(btnGo, LinearLayout.LayoutParams(-2, -2))
+            body.addView(searchRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+            body.addView(resultsCol, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+
+    private fun isDefaultEmulatorMountainView(lat: Double, lon: Double): Boolean {
+        return lat in 37.38..37.46 && lon in -122.14..-122.04
+    }
+
+    private fun fetchAccurateIpLocationFallbackIfNeeded() {
+        if (ipGeoFetchedOnce) return
+        ipGeoFetchedOnce = true
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val req = Request.Builder()
+                    .url("https://ipwho.is/")
+                    .header("User-Agent", "Vektor/${AppConfig.APP_VERSION}")
+                    .build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                respObj.use { resp ->
+                    if (!resp.isSuccessful) return@launch
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    if (!json.optBoolean("success", true)) return@launch
+                    val lat = json.optDouble("latitude", Double.NaN)
+                    val lon = json.optDouble("longitude", Double.NaN)
+                    val city = json.optString("city").ifBlank { "IP Location" }
+                    if (lat.isNaN() || lon.isNaN()) return@launch
+                    withContext(Dispatchers.Main) {
+                        if (!isAdded) return@withContext
+                        // Apply IP location if we don't have a real non-Mountain-View GPS fix yet
+                        if (isDefaultEmulatorMountainView(currentLat, currentLon) || currentLocSource.contains("Default", ignoreCase = true) || currentLocSource.contains("Last", ignoreCase = true)) {
+                            currentLat = lat
+                            currentLon = lon
+                            currentLocSource = "Live Net ($city)"
+                            val (z, p) = computeCameraParams(currentSpeedKmh)
+                            webMapView?.evaluateJavascript(
+                                "window.resumeChaseCamera && window.resumeChaseCamera($z, $p, $lat, $lon, $currentBearing);",
+                                null
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun previewRouteToPoint(destPt: MapPt, destName: String, destSubtitle: String, autoResumeNav: Boolean = false) {
         if (!autoResumeNav) {
             previewCard.isVisible = true
+            updateOriginPillUi()
             routeOptionsScroll.isVisible = false
-            previewTitle.text = destName
+            previewTitle.text = "● To: $destName" 
             previewMeta.text = "Finding fastest & alternate routes..."
             btnStartNav.isEnabled = false
         }
 
         lifecycleScope.launch {
-            val origin = MapPt(currentLat, currentLon)
+            val origin = customOriginPt ?: MapPt(currentLat, currentLon)
             val waypoints = activeStops.map { it.point }
             val routes = fetchOsrmRoutesWithSteps(origin, waypoints, destPt, destName, destSubtitle)
             if (!isAdded) return@launch
@@ -3527,6 +3719,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun clearRouteAndPreview() {
+        customOriginPt = null
+        customOriginName = null
         pendingRoute = null
         previewRoutes = emptyList()
         selectedRouteIndex = 0
@@ -5305,6 +5499,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     } catch (_: Exception) {
                     }
                 }
+                fetchAccurateIpLocationFallbackIfNeeded()
                 if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                     lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, this, Looper.getMainLooper())
                 }
@@ -5341,6 +5536,10 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     override fun onLocationChanged(location: Location) {
+        if (isDefaultEmulatorMountainView(location.latitude, location.longitude)) {
+            fetchAccurateIpLocationFallbackIfNeeded()
+            return
+        }
         val prov = location.provider ?: return
         val acc = if (location.hasAccuracy()) location.accuracy else 999f
         val netCap = if (hasDeviceHwGps) 150f else 800f

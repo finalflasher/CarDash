@@ -640,6 +640,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN) {
+            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.dismissSearchOverlaysIfOutside(ev.rawX, ev.rawY)
+            (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.dismissSearchOverlaysIfOutside(ev.rawX, ev.rawY)
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             val media = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
