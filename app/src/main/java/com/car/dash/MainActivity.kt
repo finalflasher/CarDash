@@ -2433,15 +2433,20 @@ class MainActivity : AppCompatActivity() {
             onCloseClick = { closeSpeedometerCluster() }
         )
         clusterOverlay = ov
-        (rootFrame as? ViewGroup)?.addView(ov, FrameLayout.LayoutParams(-1, -1))
+        val mainRow = findViewById<LinearLayout>(R.id.mainRow)
+        val splitRootV = findViewById<View>(R.id.splitRoot)
+        splitRootV.visibility = View.GONE
+        mainRow.addView(ov, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         handler.removeCallbacks(clusterTicker)
         handler.post(clusterTicker)
     }
 
     private fun closeSpeedometerCluster() {
         handler.removeCallbacks(clusterTicker)
-        clusterOverlay?.let { (rootFrame as? ViewGroup)?.removeView(it) }
+        val mainRow = findViewById<LinearLayout>(R.id.mainRow)
+        clusterOverlay?.let { mainRow.removeView(it) }
         clusterOverlay = null
+        findViewById<View>(R.id.splitRoot)?.visibility = View.VISIBLE
     }
 
     @SuppressLint("MissingPermission")

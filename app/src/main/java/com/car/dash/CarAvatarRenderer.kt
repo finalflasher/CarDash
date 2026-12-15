@@ -410,51 +410,62 @@ object CarAvatarRenderer {
         val activeBeam = if (headlightBeamLevel > 0) headlightBeamLevel else if (drawHeadlightBeams && isNight) 1 else 0
         if (activeBeam > 0 && mesh.headlightPositions.size >= 2) {
             val isHigh = activeBeam >= 2
-            val is3DView = camPos.z < -4.0f
+            val is3DView = kotlin.math.abs(camPos.z) > 3.5f
             val beamRgb = if (isHigh) 0xE0F2FE else 0xFEF3C7
-            val reachZ = if (isHigh) 6.40f else 4.60f
-            val spreadX = if (isHigh) 1.38f else 1.02f
+            val reachZ = if (isHigh) 5.80f else 4.20f
             for (hpt in mesh.headlightPositions) {
                 if (is3DView) {
-                    // 3D Mode: Layered cylindrical/conical volumetric throw (outer soft halo + inner bright core)
-                    val layers = arrayOf(
-                        floatArrayOf(0.24f, spreadX * 1.18f, if (isHigh) 0.34f else 0.24f, 0.44f, 0.20f),
-                        floatArrayOf(0.14f, spreadX * 0.68f, if (isHigh) 0.58f else 0.42f, 0.44f, 0.16f)
+                    // 3D Mode: True volumetric cylindrical/conical headlight beam (rotates in full 3D with car!)
+                    val pStart = projectLocal(hpt.x, hpt.y, hpt.z, withTilt = true)
+                    val pEnd = projectLocal(hpt.x, (hpt.y - 0.18f).coerceAtLeast(0.10f), hpt.z + reachZ, withTilt = true)
+                    val dx = pEnd.first - pStart.first
+                    val dy = pEnd.second - pStart.second
+                    val lenPx = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+                    val nx = -dy / lenPx
+                    val ny = dx / lenPx
+                    // 3 concentric cylindrical/conical volumetric shells (outer mist -> mid -> bright core)
+                    val shells = arrayOf(
+                        floatArrayOf(scalePx * 0.13f, scalePx * (if (isHigh) 0.92f else 0.68f), if (isHigh) 0.24f else 0.17f),
+                        floatArrayOf(scalePx * 0.09f, scalePx * (if (isHigh) 0.56f else 0.42f), if (isHigh) 0.34f else 0.25f),
+                        floatArrayOf(scalePx * 0.05f, scalePx * (if (isHigh) 0.28f else 0.20f), if (isHigh) 0.46f else 0.34f)
                     )
-                    for (ly in layers) {
-                        val w0 = ly[0]; val w1 = ly[1]; val aMax = ly[2]; val y0 = ly[3]; val y1 = ly[4]
-                        val p0 = projectLocal(hpt.x - w0, y0, hpt.z, withTilt = false)
-                        val p1 = projectLocal(hpt.x + w0, y0, hpt.z, withTilt = false)
-                        val p2 = projectLocal(hpt.x + w1, y1, hpt.z + reachZ, withTilt = false)
-                        val p3 = projectLocal(hpt.x - w1, y1, hpt.z + reachZ, withTilt = false)
+                    for (sh in shells) {
+                        val r0 = sh[0]; val r1 = sh[1]; val aMax = sh[2]
                         val c0 = (((aMax * 255).toInt() and 0xFF) shl 24) or beamRgb
-                        val c1 = (((aMax * 0.48f * 255).toInt() and 0xFF) shl 24) or beamRgb
-                        val c2 = (((aMax * 0.14f * 255).toInt() and 0xFF) shl 24) or beamRgb
-                        val c3 = beamRgb // 0% alpha at far tip
+                        val c1 = (((aMax * 0.45f * 255).toInt() and 0xFF) shl 24) or beamRgb
+                        val c2 = (((aMax * 0.12f * 255).toInt() and 0xFF) shl 24) or beamRgb
+                        val c3 = beamRgb
                         fillPaint.shader = LinearGradient(
-                            (p0.first + p1.first) * 0.5f, (p0.second + p1.second) * 0.5f,
-                            (p2.first + p3.first) * 0.5f, (p2.second + p3.second) * 0.5f,
+                            pStart.first, pStart.second, pEnd.first, pEnd.second,
                             intArrayOf(c0, c1, c2, c3),
-                            floatArrayOf(0f, 0.35f, 0.72f, 1f),
+                            floatArrayOf(0f, 0.36f, 0.74f, 1f),
                             Shader.TileMode.CLAMP
                         )
                         reusableBeamPath.reset()
-                        reusableBeamPath.moveTo(p0.first, p0.second)
-                        reusableBeamPath.lineTo(p1.first, p1.second)
-                        reusableBeamPath.lineTo(p2.first, p2.second)
-                        reusableBeamPath.lineTo(p3.first, p3.second)
+                        reusableBeamPath.moveTo(pStart.first - nx * r0, pStart.second - ny * r0)
+                        reusableBeamPath.lineTo(pStart.first + nx * r0, pStart.second + ny * r0)
+                        reusableBeamPath.lineTo(pEnd.first + nx * r1, pEnd.second + ny * r1)
+                        reusableBeamPath.lineTo(pEnd.first - nx * r1, pEnd.second - ny * r1)
                         reusableBeamPath.close()
                         canvas.drawPath(reusableBeamPath, fillPaint)
                     }
+                    // Bright circular lens flare glow at the headlight bulb
+                    val lensR = (scalePx * 0.26f).coerceAtLeast(8f)
+                    fillPaint.shader = RadialGradient(
+                        pStart.first, pStart.second, lensR,
+                        intArrayOf((0xDD shl 24) or 0xFFFFFF, (0x66 shl 24) or beamRgb, beamRgb),
+                        floatArrayOf(0f, 0.42f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawCircle(pStart.first, pStart.second, lensR, fillPaint)
                 } else {
-                    // 2D Top-Down Mode: Flat ground-plane soft-fade light fan
-                    val aMax = if (isHigh) 0.72f else 0.54f
-                    val wide2D = if (isHigh) 2.55f else 1.92f
-                    val flare2D = if (hpt.x < 0f) -0.58f else 0.58f
+                    // 2D Top-Down Mode: Dead-straight symmetrical wide forward light fan
+                    val aMax = if (isHigh) 0.68f else 0.50f
+                    val wide2D = if (isHigh) 2.20f else 1.65f
                     val p0 = projectLocal(hpt.x - 0.22f, 0.08f, hpt.z, withTilt = false)
                     val p1 = projectLocal(hpt.x + 0.22f, 0.08f, hpt.z, withTilt = false)
-                    val p2 = projectLocal(hpt.x + flare2D + wide2D, 0.04f, hpt.z + reachZ * 1.15f, withTilt = false)
-                    val p3 = projectLocal(hpt.x + flare2D - wide2D, 0.04f, hpt.z + reachZ * 1.15f, withTilt = false)
+                    val p2 = projectLocal(hpt.x + wide2D, 0.04f, hpt.z + reachZ * 1.15f, withTilt = false)
+                    val p3 = projectLocal(hpt.x - wide2D, 0.04f, hpt.z + reachZ * 1.15f, withTilt = false)
                     val c0 = (((aMax * 255).toInt() and 0xFF) shl 24) or beamRgb
                     val c1 = (((aMax * 0.45f * 255).toInt() and 0xFF) shl 24) or beamRgb
                     val c2 = (((aMax * 0.12f * 255).toInt() and 0xFF) shl 24) or beamRgb

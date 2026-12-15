@@ -2976,12 +2976,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                       } else {
                         // 2D Top-Down Mode: Natural wide-spread overlapping automotive headlight fans
                         const y0 = 0.08;
-                        const reach2D = isHigh ? 9.2 : 6.4;
-                        const halfStart = 0.22;
-                        const halfEnd = isHigh ? 3.25 : 2.35;
+                        const reach2D = isHigh ? 8.8 : 6.2;
+                        const halfStart = 0.24;
+                        const halfEnd = isHigh ? 2.65 : 1.95;
                         for (let side = 0; side < 2; side++) {
                           const ox = originsX[side];
-                          const flareX = side === 0 ? -0.78 : 0.78;
+                          const flareX = 0.0; // Dead-straight symmetrical forward projection!
                           // Left half of wide fan (outer edge=0 -> center spine=1)
                           pushV(ox - halfStart, y0, zFront, 0.0, 0.0);
                           pushV(ox, y0, zFront, 0.0, 1.0);
