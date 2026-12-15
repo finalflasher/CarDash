@@ -1627,17 +1627,59 @@ class OsmMapFragment : Fragment(), LocationListener {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val ua = TurboNetwork.CHROME_MOBILE_UA
 
-        fun foldAscii(s: String): String {
+        fun stripDiacritics(s: String): String {
+            if (s.isBlank()) return s
             return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
                 .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-                .lowercase(Locale.US)
         }
 
-        // Parallel Source 1: Photon (fast fuzzy autocomplete)
+        fun foldAscii(s: String): String = stripDiacritics(s).lowercase(Locale.US)
+
+        // Parallel Source 1: ArcGIS Suggest + magicKey coordinate resolve (Google-Maps-style Indian sectors/colonies/POIs in clean English)
+        val arcgisSuggestDeferred = async(Dispatchers.IO) {
+            val list = mutableListOf<PlaceSuggestion>()
+            try {
+                val sUrl = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/suggest?text=$encoded&countryCode=IND&location=$biasLon,$biasLat&maxSuggestions=6&f=json"
+                val sReq = Request.Builder().url(sUrl).header("User-Agent", ua).build()
+                val (_, sRespObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, sReq)
+                val suggs = sRespObj.use { resp ->
+                    if (resp.isSuccessful) JSONObject(resp.body?.string().orEmpty()).optJSONArray("suggestions") else null
+                }
+                if (suggs != null && suggs.length() > 0) {
+                    val jobs = (0 until minOf(suggs.length(), 6)).map { idx ->
+                        async(Dispatchers.IO) {
+                            val sg = suggs.optJSONObject(idx) ?: return@async null
+                            val rawTxt = sg.optString("text").trim()
+                            val mk = sg.optString("magicKey").trim()
+                            if (rawTxt.isBlank() || mk.isBlank()) return@async null
+                            val fUrl = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=${URLEncoder.encode(rawTxt, "UTF-8")}&magicKey=${URLEncoder.encode(mk, "UTF-8")}&langCode=EN&maxLocations=1&f=json"
+                            val fReq = Request.Builder().url(fUrl).header("User-Agent", ua).build()
+                            val (_, fRespObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, fReq)
+                            fRespObj.use { fResp ->
+                                if (!fResp.isSuccessful) return@use null
+                                val cand = JSONObject(fResp.body?.string().orEmpty()).optJSONArray("candidates")?.optJSONObject(0) ?: return@use null
+                                val loc = cand.optJSONObject("location") ?: return@use null
+                                val lat = loc.optDouble("y", Double.NaN)
+                                val lon = loc.optDouble("x", Double.NaN)
+                                if (lat.isNaN() || lon.isNaN()) return@use null
+                                val cleanTxt = stripDiacritics(rawTxt).removeSuffix(", IND").trim()
+                                val name = cleanTxt.substringBefore(",").trim().ifBlank { query }
+                                val sub = cleanTxt.substringAfter(",", "").trim()
+                                PlaceSuggestion(name, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon))
+                            }
+                        }
+                    }
+                    jobs.awaitAll().filterNotNull().forEach { list.add(it) }
+                }
+            } catch (_: Exception) {}
+            list
+        }
+
+        // Parallel Source 2: Photon (fast fuzzy autocomplete)
         val photonDeferred = async(Dispatchers.IO) {
             val list = mutableListOf<PlaceSuggestion>()
             try {
-                val url = "https://photon.komoot.io/api/?q=$encoded&lat=$biasLat&lon=$biasLon&limit=$limit"
+                val url = "https://photon.komoot.io/api/?q=$encoded&lat=$biasLat&lon=$biasLon&lang=en&limit=$limit"
                 val req = Request.Builder().url(url).header("User-Agent", ua).build()
                 val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
                 respObj.use { resp ->
@@ -1651,11 +1693,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 val lon = coords.optDouble(0, Double.NaN)
                                 val lat = coords.optDouble(1, Double.NaN)
                                 if (lat.isNaN() || lon.isNaN()) continue
-                                val name = props.optString("name").ifBlank { props.optString("street") }.ifBlank { query }
+                                val name = stripDiacritics(props.optString("name").ifBlank { props.optString("street") }.ifBlank { query })
                                 val parts = listOf(
                                     props.optString("street"), props.optString("district"),
                                     props.optString("city"), props.optString("county"), props.optString("state")
-                                ).filter { it.isNotBlank() && !it.equals(name, ignoreCase = true) }.distinct()
+                                ).map { stripDiacritics(it) }.filter { it.isNotBlank() && !it.equals(name, ignoreCase = true) }.distinct()
                                 list.add(PlaceSuggestion(name, parts.take(3).joinToString(", "), lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
                             }
                         }
@@ -1666,13 +1708,13 @@ class OsmMapFragment : Fragment(), LocationListener {
             list
         }
 
-        // Parallel Source 2: Nominatim (Indian POIs, towns, colonies, sectors)
+        // Parallel Source 3: Nominatim (Indian POIs, towns, colonies, sectors in English)
         val nominatimDeferred = async(Dispatchers.IO) {
             val list = mutableListOf<PlaceSuggestion>()
             try {
                 val d = 0.85
                 val vb = "${biasLon - d},${biasLat + d},${biasLon + d},${biasLat - d}"
-                val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&countrycodes=in&viewbox=$vb&limit=8"
+                val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&countrycodes=in&accept-language=en&viewbox=$vb&limit=8"
                 val req = Request.Builder().url(url).header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)").build()
                 val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
                 respObj.use { resp ->
@@ -1682,8 +1724,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                             val obj = arr.optJSONObject(i) ?: continue
                             val lat = obj.optString("lat").toDoubleOrNull() ?: continue
                             val lon = obj.optString("lon").toDoubleOrNull() ?: continue
-                            val display = obj.optString("display_name")
-                            val rawName = obj.optString("name").ifBlank { display.substringBefore(",").trim() }.ifBlank { query }
+                            val display = stripDiacritics(obj.optString("display_name"))
+                            val rawName = stripDiacritics(obj.optString("name")).ifBlank { display.substringBefore(",").trim() }.ifBlank { query }
                             val sub = display.substringAfter(",", "").split(",").map { it.trim() }
                                 .filter { it.isNotBlank() && !it.equals(rawName, ignoreCase = true) }
                                 .take(3).joinToString(", ")
@@ -1696,42 +1738,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             list
         }
 
-        // Parallel Source 3: ArcGIS World Geocoder (free Indian city/locality/address ranking)
-        val arcgisDeferred = async(Dispatchers.IO) {
-            val list = mutableListOf<PlaceSuggestion>()
-            try {
-                val url = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=$encoded&countryCode=IND&location=$biasLon,$biasLat&maxLocations=6&outFields=PlaceName,Place_addr,City,Region&f=json"
-                val req = Request.Builder().url(url).header("User-Agent", ua).build()
-                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
-                respObj.use { resp ->
-                    if (resp.isSuccessful) {
-                        val cands = JSONObject(resp.body?.string().orEmpty()).optJSONArray("candidates")
-                        if (cands != null) {
-                            for (i in 0 until cands.length()) {
-                                val c = cands.optJSONObject(i) ?: continue
-                                val loc = c.optJSONObject("location") ?: continue
-                                val lat = loc.optDouble("y", Double.NaN)
-                                val lon = loc.optDouble("x", Double.NaN)
-                                if (lat.isNaN() || lon.isNaN()) continue
-                                val addr = c.optString("address").trim()
-                                if (addr.isBlank()) continue
-                                val attrs = c.optJSONObject("attributes")
-                                val pName = attrs?.optString("PlaceName").orEmpty().trim()
-                                    .ifBlank { addr.substringBefore(",").trim() }
-                                val sub = addr.substringAfter(",", "").trim()
-                                list.add(PlaceSuggestion(pName, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
-                            }
-                        }
-                    }
-                    Unit
-                }
-            } catch (_: Exception) {}
-            list
-        }
+        val allRaw = arcgisSuggestDeferred.await() + photonDeferred.await() + nominatimDeferred.await()
 
-        val allRaw = photonDeferred.await() + nominatimDeferred.await() + arcgisDeferred.await()
-
-        // Relevance-first ranking: match query place/city anchor tokens BEFORE sorting by distance
         val genericWords = setOf("sector", "sec", "road", "rd", "phase", "block", "nagar", "colony", "street", "st", "lane", "near", "main", "marg", "chowk", "india", "new", "east", "west", "north", "south")
         val qTokens = foldAscii(query).split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
         val anchorTokens = qTokens.filter { it.length >= 4 && it !in genericWords }
@@ -1743,15 +1751,14 @@ class OsmMapFragment : Fragment(), LocationListener {
             var score = 0.0
             for (tok in qTokens) {
                 val isAnchor = tok in anchorTokens
-                val w = if (isAnchor) 300.0 else 60.0
+                val w = if (isAnchor) 300.0 else 95.0
                 when {
                     tok in hayWords -> score += w
                     hay.contains(tok) -> score += w * 0.65
                 }
-                if (nameFold.startsWith(tok)) score += if (isAnchor) 120.0 else 25.0
+                if (nameFold.startsWith(tok)) score += if (isAnchor) 120.0 else 45.0
             }
-            // Distance tie-breaker (smooth log penalty so closer matching city beats far-away same-name village)
-            val distPenalty = kotlin.math.ln(item.distKm.coerceAtLeast(0.5) + 1.0) * 18.0
+            val distPenalty = kotlin.math.ln(item.distKm.coerceAtLeast(0.5) + 1.0) * 14.0
             return score - distPenalty
         }
 

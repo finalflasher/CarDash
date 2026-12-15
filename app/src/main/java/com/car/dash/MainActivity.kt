@@ -216,7 +216,9 @@ class MainActivity : AppCompatActivity() {
             onHeadlightChanged = { on ->
                 AppConfig.setIllHeadlightsActive(on)
                 applyGlobalAppearance()
-                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.syncCarDynamicStateToMap()
+                val mf = supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment
+                mf?.syncCarDynamicStateToMap()
+                handler.postDelayed({ mf?.syncCarDynamicStateToMap() }, 250)
             },
             onReverseChanged = { inRev ->
                 (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setReverseAudioDuck(inRev)
@@ -669,8 +671,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshDockButtonStyles() {
         val p = AppConfig.getPalette(this)
-        val btnSize = AppConfig.dp(this, 48)
-        val btnH = AppConfig.dp(this, 42)
+        val btnSize = AppConfig.iconDp(this, 48)
+        val btnH = AppConfig.iconDp(this, 42)
+        val iconPad = AppConfig.iconDp(this, 9)
         for (i in 1 until dockContent.childCount) {
             val btn = dockContent.getChildAt(i) as? ImageButton ?: continue
             val isActive = btn.id == activeDockModeId
@@ -686,6 +689,7 @@ class MainActivity : AppCompatActivity() {
                 else -> p.textSecondary
             }
             btn.setColorFilter(fgColor)
+            btn.setPadding(iconPad, iconPad, iconPad, iconPad)
             val blp = btn.layoutParams as LinearLayout.LayoutParams
             blp.width = btnSize
             blp.height = btnH
@@ -715,7 +719,7 @@ class MainActivity : AppCompatActivity() {
 
         if (dockOpen) {
             val dockLp = leftDock.layoutParams as LinearLayout.LayoutParams
-            dockLp.width = AppConfig.dp(this, 72)
+            dockLp.width = AppConfig.iconDp(this, 72).coerceAtLeast(AppConfig.dp(this, 60))
             leftDock.layoutParams = dockLp
         }
 
@@ -1351,6 +1355,12 @@ class MainActivity : AppCompatActivity() {
                 val v = 0.75f + (prog / 100f)
                 AppConfig.setUiScale(ctx, v)
                 tv.text = "UI Scale: ${(v * 100).toInt()}%"
+                applyGlobalAppearance()
+            }
+            addSlider("Icon Size: ${(AppConfig.getIconScale(ctx) * 100).toInt()}%", 80, ((AppConfig.getIconScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 80)) { prog, tv ->
+                val v = 0.75f + (prog / 100f)
+                AppConfig.setIconScale(ctx, v)
+                tv.text = "Icon Size: ${(v * 100).toInt()}%"
                 applyGlobalAppearance()
             }
             addSlider("Text Size: ${(AppConfig.getFontScale(ctx) * 100).toInt()}%", 85, ((AppConfig.getFontScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 85)) { prog, tv ->

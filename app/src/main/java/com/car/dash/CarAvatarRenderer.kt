@@ -410,11 +410,11 @@ object CarAvatarRenderer {
         val activeBeam = if (headlightBeamLevel > 0) headlightBeamLevel else if (drawHeadlightBeams && isNight) 1 else 0
         if (activeBeam > 0 && mesh.headlightPositions.size >= 2) {
             val isHigh = activeBeam >= 2
-            val beamAlpha = if (isHigh) 0xB8 else 0x68
+            val beamAlpha = if (isHigh) 0xDC else 0xA6
             val beamRgb = if (isHigh) 0xE0F2FE else 0xFEF08A
             val beamStartColor = (beamAlpha shl 24) or beamRgb
-            val reachZ = if (isHigh) 4.65f else 2.85f
-            val spreadX = if (isHigh) 1.08f else 0.76f
+            val reachZ = if (isHigh) 5.80f else 4.10f
+            val spreadX = if (isHigh) 1.28f else 0.96f
             for (hpt in mesh.headlightPositions) {
                 val p0 = projectLocal(hpt.x - 0.16f, 0.08f, hpt.z, withTilt = false)
                 val p1 = projectLocal(hpt.x + 0.16f, 0.08f, hpt.z, withTilt = false)

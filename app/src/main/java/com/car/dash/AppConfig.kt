@@ -110,7 +110,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "4.1.3"
+    const val APP_VERSION = "4.1.4"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -128,6 +128,7 @@ object AppConfig {
     // Hot-path volatile memory caches (eliminates repeated SharedPreferences, JNI Typeface.create, Calendar & Color.parseColor overhead)
     @Volatile private var cachedUiScale: Float = -1f
     @Volatile private var cachedFontScale: Float = -1f
+    @Volatile private var cachedIconScale: Float = -1f
     @Volatile private var cachedFontWeight: Int = -1
     @Volatile private var cachedThemeMode: ThemeMode? = null
     @Volatile private var cachedColorPalette: ColorPalette? = null
@@ -157,6 +158,18 @@ object AppConfig {
         val cl = v.coerceIn(0.75f, 1.60f)
         cachedFontScale = cl
         prefs(ctx).edit().putFloat("font_scale", cl).apply()
+    }
+
+    fun getIconScale(ctx: Context): Float {
+        val c = cachedIconScale
+        if (c > 0f) return c
+        return prefs(ctx).getFloat("icon_scale", 1.0f).coerceIn(0.75f, 1.55f).also { cachedIconScale = it }
+    }
+
+    fun setIconScale(ctx: Context, v: Float) {
+        val cl = v.coerceIn(0.75f, 1.55f)
+        cachedIconScale = cl
+        prefs(ctx).edit().putFloat("icon_scale", cl).apply()
     }
 
     fun getFontWeightLevel(ctx: Context): Int {
@@ -1153,6 +1166,11 @@ object AppConfig {
         val density = ctx.resources.displayMetrics.density
         val scale = if (applyUiScale) getUiScale(ctx) else 1f
         return (dpVal * density * scale).roundToInt()
+    }
+
+    fun iconDp(ctx: Context, dpVal: Int): Int {
+        val density = ctx.resources.displayMetrics.density
+        return (dpVal * density * getIconScale(ctx)).roundToInt()
     }
 
     fun sp(ctx: Context, baseSp: Float): Float = baseSp * getFontScale(ctx)
