@@ -450,7 +450,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     request: android.webkit.WebResourceRequest?
                 ): android.webkit.WebResourceResponse? {
                     val u = request?.url?.toString() ?: return null
-                    val m = Regex("(?:tile\\.openstreetmap\\.org|basemaps\\.cartocdn\\.com/(?:dark_all|rastertiles/voyager))/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
+                    val m = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
                     if (m != null) {
                         val z = m.groupValues[1].toIntOrNull() ?: return null
                         val x = m.groupValues[2].toIntOrNull() ?: return null
@@ -458,25 +458,33 @@ class OsmMapFragment : Fragment(), LocationListener {
                         val f = OfflineMapManager.tileFile(ctx, z, x, y)
                         if (f.exists() && f.length() > 512L) {
                             return try {
-                                android.webkit.WebResourceResponse(
-                                    "image/png",
-                                    null,
-                                    java.io.FileInputStream(f)
-                                )
+                                android.webkit.WebResourceResponse("image/png", null, java.io.FileInputStream(f))
                             } catch (_: Exception) { null }
                         }
                         if (!AppConfig.isNetworkOnline(ctx)) {
-                            // Smart Offline Auto-Fallback: avoid WebView stalls/errors when hotspot drops
                             val emptyPng = android.util.Base64.decode(
                                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
                                 android.util.Base64.DEFAULT
                             )
-                            return android.webkit.WebResourceResponse(
-                                "image/png",
-                                null,
-                                java.io.ByteArrayInputStream(emptyPng)
-                            )
+                            return android.webkit.WebResourceResponse("image/png", null, java.io.ByteArrayInputStream(emptyPng))
                         }
+                        // Fetch OSM tile with compliant identifying User-Agent so OSM never blocks Android WebView with 403!
+                        try {
+                            val req = okhttp3.Request.Builder()
+                                .url(u)
+                                .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                                .build()
+                            val resp = httpClient.newCall(req).execute()
+                            if (resp.isSuccessful) {
+                                val bytes = resp.body?.bytes()
+                                resp.close()
+                                if (bytes != null && bytes.size > 200) {
+                                    return android.webkit.WebResourceResponse("image/png", null, java.io.ByteArrayInputStream(bytes))
+                                }
+                            } else {
+                                resp.close()
+                            }
+                        } catch (_: Exception) {}
                     }
                     return super.shouldInterceptRequest(view, request)
                 }
@@ -2036,13 +2044,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                   }
 
                   function tileUrl(z, x, y, isAlt) {
-                    var sub = ['a','b','c','d'][(Math.abs(x + y) + (isAlt ? 2 : 0)) % 4];
-                    if (state.dark) {
-                      if (!isAlt) return 'https://' + sub + '.basemaps.cartocdn.com/dark_all/' + z + '/' + x + '/' + y + '.png';
-                      return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
-                    }
-                    if (!isAlt) return 'https://' + sub + '.basemaps.cartocdn.com/rastertiles/voyager/' + z + '/' + x + '/' + y + '.png';
-                    return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
+                    if (!isAlt) return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
+                    return 'https://tile.openstreetmap.de/' + z + '/' + x + '/' + y + '.png';
                   }
 
                   function getTile(z, x, y) {
@@ -2062,7 +2065,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
                     img.onload = function() {
                       entry.ok = true;
-                      if (state.dark && entry.triedAlt) {
+                      if (state.dark) {
                         try {
                           var dc = document.createElement('canvas');
                           dc.width = 256; dc.height = 256;
@@ -2970,28 +2973,43 @@ class OsmMapFragment : Fragment(), LocationListener {
                           }
                         }
                       } else {
-                        // 2D Top-Down Mode: Clean flat ground-plane soft gradient light fans
+                        // 2D Top-Down Mode: Natural wide-spread overlapping automotive headlight fans
                         const y0 = 0.08;
-                        const halfStart = 0.16;
-                        const halfEnd = isHigh ? 1.55 : 1.08;
+                        const reach2D = isHigh ? 9.2 : 6.4;
+                        const halfStart = 0.22;
+                        const halfEnd = isHigh ? 3.25 : 2.35;
                         for (let side = 0; side < 2; side++) {
                           const ox = originsX[side];
-                          const flareX = side === 0 ? -0.18 : 0.18;
-                          // Left half of cone (outer edge=0 -> center spine=1)
+                          const flareX = side === 0 ? -0.78 : 0.78;
+                          // Left half of wide fan (outer edge=0 -> center spine=1)
                           pushV(ox - halfStart, y0, zFront, 0.0, 0.0);
                           pushV(ox, y0, zFront, 0.0, 1.0);
-                          pushV(ox + flareX - halfEnd, y0, zFront + reach, 1.0, 0.0);
+                          pushV(ox + flareX - halfEnd, y0, zFront + reach2D, 1.0, 0.0);
                           pushV(ox, y0, zFront, 0.0, 1.0);
-                          pushV(ox + flareX, y0, zFront + reach, 1.0, 1.0);
-                          pushV(ox + flareX - halfEnd, y0, zFront + reach, 1.0, 0.0);
-                          // Right half of cone (center spine=1 -> outer edge=0)
+                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
+                          pushV(ox + flareX - halfEnd, y0, zFront + reach2D, 1.0, 0.0);
+                          // Right half of wide fan (center spine=1 -> outer edge=0)
                           pushV(ox, y0, zFront, 0.0, 1.0);
                           pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
-                          pushV(ox + flareX, y0, zFront + reach, 1.0, 1.0);
+                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
                           pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
-                          pushV(ox + flareX + halfEnd, y0, zFront + reach, 1.0, 0.0);
-                          pushV(ox + flareX, y0, zFront + reach, 1.0, 1.0);
+                          pushV(ox + flareX + halfEnd, y0, zFront + reach2D, 1.0, 0.0);
+                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
                         }
+                        // Soft unified center road-wash between both headlights
+                        const cw = isHigh ? 2.40 : 1.75;
+                        pushV(-0.48, y0, zFront, 0.0, 0.0);
+                        pushV(0.0, y0, zFront, 0.0, 0.65);
+                        pushV(-cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
+                        pushV(0.0, y0, zFront, 0.0, 0.65);
+                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
+                        pushV(-cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
+                        pushV(0.0, y0, zFront, 0.0, 0.65);
+                        pushV(0.48, y0, zFront, 0.0, 0.0);
+                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
+                        pushV(0.48, y0, zFront, 0.0, 0.0);
+                        pushV(cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
+                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
                       }
                       const beamVerts = new Float32Array(verts);
                       if (this.hasVao) gl.bindVertexArray(null);

@@ -2169,8 +2169,9 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { d.dismiss() }
         }
         var busy = false
+        var downloadedApk: java.io.File? = OtaUpdater.getCachedApkIfValid(ctx, rel.version)
         val btnInstall = Button(ctx).apply {
-            text = "Download & Install"
+            text = if (downloadedApk != null) "Install v${rel.version} Now" else "Download & Install"
             isAllCaps = false
             typeface = tfBold
             background = AppConfig.roundedBg(ctx, p.primary, 12)
@@ -2178,6 +2179,14 @@ class MainActivity : AppCompatActivity() {
         }
         btnInstall.setOnClickListener {
             if (busy) return@setOnClickListener
+            val existing = downloadedApk ?: OtaUpdater.getCachedApkIfValid(ctx, rel.version)
+            if (existing != null) {
+                downloadedApk = existing
+                statusTv.visibility = View.VISIBLE
+                statusTv.text = "Opening Android installer for v${rel.version}..."
+                OtaUpdater.installApk(ctx, existing)
+                return@setOnClickListener
+            }
             busy = true
             btnInstall.isEnabled = false
             btnLater.text = "Hide"
@@ -2187,15 +2196,16 @@ class MainActivity : AppCompatActivity() {
             progress.progress = 0
             lifecycleScope.launch {
                 try {
-                    val apk = OtaUpdater.downloadApk(ctx, rel.apkUrl) { pct ->
+                    val apk = OtaUpdater.downloadApk(ctx, rel.apkUrl, rel.version) { pct ->
                         runOnUiThread {
                             progress.progress = pct
                             statusTv.text = "Downloading v${rel.version} ($pct%)..."
                         }
                     }
+                    downloadedApk = apk
                     statusTv.text = "Download complete! Opening Android installer..."
                     btnInstall.isEnabled = true
-                    btnInstall.text = "Install Now"
+                    btnInstall.text = "Install v${rel.version} Now"
                     busy = false
                     OtaUpdater.installApk(ctx, apk)
                 } catch (e: Exception) {

@@ -59,12 +59,18 @@ object OtaUpdater {
         return false
     }
 
+    fun getCachedApkIfValid(ctx: Context, version: String): File? {
+        val f = File(ctx.cacheDir, "Vektor-update-$version.apk")
+        return if (f.exists() && f.length() > 1_000_000L) f else null
+    }
+
     suspend fun downloadApk(
         ctx: Context,
         apkUrl: String,
+        version: String = "latest",
         onProgress: (Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
-        val outFile = File(ctx.cacheDir, "Vektor-update.apk")
+        val outFile = File(ctx.cacheDir, "Vektor-update-$version.apk")
         val req = Request.Builder().url(apkUrl).build()
         client.newCall(req).execute().use { resp ->
             val body = resp.body ?: error("Empty download body")

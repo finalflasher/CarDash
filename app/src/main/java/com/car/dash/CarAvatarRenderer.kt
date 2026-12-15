@@ -448,11 +448,13 @@ object CarAvatarRenderer {
                     }
                 } else {
                     // 2D Top-Down Mode: Flat ground-plane soft-fade light fan
-                    val aMax = if (isHigh) 0.78f else 0.58f
-                    val p0 = projectLocal(hpt.x - 0.16f, 0.08f, hpt.z, withTilt = false)
-                    val p1 = projectLocal(hpt.x + 0.16f, 0.08f, hpt.z, withTilt = false)
-                    val p2 = projectLocal(hpt.x + spreadX, 0.04f, hpt.z + reachZ, withTilt = false)
-                    val p3 = projectLocal(hpt.x - spreadX, 0.04f, hpt.z + reachZ, withTilt = false)
+                    val aMax = if (isHigh) 0.72f else 0.54f
+                    val wide2D = if (isHigh) 2.55f else 1.92f
+                    val flare2D = if (hpt.x < 0f) -0.58f else 0.58f
+                    val p0 = projectLocal(hpt.x - 0.22f, 0.08f, hpt.z, withTilt = false)
+                    val p1 = projectLocal(hpt.x + 0.22f, 0.08f, hpt.z, withTilt = false)
+                    val p2 = projectLocal(hpt.x + flare2D + wide2D, 0.04f, hpt.z + reachZ * 1.15f, withTilt = false)
+                    val p3 = projectLocal(hpt.x + flare2D - wide2D, 0.04f, hpt.z + reachZ * 1.15f, withTilt = false)
                     val c0 = (((aMax * 255).toInt() and 0xFF) shl 24) or beamRgb
                     val c1 = (((aMax * 0.45f * 255).toInt() and 0xFF) shl 24) or beamRgb
                     val c2 = (((aMax * 0.12f * 255).toInt() and 0xFF) shl 24) or beamRgb

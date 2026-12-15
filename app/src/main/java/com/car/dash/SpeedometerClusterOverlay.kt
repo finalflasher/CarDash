@@ -595,7 +595,7 @@ class SpeedometerClusterOverlay(
 
             // Render user's real 2015 Hyundai Elite i20 3D mesh (Silver default + live Headlight beams!)
             val mesh = CarAvatarRenderer.getMesh(ctx, CarAvatarStyle.HYUNDAI_I20)
-            val scalePx = (min(boxW * 0.24f, boxH * 0.32f) * uiScale).coerceIn(dp(24).toFloat(), dp(72).toFloat())
+            val scalePx = (min(boxW * 0.31f, boxH * 0.38f) * uiScale).coerceIn(dp(28).toFloat(), dp(88).toFloat())
             CarAvatarRenderer.drawMesh3D(
                 canvas = canvas,
                 mesh = mesh,
