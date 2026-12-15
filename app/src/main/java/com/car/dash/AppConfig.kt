@@ -31,6 +31,17 @@ enum class ThemeMode(val id: Int, val label: String) {
     }
 }
 
+enum class HeadlightBeamMode(val id: Int, val label: String) {
+    AUTO(0, "Auto"),
+    OFF(1, "Off"),
+    LOW(2, "Low Beam"),
+    HIGH(3, "High Beam");
+
+    companion object {
+        fun fromId(id: Int): HeadlightBeamMode = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 enum class ColorPalette(val id: Int, val label: String, val swatchHex: Int) {
     COBALT_BLUE(0, "Cobalt Blue", 0xFF3B82F6.toInt()),
     EMERALD_MINT(1, "Emerald Mint", 0xFF10B981.toInt()),
@@ -97,7 +108,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "3.9.2"
+    const val APP_VERSION = "4.0.1"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -127,10 +138,10 @@ object AppConfig {
     fun getUiScale(ctx: Context): Float {
         val c = cachedUiScale
         if (c > 0f) return c
-        return prefs(ctx).getFloat("ui_scale", 1.0f).coerceIn(0.75f, 1.40f).also { cachedUiScale = it }
+        return prefs(ctx).getFloat("ui_scale", 1.0f).coerceIn(0.75f, 1.55f).also { cachedUiScale = it }
     }
     fun setUiScale(ctx: Context, v: Float) {
-        val cl = v.coerceIn(0.75f, 1.40f)
+        val cl = v.coerceIn(0.75f, 1.55f)
         cachedUiScale = cl
         prefs(ctx).edit().putFloat("ui_scale", cl).apply()
     }
@@ -138,10 +149,10 @@ object AppConfig {
     fun getFontScale(ctx: Context): Float {
         val c = cachedFontScale
         if (c > 0f) return c
-        return prefs(ctx).getFloat("font_scale", 1.0f).coerceIn(0.80f, 1.50f).also { cachedFontScale = it }
+        return prefs(ctx).getFloat("font_scale", 1.0f).coerceIn(0.75f, 1.60f).also { cachedFontScale = it }
     }
     fun setFontScale(ctx: Context, v: Float) {
-        val cl = v.coerceIn(0.80f, 1.50f)
+        val cl = v.coerceIn(0.75f, 1.60f)
         cachedFontScale = cl
         prefs(ctx).edit().putFloat("font_scale", cl).apply()
     }
@@ -416,11 +427,80 @@ object AppConfig {
         prefs(ctx).edit().putInt("theme_mode", mode.id).apply()
     }
 
+
+    // Live Topway ILL headlight signal (updated by HeadunitSensors)
+    @Volatile var illHeadlightsActive: Boolean = false
+        private set
+
+    fun setIllHeadlightsActive(active: Boolean) {
+        if (illHeadlightsActive != active) {
+            illHeadlightsActive = active
+            cachedPaletteKey = -1
+            cachedNightAutoMs = 0L
+        }
+    }
+
+    fun isHeadlightAutoNightEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("ill_auto_night", true)
+
+    fun setHeadlightAutoNightEnabled(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("ill_auto_night", enabled).apply()
+        cachedPaletteKey = -1
+        cachedNightAutoMs = 0L
+    }
+
+    fun getHeadlightBeamMode(ctx: Context): HeadlightBeamMode =
+        HeadlightBeamMode.fromId(prefs(ctx).getInt("headlight_beam_mode", 0))
+
+    fun setHeadlightBeamMode(ctx: Context, mode: HeadlightBeamMode) {
+        prefs(ctx).edit().putInt("headlight_beam_mode", mode.id).apply()
+    }
+
+    /** Returns 0 = OFF, 1 = LOW BEAM, 2 = HIGH BEAM */
+    fun getEffectiveHeadlightBeam(ctx: Context): Int {
+        return when (getHeadlightBeamMode(ctx)) {
+            HeadlightBeamMode.OFF -> 0
+            HeadlightBeamMode.LOW -> 1
+            HeadlightBeamMode.HIGH -> 2
+            HeadlightBeamMode.AUTO -> if (illHeadlightsActive || isNightNow(ctx)) 1 else 0
+        }
+    }
+
+    private const val TAG_BASE_TEXT_SP = 0x7F0A4001
+
+    /**
+     * Universally scales every TextView / Button / EditText inside [root] in the exact same ratio
+     * whenever the user adjusts Appearance -> Text Size, preserving each view's original base sp.
+     */
+    fun applyLiveTextScale(root: android.view.View?, ctx: Context) {
+        if (root == null) return
+        val scale = getFontScale(ctx)
+        val density = ctx.resources.displayMetrics.scaledDensity.coerceAtLeast(0.5f)
+        fun walk(v: android.view.View) {
+            if (v is android.widget.TextView) {
+                var baseSp = v.getTag(TAG_BASE_TEXT_SP) as? Float
+                if (baseSp == null) {
+                    val curSp = v.textSize / density
+                    baseSp = (curSp / scale.coerceAtLeast(0.5f)).coerceIn(7f, 64f)
+                    v.setTag(TAG_BASE_TEXT_SP, baseSp)
+                }
+                v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, baseSp * scale)
+            }
+            if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    walk(v.getChildAt(i))
+                }
+            }
+        }
+        walk(root)
+    }
+
     fun isNightNow(ctx: Context): Boolean {
         return when (getThemeMode(ctx)) {
             ThemeMode.DARK -> true
             ThemeMode.LIGHT -> false
             ThemeMode.AUTO -> {
+                if (illHeadlightsActive && isHeadlightAutoNightEnabled(ctx)) return true
                 val now = System.currentTimeMillis()
                 if (now - cachedNightAutoMs < 30_000L) return cachedNightAutoVal
                 val cal = Calendar.getInstance()

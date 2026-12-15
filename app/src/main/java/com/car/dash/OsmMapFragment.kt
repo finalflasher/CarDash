@@ -152,6 +152,12 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var tripMeterPill: TextView
     private lateinit var cngRangePill: TextView
     private lateinit var obdPill: TextView
+    private lateinit var hwTelemetryPill: TextView
+    private lateinit var telemetrySep3: TextView
+    private var liveHardBraking: Boolean = false
+    private var lastVoltageLabel: String = ""
+    private var lastCpuTempC: Int = 0
+    private var lastThermalHot: Boolean = false
     private lateinit var topOverlayRef: LinearLayout
     private lateinit var bottomStackRef: LinearLayout
 
@@ -292,6 +298,56 @@ class OsmMapFragment : Fragment(), LocationListener {
     @Volatile private var lastGpsAccuracyM: Float = 999f
     @Volatile private var gnssSatUsed: Int = 0
     @Volatile private var gnssSatTotal: Int = 0
+
+    fun updateHeadunitTelemetry(
+        volts: Float?,
+        voltLabel: String,
+        tempC: Int,
+        hotWarn: Boolean,
+        gForce: Float,
+        hardBraking: Boolean
+    ) {
+        if (!isAdded) return
+        liveHardBraking = hardBraking
+        if (voltLabel.isNotBlank()) lastVoltageLabel = voltLabel
+        if (tempC > 0) {
+            lastCpuTempC = tempC
+            lastThermalHot = hotWarn
+        }
+        if (::hwTelemetryPill.isInitialized) {
+            val parts = mutableListOf<String>()
+            if (lastVoltageLabel.isNotBlank()) parts.add(lastVoltageLabel)
+            if (lastThermalHot && lastCpuTempC >= 78) parts.add("${lastCpuTempC}°C!")
+            if (parts.isNotEmpty()) {
+                val ctx = requireContext()
+                val p = AppConfig.getPalette(ctx)
+                hwTelemetryPill.text = parts.joinToString(" • ")
+                hwTelemetryPill.textSize = AppConfig.sp(ctx, 11f)
+                hwTelemetryPill.typeface = AppConfig.getTypeface(ctx, extraBold = true)
+                val warnCol = when {
+                    (volts != null && volts < 11.8f) || lastThermalHot -> 0xFFEF4444.toInt()
+                    volts != null && volts >= 13.1f -> 0xFF22C55E.toInt()
+                    else -> p.textPrimary
+                }
+                hwTelemetryPill.setTextColor(warnCol)
+                hwTelemetryPill.isVisible = true
+                if (::telemetrySep3.isInitialized) telemetrySep3.setTextColor(p.textSecondary)
+                syncTelemetryBarVisibility()
+            }
+        }
+        syncCarDynamicStateToMap()
+    }
+
+    fun syncCarDynamicStateToMap() {
+        if (!isAdded) return
+        val beam = AppConfig.getEffectiveHeadlightBeam(requireContext())
+        val spd = currentSpeedKmh
+        val brk = liveHardBraking
+        webMapView?.evaluateJavascript(
+            "window.setCarHeadlights && window.setCarHeadlights($beam, $spd, $brk);",
+            null
+        )
+    }
 
     fun reloadCarAvatar() {
         if (!isAdded) return
@@ -746,10 +802,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnClickListener { showAvgSpeedZoneDialog() }
         }
 
+        val pillPadH = AppConfig.dp(ctx, 8, false)
+        val pillPadV = AppConfig.dp(ctx, 8, false)
+        val pillMinH = AppConfig.dp(ctx, 36, false)
         tripMeterPill = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
+            minHeight = pillMinH
+            setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
             elevation = AppConfig.dp(ctx, 3, false).toFloat()
             setOnClickListener { showTripMeterDialog() }
         }
@@ -758,6 +819,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
+            minHeight = pillMinH
+            setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
             elevation = AppConfig.dp(ctx, 3, false).toFloat()
             setOnClickListener { showCngRangeDialog() }
         }
@@ -767,8 +830,30 @@ class OsmMapFragment : Fragment(), LocationListener {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
+            minHeight = pillMinH
+            setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
             elevation = AppConfig.dp(ctx, 3, false).toFloat()
             setOnClickListener { openObdDiagnostics() }
+        }
+
+        hwTelemetryPill = TextView(ctx).apply {
+            visibility = View.GONE
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = pillMinH
+            setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
+            elevation = AppConfig.dp(ctx, 3, false).toFloat()
+            setOnClickListener {
+                val info = buildString {
+                    if (lastVoltageLabel.isNotBlank()) append("Battery: $lastVoltageLabel")
+                    if (lastCpuTempC > 0) {
+                        if (isNotEmpty()) append("  •  ")
+                        append("Unit CPU: ${lastCpuTempC}°C")
+                    }
+                }.ifBlank { "Headunit Sensors Active" }
+                Toast.makeText(ctx, info, Toast.LENGTH_SHORT).show()
+            }
         }
 
         gpsBadge = TextView(ctx).apply {
@@ -824,11 +909,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         topOverlay.addView(searchSuggestionsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4) })
         topOverlay.addView(addStopPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 6) })
 
-        telemetrySep1 = TextView(ctx).apply { text = "  •  " }
-        telemetrySep2 = TextView(ctx).apply { text = "  •  " }
+        telemetrySep1 = TextView(ctx).apply { text = " • " }
+        telemetrySep2 = TextView(ctx).apply { text = " • " }
+        telemetrySep3 = TextView(ctx).apply { text = " • "; visibility = View.GONE }
         telemetryBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            minHeight = AppConfig.dp(ctx, 38, false)
             elevation = AppConfig.dp(ctx, 2, false).toFloat()
         }
         telemetryBar.addView(tripMeterPill, LinearLayout.LayoutParams(-2, -2))
@@ -836,6 +923,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         telemetryBar.addView(cngRangePill, LinearLayout.LayoutParams(-2, -2))
         telemetryBar.addView(telemetrySep2, LinearLayout.LayoutParams(-2, -2))
         telemetryBar.addView(obdPill, LinearLayout.LayoutParams(-2, -2))
+        telemetryBar.addView(telemetrySep3, LinearLayout.LayoutParams(-2, -2))
+        telemetryBar.addView(hwTelemetryPill, LinearLayout.LayoutParams(-2, -2))
 
         val telemetryScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
@@ -1305,9 +1394,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         val showTrip = ::tripMeterPill.isInitialized && tripMeterPill.isVisible
         val showCng = ::cngRangePill.isInitialized && cngRangePill.isVisible
         val showObd = ::obdPill.isInitialized && obdPill.isVisible
-        telemetrySep1.isVisible = showTrip && (showCng || showObd)
-        telemetrySep2.isVisible = showCng && showObd
-        telemetryBar.isVisible = showTrip || showCng || showObd
+        val showHw = ::hwTelemetryPill.isInitialized && hwTelemetryPill.isVisible
+        telemetrySep1.isVisible = showTrip && (showCng || showObd || showHw)
+        telemetrySep2.isVisible = showCng && (showObd || showHw)
+        if (::telemetrySep3.isInitialized) telemetrySep3.isVisible = showObd && showHw
+        telemetryBar.isVisible = showTrip || showCng || showObd || showHw
     }
 
     private fun applyNavBannerPosition() {
@@ -1397,7 +1488,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         placeSuggestJob = lifecycleScope.launch {
             delay(250L)
-            val results = fetchPlacesNearPoint(query, currentLat, currentLon, limit = 6).take(5)
+            val results = fetchPlacesNearPoint(query, currentLat, currentLon, limit = 10).take(10)
             if (!isAdded) return@launch
             if (results.isEmpty()) searchSuggestionsBox.isVisible = false else renderPlaceSuggestions(results)
         }
@@ -1407,38 +1498,83 @@ class OsmMapFragment : Fragment(), LocationListener {
         query: String,
         biasLat: Double,
         biasLon: Double,
-        limit: Int = 6
-    ): List<PlaceSuggestion> = withContext(Dispatchers.IO) {
-        val out = mutableListOf<PlaceSuggestion>()
-        try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "https://photon.komoot.io/api/?q=$encoded&lat=$biasLat&lon=$biasLon&limit=$limit"
-            val req = Request.Builder().url(url).header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)").build()
-            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
-            respObj.use { resp ->
-                if (resp.isSuccessful) {
-                    val features = JSONObject(resp.body?.string().orEmpty()).optJSONArray("features")
-                    if (features != null) {
-                        for (i in 0 until features.length()) {
-                            val f = features.getJSONObject(i)
-                            val props = f.optJSONObject("properties") ?: continue
-                            val coords = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
-                            val lon = coords.optDouble(0, Double.NaN)
-                            val lat = coords.optDouble(1, Double.NaN)
-                            if (lat.isNaN() || lon.isNaN()) continue
-                            val name = props.optString("name").ifBlank { props.optString("street") }.ifBlank { query }
-                            val parts = listOf(
-                                props.optString("street"), props.optString("district"),
-                                props.optString("city"), props.optString("state")
-                            ).filter { it.isNotBlank() && !it.equals(name, ignoreCase = true) }.distinct()
-                            out.add(PlaceSuggestion(name, parts.take(3).joinToString(", "), lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+        limit: Int = 10
+    ): List<PlaceSuggestion> = kotlinx.coroutines.coroutineScope {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val ua = "Vektor/${AppConfig.APP_VERSION} (com.car.dash)"
+
+        // Parallel Source 1: Photon (fast fuzzy autocomplete)
+        val photonDeferred = async(Dispatchers.IO) {
+            val list = mutableListOf<PlaceSuggestion>()
+            try {
+                val url = "https://photon.komoot.io/api/?q=$encoded&lat=$biasLat&lon=$biasLon&limit=$limit"
+                val req = Request.Builder().url(url).header("User-Agent", ua).build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                respObj.use { resp ->
+                    if (resp.isSuccessful) {
+                        val features = JSONObject(resp.body?.string().orEmpty()).optJSONArray("features")
+                        if (features != null) {
+                            for (i in 0 until features.length()) {
+                                val f = features.getJSONObject(i)
+                                val props = f.optJSONObject("properties") ?: continue
+                                val coords = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                                val lon = coords.optDouble(0, Double.NaN)
+                                val lat = coords.optDouble(1, Double.NaN)
+                                if (lat.isNaN() || lon.isNaN()) continue
+                                val name = props.optString("name").ifBlank { props.optString("street") }.ifBlank { query }
+                                val parts = listOf(
+                                    props.optString("street"), props.optString("district"),
+                                    props.optString("city"), props.optString("state")
+                                ).filter { it.isNotBlank() && !it.equals(name, ignoreCase = true) }.distinct()
+                                list.add(PlaceSuggestion(name, parts.take(3).joinToString(", "), lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+                            }
                         }
                     }
                 }
-            }
-        } catch (_: Exception) {
+            } catch (_: Exception) {}
+            list
         }
-        out.sortedBy { it.distKm }
+
+        // Parallel Source 2: Nominatim (richer Indian POIs, malls, sectors, landmarks with viewbox bias)
+        val nominatimDeferred = async(Dispatchers.IO) {
+            val list = mutableListOf<PlaceSuggestion>()
+            try {
+                val d = 0.65
+                val vb = "${biasLon - d},${biasLat + d},${biasLon + d},${biasLat - d}"
+                val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&addressdetails=1&countrycodes=in&viewbox=$vb&limit=8"
+                val req = Request.Builder().url(url).header("User-Agent", ua).build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                respObj.use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = org.json.JSONArray(resp.body?.string().orEmpty())
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val lat = obj.optString("lat").toDoubleOrNull() ?: continue
+                            val lon = obj.optString("lon").toDoubleOrNull() ?: continue
+                            val display = obj.optString("display_name")
+                            val rawName = obj.optString("name").ifBlank { display.substringBefore(",").trim() }.ifBlank { query }
+                            val sub = display.substringAfter(",", "").split(",").map { it.trim() }
+                                .filter { it.isNotBlank() && !it.equals(rawName, ignoreCase = true) }
+                                .take(3).joinToString(", ")
+                            list.add(PlaceSuggestion(rawName, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            list
+        }
+
+        val combined = (photonDeferred.await() + nominatimDeferred.await()).sortedBy { it.distKm }
+        val deduped = mutableListOf<PlaceSuggestion>()
+        for (item in combined) {
+            val isDup = deduped.any { existing ->
+                haversineKm(existing.lat, existing.lon, item.lat, item.lon) < 0.14 &&
+                    existing.name.lowercase().take(12) == item.name.lowercase().take(12)
+            }
+            if (!isDup) deduped.add(item)
+            if (deduped.size >= limit) break
+        }
+        deduped
     }
 
     private fun renderPlaceSuggestions(items: List<PlaceSuggestion>, includeQuickShortcuts: Boolean = false) {
@@ -1600,18 +1736,474 @@ class OsmMapFragment : Fragment(), LocationListener {
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
-              <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
-              <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
               <style>
-                html,body,#map{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b0f17" else "#e2e8f0"};overflow:hidden;}
+                html,body,#map,#canvas2d{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b0f17" else "#e2e8f0"};overflow:hidden;touch-action:none;}
+                #canvas2d{position:fixed;left:0;top:0;display:none;z-index:2;}
                 .maplibregl-ctrl-attrib,.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left,.maplibregl-ctrl-logo{display:none!important;visibility:hidden!important;pointer-events:none!important;}
               </style>
             </head>
             <body>
               <div id="map"></div>
+              <canvas id="canvas2d"></canvas>
               <script>
+                // ---- VEKTOR v4.0.0 ZERO-WEBGL 2D CANVAS TILE ENGINE (100% Android 9 / Topway Safe, Pure ES5) ----
+                (function() {
+                  var active2D = false;
+                  var c = document.getElementById('canvas2d');
+                  var ctx = c.getContext('2d');
+                  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+                  var state = {
+                    lat: $currentLat, lon: $currentLon, bearing: $currentBearing,
+                    zoom: ${initZoom}, dark: $dark,
+                    carLat: $currentLat, carLon: $currentLon,
+                    dest: $initDestJs, stops: [], routeCoords: [],
+                    cams: [], exploring: false, relockTimer: null,
+                    beam: ${AppConfig.getEffectiveHeadlightBeam(ctx)},
+                    speedKmh: ${currentSpeedKmh}, braking: false,
+                    carRgb: [$carRgb], isStock: $carIsStock,
+                    particles: []
+                  };
+                  try {
+                    var initR = $initRouteJson;
+                    if (initR && initR.features && initR.features.length) {
+                      for (var fi = 0; fi < initR.features.length; fi++) {
+                        var g = initR.features[fi].geometry;
+                        if (g && g.type === 'LineString' && g.coordinates) {
+                          state.routeCoords = state.routeCoords.concat(g.coordinates);
+                        }
+                      }
+                    }
+                  } catch (e) {}
+                  try {
+                    var initC = $initSpeedCamsJson;
+                    if (initC && initC.features) state.cams = initC.features;
+                  } catch (e) {}
+
+                  var tileCache = {};
+                  var tileKeys = [];
+                  var MAX_TILES = 140;
+
+                  function lon2x(lon, z) { return ((lon + 180) / 360) * Math.pow(2, z); }
+                  function lat2y(lat, z) {
+                    var r = lat * Math.PI / 180;
+                    return ((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * Math.pow(2, z);
+                  }
+                  function x2lon(x, z) { return x / Math.pow(2, z) * 360 - 180; }
+                  function y2lat(y, z) {
+                    var n = Math.PI - 2 * Math.PI * y / Math.pow(2, z);
+                    return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+                  }
+
+                  function tileUrl(z, x, y, fallbackOsm) {
+                    var sub = ['a', 'b', 'c'][(Math.abs(x + y)) % 3];
+                    if (fallbackOsm) return 'https://tile.openstreetmap.org/' + z + '/' + x + '/' + y + '.png';
+                    return state.dark
+                      ? 'https://' + sub + '.basemaps.cartocdn.com/dark_all/' + z + '/' + x + '/' + y + '.png'
+                      : 'https://' + sub + '.basemaps.cartocdn.com/rastertiles/voyager/' + z + '/' + x + '/' + y + '.png';
+                  }
+
+                  function getTile(z, x, y) {
+                    var n = Math.pow(2, z);
+                    var wx = ((x % n) + n) % n;
+                    if (y < 0 || y >= n) return null;
+                    var key = (state.dark ? 'd_' : 'l_') + z + '_' + wx + '_' + y;
+                    var entry = tileCache[key];
+                    if (entry) return entry;
+                    var img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    entry = { img: img, ok: false, triedOsm: false };
+                    tileCache[key] = entry;
+                    tileKeys.push(key);
+                    if (tileKeys.length > MAX_TILES) {
+                      var old = tileKeys.shift();
+                      delete tileCache[old];
+                    }
+                    img.onload = function() { entry.ok = true; draw2D(); };
+                    img.onerror = function() {
+                      if (!entry.triedOsm) {
+                        entry.triedOsm = true;
+                        img.src = tileUrl(z, wx, y, true);
+                      }
+                    };
+                    img.src = tileUrl(z, wx, y, false);
+                    return entry;
+                  }
+
+                  function resize2D() {
+                    if (!active2D) return;
+                    var w = window.innerWidth || 800;
+                    var h = window.innerHeight || 480;
+                    c.width = Math.round(w * dpr);
+                    c.height = Math.round(h * dpr);
+                    c.style.width = w + 'px';
+                    c.style.height = h + 'px';
+                    draw2D();
+                  }
+
+                  function latLonToScreen(lat, lon, w, h) {
+                    var z = state.zoom;
+                    var cx = lon2x(state.lon, z) * 256;
+                    var cy = lat2y(state.lat, z) * 256;
+                    var px = lon2x(lon, z) * 256;
+                    var py = lat2y(lat, z) * 256;
+                    return [w * 0.5 + (px - cx), h * 0.5 + (py - cy)];
+                  }
+
+                  function drawCar2D(w, h) {
+                    var pos = latLonToScreen(state.carLat, state.carLon, w, h);
+                    var cx = pos[0], cy = pos[1];
+                    var rad = (state.bearing || 0) * Math.PI / 180;
+
+                    // Update speed-based tire dust / exhaust smoke particles
+                    if (state.speedKmh > 10 && state.particles.length < 18) {
+                      var backX = cx - Math.sin(rad) * 18;
+                      var backY = cy + Math.cos(rad) * 18;
+                      state.particles.push({
+                        x: backX + (Math.random() - 0.5) * 8,
+                        y: backY + (Math.random() - 0.5) * 8,
+                        r: 3 + Math.random() * 4,
+                        a: 0.42
+                      });
+                    }
+                    for (var pi = state.particles.length - 1; pi >= 0; pi--) {
+                      var pt = state.particles[pi];
+                      pt.r += 0.35;
+                      pt.a -= 0.025;
+                      if (pt.a <= 0.02) {
+                        state.particles.splice(pi, 1);
+                      } else {
+                        ctx.beginPath();
+                        ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
+                        ctx.fillStyle = state.dark ? 'rgba(203,213,225,' + pt.a.toFixed(2) + ')' : 'rgba(100,116,139,' + pt.a.toFixed(2) + ')';
+                        ctx.fill();
+                      }
+                    }
+
+                    ctx.save();
+                    ctx.translate(cx, cy);
+                    ctx.rotate(rad);
+
+                    // Headlight Cones (Low Beam = 1, High Beam = 2)
+                    if (state.beam > 0) {
+                      var isHigh = state.beam >= 2;
+                      var reach = isHigh ? 118 : 66;
+                      var spread = isHigh ? 34 : 22;
+                      var grad = ctx.createLinearGradient(0, -14, 0, -14 - reach);
+                      grad.addColorStop(0, isHigh ? 'rgba(224,242,254,0.82)' : 'rgba(254,240,138,0.62)');
+                      grad.addColorStop(1, isHigh ? 'rgba(224,242,254,0)' : 'rgba(254,240,138,0)');
+                      ctx.fillStyle = grad;
+                      ctx.beginPath();
+                      ctx.moveTo(-7, -14);
+                      ctx.lineTo(-spread, -14 - reach);
+                      ctx.lineTo(spread, -14 - reach);
+                      ctx.lineTo(7, -14);
+                      ctx.closePath();
+                      ctx.fill();
+                    }
+
+                    // Drop shadow
+                    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+                    ctx.beginPath();
+                    ctx.ellipse(0, 2, 13, 22, 0, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // Sleek top-down car body
+                    var r = state.isStock ? 236 : (state.carRgb[0] || 56);
+                    var g = state.isStock ? 240 : (state.carRgb[1] || 189);
+                    var b = state.isStock ? 245 : (state.carRgb[2] || 248);
+                    ctx.fillStyle = 'rgb(' + r + ',' + g + ',' + b + ')';
+                    ctx.strokeStyle = state.dark ? '#0f172a' : '#1e293b';
+                    ctx.lineWidth = 1.5;
+                    ctx.beginPath();
+                    ctx.moveTo(-9, -16);
+                    ctx.quadraticCurveTo(0, -21, 9, -16);
+                    ctx.lineTo(10, 15);
+                    ctx.quadraticCurveTo(0, 19, -10, 15);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.stroke();
+
+                    // Windshield & cabin glass
+                    ctx.fillStyle = '#1e293b';
+                    ctx.beginPath();
+                    ctx.moveTo(-7, -7);
+                    ctx.lineTo(7, -7);
+                    ctx.lineTo(6, 8);
+                    ctx.lineTo(-6, 8);
+                    ctx.closePath();
+                    ctx.fill();
+
+                    // Headlight lenses
+                    if (state.beam > 0) {
+                      ctx.fillStyle = state.beam >= 2 ? '#e0f2fe' : '#fef08a';
+                      ctx.beginPath(); ctx.arc(-6, -16, 2.6, 0, Math.PI * 2); ctx.fill();
+                      ctx.beginPath(); ctx.arc(6, -16, 2.6, 0, Math.PI * 2); ctx.fill();
+                    }
+                    // Taillight glow when night / braking / headlights on
+                    if (state.dark || state.braking || state.beam > 0) {
+                      ctx.fillStyle = state.braking ? 'rgba(255,30,30,0.95)' : 'rgba(239,68,68,0.75)';
+                      ctx.beginPath(); ctx.arc(-6.5, 16, state.braking ? 3.5 : 2.3, 0, Math.PI * 2); ctx.fill();
+                      ctx.beginPath(); ctx.arc(6.5, 16, state.braking ? 3.5 : 2.3, 0, Math.PI * 2); ctx.fill();
+                    }
+                    ctx.restore();
+                  }
+
+                  function draw2D() {
+                    if (!active2D) return;
+                    var w = window.innerWidth || 800;
+                    var h = window.innerHeight || 480;
+                    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                    ctx.fillStyle = state.dark ? '#0b0f17' : '#e2e8f0';
+                    ctx.fillRect(0, 0, w, h);
+
+                    var zInt = Math.max(3, Math.min(19, Math.floor(state.zoom)));
+                    var scale = Math.pow(2, state.zoom - zInt);
+                    var tilePx = 256 * scale;
+                    var centerX = lon2x(state.lon, zInt) * tilePx;
+                    var centerY = lat2y(state.lat, zInt) * tilePx;
+                    var startCol = Math.floor((centerX - w * 0.5) / tilePx) - 1;
+                    var endCol = Math.floor((centerX + w * 0.5) / tilePx) + 1;
+                    var startRow = Math.floor((centerY - h * 0.5) / tilePx) - 1;
+                    var endRow = Math.floor((centerY + h * 0.5) / tilePx) + 1;
+
+                    for (var col = startCol; col <= endCol; col++) {
+                      for (var row = startRow; row <= endRow; row++) {
+                        var t = getTile(zInt, col, row);
+                        if (t && t.ok) {
+                          var dx = Math.floor(w * 0.5 + col * tilePx - centerX);
+                          var dy = Math.floor(h * 0.5 + row * tilePx - centerY);
+                          ctx.drawImage(t.img, dx, dy, Math.ceil(tilePx) + 1, Math.ceil(tilePx) + 1);
+                        }
+                      }
+                    }
+
+                    // Route polyline
+                    if (state.routeCoords && state.routeCoords.length > 1) {
+                      ctx.save();
+                      ctx.lineCap = 'round';
+                      ctx.lineJoin = 'round';
+                      ctx.beginPath();
+                      for (var i = 0; i < state.routeCoords.length; i++) {
+                        var pt = latLonToScreen(state.routeCoords[i][1], state.routeCoords[i][0], w, h);
+                        if (i === 0) ctx.moveTo(pt[0], pt[1]); else ctx.lineTo(pt[0], pt[1]);
+                      }
+                      ctx.strokeStyle = 'rgba(14,165,233,0.35)';
+                      ctx.lineWidth = 11;
+                      ctx.stroke();
+                      ctx.strokeStyle = '#38bdf8';
+                      ctx.lineWidth = 5;
+                      ctx.stroke();
+                      ctx.restore();
+                    }
+
+                    // Speed cameras
+                    if (state.cams && state.cams.length) {
+                      for (var ci = 0; ci < state.cams.length; ci++) {
+                        var cf = state.cams[ci];
+                        if (!cf.geometry || !cf.geometry.coordinates) continue;
+                        var cp = latLonToScreen(cf.geometry.coordinates[1], cf.geometry.coordinates[0], w, h);
+                        if (cp[0] < -20 || cp[0] > w + 20 || cp[1] < -20 || cp[1] > h + 20) continue;
+                        ctx.beginPath();
+                        ctx.arc(cp[0], cp[1], 7, 0, Math.PI * 2);
+                        ctx.fillStyle = '#f59e0b';
+                        ctx.fill();
+                        ctx.lineWidth = 2;
+                        ctx.strokeStyle = '#ffffff';
+                        ctx.stroke();
+                      }
+                    }
+
+                    // Stop pins
+                    for (var si = 0; si < state.stops.length; si++) {
+                      var sp = latLonToScreen(state.stops[si][1], state.stops[si][0], w, h);
+                      ctx.beginPath();
+                      ctx.arc(sp[0], sp[1], 7, 0, Math.PI * 2);
+                      ctx.fillStyle = '#10b981';
+                      ctx.fill();
+                      ctx.strokeStyle = '#ffffff';
+                      ctx.lineWidth = 2;
+                      ctx.stroke();
+                    }
+
+                    // Destination pin
+                    if (state.dest && state.dest.length >= 2) {
+                      var dp = latLonToScreen(state.dest[1], state.dest[0], w, h);
+                      ctx.beginPath();
+                      ctx.arc(dp[0], dp[1] - 10, 9, 0, Math.PI * 2);
+                      ctx.fillStyle = '#ef4444';
+                      ctx.fill();
+                      ctx.strokeStyle = '#ffffff';
+                      ctx.lineWidth = 2.5;
+                      ctx.stroke();
+                    }
+
+                    drawCar2D(w, h);
+                  }
+
+                  // Touch pan + pinch-to-zoom for Zero-WebGL 2D engine
+                  var dragStart = null;
+                  var pinchDist = 0;
+                  c.addEventListener('touchstart', function(e) {
+                    if (!active2D) return;
+                    state.exploring = true;
+                    if (state.relockTimer) clearTimeout(state.relockTimer);
+                    if (e.touches.length === 1) {
+                      dragStart = { x: e.touches[0].clientX, y: e.touches[0].clientY, lat: state.lat, lon: state.lon };
+                      pinchDist = 0;
+                    } else if (e.touches.length === 2) {
+                      var dx = e.touches[0].clientX - e.touches[1].clientX;
+                      var dy = e.touches[0].clientY - e.touches[1].clientY;
+                      pinchDist = Math.sqrt(dx * dx + dy * dy);
+                      dragStart = null;
+                    }
+                  }, false);
+                  c.addEventListener('touchmove', function(e) {
+                    if (!active2D) return;
+                    e.preventDefault();
+                    if (e.touches.length === 1 && dragStart) {
+                      var dx = e.touches[0].clientX - dragStart.x;
+                      var dy = e.touches[0].clientY - dragStart.y;
+                      var px0 = lon2x(dragStart.lon, state.zoom) * 256 - dx;
+                      var py0 = lat2y(dragStart.lat, state.zoom) * 256 - dy;
+                      state.lon = x2lon(px0 / 256, state.zoom);
+                      state.lat = Math.max(-85, Math.min(85, y2lat(py0 / 256, state.zoom)));
+                      draw2D();
+                    } else if (e.touches.length === 2 && pinchDist > 0) {
+                      var pdx = e.touches[0].clientX - e.touches[1].clientX;
+                      var pdy = e.touches[0].clientY - e.touches[1].clientY;
+                      var nd = Math.sqrt(pdx * pdx + pdy * pdy);
+                      var ratio = nd / pinchDist;
+                      if (ratio > 0.5 && ratio < 2.0) {
+                        state.zoom = Math.max(4, Math.min(19, state.zoom + Math.log(ratio) / Math.LN2));
+                        pinchDist = nd;
+                        draw2D();
+                      }
+                    }
+                  }, false);
+                  c.addEventListener('touchend', function() {
+                    dragStart = null; pinchDist = 0;
+                    if (state.relockTimer) clearTimeout(state.relockTimer);
+                    state.relockTimer = setTimeout(function() { state.exploring = false; }, 12000);
+                  }, false);
+
+                  window.__startZeroWebGl2D = function() {
+                    if (active2D) return;
+                    active2D = true;
+                    document.getElementById('map').style.display = 'none';
+                    c.style.display = 'block';
+                    window.addEventListener('resize', resize2D);
+                    resize2D();
+
+                    // Bind all 16 Vektor JS bridge calls to 2D Canvas Engine
+                    window.triggerResize = resize2D;
+                    window.setCarMesh = function(b64, rgb, isStock) { state.carRgb = rgb || [56,189,248]; state.isStock = !!isStock; draw2D(); };
+                    window.setPerformanceMode = function(isPerf, z, p, lat, lon, bearing) {
+                      if (typeof lat === 'number') { state.lat = lat; state.carLat = lat; }
+                      if (typeof lon === 'number') { state.lon = lon; state.carLon = lon; }
+                      if (typeof z === 'number') state.zoom = Math.max(4, Math.min(18.5, z));
+                      if (typeof bearing === 'number') state.bearing = bearing;
+                      draw2D();
+                    };
+                    window.setMapDarkTheme = function(isDark) { state.dark = !!isDark; draw2D(); };
+                    window.setTrafficVisible = function() {};
+                    window.setSpeedCameras = function(gj) { state.cams = (gj && gj.features) ? gj.features : []; draw2D(); };
+                    window.setStopPins = function(arr) { state.stops = arr || []; draw2D(); };
+                    window.setTrafficRoute = function(gj) {
+                      state.routeCoords = [];
+                      if (gj && gj.features) {
+                        for (var i = 0; i < gj.features.length; i++) {
+                          var g = gj.features[i].geometry;
+                          if (g && g.type === 'LineString' && g.coordinates) state.routeCoords = state.routeCoords.concat(g.coordinates);
+                        }
+                      }
+                      draw2D();
+                    };
+                    window.clearTrafficRoute = function() { state.routeCoords = []; state.dest = null; state.stops = []; draw2D(); };
+                    window.showRouteOverview = function(minLon, minLat, maxLon, maxLat) {
+                      state.exploring = true;
+                      state.lon = (minLon + maxLon) * 0.5;
+                      state.lat = (minLat + maxLat) * 0.5;
+                      var span = Math.max(Math.abs(maxLon - minLon), Math.abs(maxLat - minLat), 0.004);
+                      state.zoom = Math.max(5, Math.min(16, Math.log(360 / (span * 2.2)) / Math.LN2));
+                      draw2D();
+                    };
+                    window.resumeChaseCamera = function(z, p, lat, lon, bearing) {
+                      state.exploring = false;
+                      if (typeof lat === 'number') { state.lat = lat; state.carLat = lat; }
+                      if (typeof lon === 'number') { state.lon = lon; state.carLon = lon; }
+                      if (typeof z === 'number') state.zoom = Math.max(4, Math.min(18.5, z));
+                      if (typeof bearing === 'number') state.bearing = bearing;
+                      draw2D();
+                    };
+                    window.applyCamPreset = window.resumeChaseCamera;
+                    window.updateCarLocation = function(lat, lon, bearing, dynZoom) {
+                      state.carLat = lat; state.carLon = lon;
+                      if (typeof bearing === 'number' && isFinite(bearing)) state.bearing = bearing;
+                      if (!state.exploring) {
+                        state.lat = lat; state.lon = lon;
+                        if (typeof dynZoom === 'number' && isFinite(dynZoom)) state.zoom = Math.max(4, Math.min(18.5, dynZoom));
+                      }
+                      draw2D();
+                    };
+                    window.flyToDest = function(lat, lon) {
+                      state.dest = [lon, lat];
+                      state.lat = lat; state.lon = lon;
+                      state.zoom = 15.8;
+                      state.exploring = true;
+                      draw2D();
+                    };
+                    window.setDestPin = function(lat, lon) { state.dest = [lon, lat]; draw2D(); };
+                    window.setCarHeadlights = function(beam, spd, brk) {
+                      state.beam = beam || 0;
+                      if (typeof spd === 'number') state.speedKmh = spd;
+                      state.braking = !!brk;
+                      draw2D();
+                    };
+                  };
+
+                  // Probe WebGL2 + ES2020 capability (Android 9 WebView fails this -> instant Zero-WebGL 2D Engine!)
+                  var webgl2Ok = false;
+                  var es2020Ok = false;
+                  try {
+                    var tc = document.createElement('canvas');
+                    webgl2Ok = !!tc.getContext('webgl2');
+                  } catch (e) { webgl2Ok = false; }
+                  try {
+                    es2020Ok = (new Function('var o={a:1}; return (o?.a ?? 0) === 1;')()) === true;
+                  } catch (e) { es2020Ok = false; }
+
+                  if (!webgl2Ok || !es2020Ok || $perfMode) {
+                    window.__startZeroWebGl2D();
+                  } else {
+                    // Load MapLibre GL dynamically with 4s safety fallback to Zero-WebGL 2D Engine
+                    window.__mapLibreLoaded = false;
+                    setTimeout(function() {
+                      if (!window.__mapLibreLoaded) window.__startZeroWebGl2D();
+                    }, 4000);
+                    var css = document.createElement('link');
+                    css.rel = 'stylesheet';
+                    css.href = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css';
+                    document.head.appendChild(css);
+                    var js = document.createElement('script');
+                    js.src = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js';
+                    js.onerror = function() { window.__startZeroWebGl2D(); };
+                    js.onload = function() {
+                      try {
+                        if (window.__bootMapLibre) window.__bootMapLibre();
+                      } catch (e) {
+                        window.__startZeroWebGl2D();
+                      }
+                    };
+                    document.head.appendChild(js);
+                  }
+                })();
+              </script>
+              <script>
+                window.__bootMapLibre = function() {
+                if (typeof maplibregl === 'undefined') { window.__startZeroWebGl2D(); return; }
                 let currentDarkStyle = $dark;
                 let perfMode2D = $perfMode;
+                let carHeadlightBeam = ${AppConfig.getEffectiveHeadlightBeam(ctx)};
                 const map = new maplibregl.Map({
                   container: 'map',
                   style: '$styleUrl',
@@ -2306,6 +2898,13 @@ class OsmMapFragment : Fragment(), LocationListener {
                   destCoord = [lon, lat];
                   if (destMarker) destMarker.remove();
                   destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(destCoord).addTo(map);
+                };
+                window.setCarHeadlights = function(beam, spd, brk) {
+                  carHeadlightBeam = beam || 0;
+                  map.triggerRepaint();
+                };
+                map.on('load', function() { window.__mapLibreLoaded = true; });
+                map.on('error', function() { if (!window.__mapLibreLoaded) window.__startZeroWebGl2D(); });
                 };
               </script>
             </body>
@@ -4236,7 +4835,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
                 row.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
                 row.addView(distBadge, LinearLayout.LayoutParams(-2, -2))
-                listBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+                listBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 12, false) })
             }
         }
     }

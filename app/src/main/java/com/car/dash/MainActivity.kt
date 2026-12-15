@@ -18,7 +18,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
@@ -81,6 +83,15 @@ class MainActivity : AppCompatActivity() {
     private var lastMiniTitle = ""
     private var lastMiniPlaying = false
     private var lastMiniHasMedia = false
+    private var headunitSensors: HeadunitSensors? = null
+    private var bootSplash: BootSplashOverlay? = null
+    private var activeSettingsDialogView: View? = null
+    private var lastVoltVal: Float? = null
+    private var lastVoltLbl: String = ""
+    private var lastCpuTemp: Int = 0
+    private var lastCpuHot: Boolean = false
+    private var lastGForce: Float = 0f
+    private var lastHardBrake: Boolean = false
 
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -91,6 +102,20 @@ class MainActivity : AppCompatActivity() {
             if (!text.isNullOrBlank()) voiceCallback?.invoke(text)
         }
         voiceCallback = null
+    }
+
+    private var activeSpeechRecognizer: SpeechRecognizer? = null
+    private var voiceListenDialog: android.app.Dialog? = null
+
+    private val micPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val cb = voiceCallback
+        if (granted && cb != null) {
+            launchNativeSpeechOrIntent(cb)
+        } else if (cb != null) {
+            launchVoiceIntentFallback(cb)
+        }
     }
 
     private val btPermLauncher = registerForActivityResult(
@@ -165,6 +190,48 @@ class MainActivity : AppCompatActivity() {
 
         applySplitState()
         applyGlobalAppearance()
+
+        // Minimal cool cold-boot animation (Elite i20 silhouette + VEKTOR sweep)
+        if (savedInstanceState == null) {
+            val splash = BootSplashOverlay(this)
+            bootSplash = splash
+            rootFrame.addView(splash, FrameLayout.LayoutParams(-1, -1))
+            handler.postDelayed({ bootSplash?.dismissSmoothly() }, 1150L)
+        }
+
+        // Native No-OBD Topway TS9 Headunit Sensors (12V Voltage, ILL Headlights, ACC, Reverse Duck, Thermal, G-Force)
+        headunitSensors = HeadunitSensors(
+            context = this,
+            onVoltageChanged = { volts, lbl ->
+                lastVoltVal = volts
+                lastVoltLbl = lbl
+                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)
+                    ?.updateHeadunitTelemetry(lastVoltVal, lastVoltLbl, lastCpuTemp, lastCpuHot, lastGForce, lastHardBrake)
+            },
+            onHeadlightChanged = { on ->
+                AppConfig.setIllHeadlightsActive(on)
+                applyGlobalAppearance()
+                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.syncCarDynamicStateToMap()
+            },
+            onReverseChanged = { inRev ->
+                (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setReverseAudioDuck(inRev)
+            },
+            onAccPowerChanged = { accOn ->
+                (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.onAccPowerChanged(accOn)
+            },
+            onThermalChanged = { tempC, hot ->
+                lastCpuTemp = tempC
+                lastCpuHot = hot
+                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)
+                    ?.updateHeadunitTelemetry(lastVoltVal, lastVoltLbl, lastCpuTemp, lastCpuHot, lastGForce, lastHardBrake)
+            },
+            onGForceChanged = { g, hardBrake ->
+                lastGForce = g
+                lastHardBrake = hardBrake
+                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)
+                    ?.updateHeadunitTelemetry(lastVoltVal, lastVoltLbl, lastCpuTemp, lastCpuHot, lastGForce, lastHardBrake)
+            }
+        ).also { it.start() }
 
         edgePill.setOnClickListener { showDock() }
 
@@ -447,14 +514,128 @@ class MainActivity : AppCompatActivity() {
 
     fun startVoiceInput(onResult: (String) -> Unit) {
         voiceCallback = onResult
+        val hasAudioPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudioPerm) {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        launchNativeSpeechOrIntent(onResult)
+    }
+
+    private fun stopActiveVoiceRecognizer() {
+        try { activeSpeechRecognizer?.cancel() } catch (_: Exception) {}
+        try { activeSpeechRecognizer?.destroy() } catch (_: Exception) {}
+        activeSpeechRecognizer = null
+        try { voiceListenDialog?.dismiss() } catch (_: Exception) {}
+        voiceListenDialog = null
+    }
+
+    private fun launchNativeSpeechOrIntent(onResult: (String) -> Unit) {
+        stopActiveVoiceRecognizer()
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            launchVoiceIntentFallback(onResult)
+            return
+        }
+        try {
+            val sr = SpeechRecognizer.createSpeechRecognizer(this)
+            activeSpeechRecognizer = sr
+            val p = AppConfig.getPalette(this)
+            val statusTv = TextView(this).apply {
+                text = "Listening... Speak destination or song"
+                textSize = AppConfig.sp(this@MainActivity, 14f)
+                typeface = AppConfig.getTypeface(this@MainActivity, extraBold = true)
+                setTextColor(p.textPrimary)
+                gravity = Gravity.CENTER
+            }
+            val partialTv = TextView(this).apply {
+                text = "Tap Cancel or speak clearly"
+                textSize = AppConfig.sp(this@MainActivity, 12f)
+                setTextColor(p.textSecondary)
+                gravity = Gravity.CENTER
+            }
+            val dlg = AppConfig.showMinimalDialog(this, "Voice Search", null, widthFrac = 0.44f) { d, body ->
+                body.addView(statusTv, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(this@MainActivity, 8, false) })
+                body.addView(partialTv, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(this@MainActivity, 14, false) })
+                val cancelBtn = Button(this).apply {
+                    text = "Cancel"
+                    isAllCaps = false
+                    typeface = AppConfig.getTypeface(this@MainActivity, extraBold = true)
+                    background = AppConfig.roundedBg(this@MainActivity, p.surfaceContainer, 12, p.outline)
+                    setTextColor(p.textPrimary)
+                    setOnClickListener { stopActiveVoiceRecognizer() }
+                }
+                body.addView(cancelBtn, LinearLayout.LayoutParams(-1, AppConfig.dp(this@MainActivity, 40, false)))
+                d.setOnDismissListener {
+                    try { activeSpeechRecognizer?.destroy() } catch (_: Exception) {}
+                    activeSpeechRecognizer = null
+                }
+            }
+            voiceListenDialog = dlg
+
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    statusTv.text = "Listening now..."
+                }
+                override fun onBeginningOfSpeech() {
+                    statusTv.text = "Hearing you..."
+                }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    statusTv.text = "Processing..."
+                }
+                override fun onError(error: Int) {
+                    stopActiveVoiceRecognizer()
+                    // On recognizer service error, try standard intent fallback automatically
+                    if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        launchVoiceIntentFallback(onResult)
+                    } else if (error != SpeechRecognizer.ERROR_NO_MATCH) {
+                        Toast.makeText(this@MainActivity, "Voice error ($error) — trying system voice", Toast.LENGTH_SHORT).show()
+                        launchVoiceIntentFallback(onResult)
+                    } else {
+                        Toast.makeText(this@MainActivity, "Didn't catch that — tap mic to try again", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                override fun onResults(results: Bundle?) {
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                    stopActiveVoiceRecognizer()
+                    if (!spoken.isNullOrBlank()) {
+                        voiceCallback = null
+                        onResult(spoken)
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val part = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                    if (!part.isNullOrBlank()) partialTv.text = part
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            }
+            sr.startListening(recIntent)
+        } catch (_: Exception) {
+            stopActiveVoiceRecognizer()
+            launchVoiceIntentFallback(onResult)
+        }
+    }
+
+    private fun launchVoiceIntentFallback(onResult: (String) -> Unit) {
+        voiceCallback = onResult
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak destination or song...")
         }
         try {
             voiceLauncher.launch(intent)
         } catch (_: Exception) {
-            Toast.makeText(this, "Voice search not available on this device", Toast.LENGTH_SHORT).show()
+            voiceCallback = null
+            Toast.makeText(this, "Install Google App / Speech Services on headunit for Voice Search", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -530,8 +711,13 @@ class MainActivity : AppCompatActivity() {
 
         refreshDockButtonStyles()
 
-        (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyAppearance()
+        (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.apply {
+            applyAppearance()
+            syncCarDynamicStateToMap()
+        }
         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
+        AppConfig.applyLiveTextScale(rootFrame, this)
+        AppConfig.applyLiveTextScale(activeSettingsDialogView, this)
     }
 
     // ==================== CLEAN 2-PANE CATEGORIZED SETTINGS DASHBOARD ====================
@@ -762,7 +948,35 @@ class MainActivity : AppCompatActivity() {
             swatchScroll.addView(swatchRow)
             colorCard.addView(swatchScroll)
 
-
+            val hlCard = addCard(rightPane, "Car Headlights (Low / High Beam)")
+            val hlRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val hlBtns = mutableListOf<Pair<HeadlightBeamMode, Button>>()
+            fun refreshHlBtns() {
+                val cur = AppConfig.getHeadlightBeamMode(ctx)
+                hlBtns.forEach { (m, btn) ->
+                    val sel = m == cur
+                    btn.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12, if (sel) 0 else p.outline)
+                    btn.setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                }
+            }
+            HeadlightBeamMode.entries.forEach { mode ->
+                val b = Button(ctx).apply {
+                    text = mode.label
+                    isAllCaps = false
+                    textSize = AppConfig.sp(ctx, 11.5f)
+                    typeface = tfBold
+                    setOnClickListener {
+                        AppConfig.setHeadlightBeamMode(ctx, mode)
+                        refreshHlBtns()
+                        preview3D.invalidate()
+                        mapFragment()?.syncCarDynamicStateToMap()
+                    }
+                }
+                hlBtns.add(mode to b)
+                hlRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
+            }
+            refreshHlBtns()
+            hlCard.addView(hlRow)
         }
 
         // ---- TAB 1: NAVIGATION & GPS ----
@@ -1004,6 +1218,14 @@ class MainActivity : AppCompatActivity() {
                 modeRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
             }
             themeCard.addView(modeRow)
+            addToggle(
+                themeCard,
+                "Auto Night Mode & Car Headlights on ILL Wire",
+                AppConfig.isHeadlightAutoNightEnabled(ctx)
+            ) { on ->
+                AppConfig.setHeadlightAutoNightEnabled(ctx, on)
+                applyGlobalAppearance()
+            }
 
             // Minimalist Modern Color Palettes (6 curated automotive palettes)
             val paletteCard = addCard(rightPane, "Color Palette")
@@ -1111,16 +1333,16 @@ class MainActivity : AppCompatActivity() {
                 })
             }
 
-            addSlider("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%", 65, ((AppConfig.getUiScale(ctx) - 0.75f) * 100).toInt()) { prog, tv ->
+            addSlider("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%", 80, ((AppConfig.getUiScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 80)) { prog, tv ->
                 val v = 0.75f + (prog / 100f)
                 AppConfig.setUiScale(ctx, v)
                 tv.text = "UI Scale: ${(v * 100).toInt()}%"
                 applyGlobalAppearance()
             }
-            addSlider("Font Scale: ${(AppConfig.getFontScale(ctx) * 100).toInt()}%", 70, ((AppConfig.getFontScale(ctx) - 0.80f) * 100).toInt()) { prog, tv ->
-                val v = 0.80f + (prog / 100f)
+            addSlider("Text Size: ${(AppConfig.getFontScale(ctx) * 100).toInt()}%", 85, ((AppConfig.getFontScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 85)) { prog, tv ->
+                val v = 0.75f + (prog / 100f)
                 AppConfig.setFontScale(ctx, v)
-                tv.text = "Font Scale: ${(v * 100).toInt()}%"
+                tv.text = "Text Size: ${(v * 100).toInt()}%"
                 applyGlobalAppearance()
             }
             val weightNames = arrayOf("Regular", "Medium", "Bold")
@@ -1473,7 +1695,9 @@ class MainActivity : AppCompatActivity() {
             setLayout((resources.displayMetrics.widthPixels * 0.72).toInt(), (resources.displayMetrics.heightPixels * 0.86).toInt())
         }
         AppConfig.styleDialogWindow(dialog.window)
+        dialog.setOnDismissListener { activeSettingsDialogView = null }
         dialog.show()
+        activeSettingsDialogView = dialog.window?.decorView
     }
 
     private var startupOtaChecked = false
@@ -1859,7 +2083,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        enableImmersiveMode()
+    }
+
     override fun onDestroy() {
+        stopActiveVoiceRecognizer()
+        headunitSensors?.stop()
+        headunitSensors = null
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
     }

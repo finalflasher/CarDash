@@ -331,7 +331,8 @@ object CarAvatarRenderer {
         isNight: Boolean = true,
         isBraking: Boolean = false,
         drawHeadlightBeams: Boolean = true,
-        focalMult: Float = 2.15f
+        focalMult: Float = 2.15f,
+        headlightBeamLevel: Int = 0
     ): ProjectedAnchor {
         val yawRad = Math.toRadians(yawDeg.toDouble()).toFloat()
         val pitchRad = Math.toRadians(pitchDeg.toDouble()).toFloat()
@@ -406,18 +407,23 @@ object CarAvatarRenderer {
             val p = projectLocal(it.x, it.y, it.z, withTilt = true)
             p.first to p.second
         }
-        if (drawHeadlightBeams && mesh.headlightPositions.size >= 2) {
-            val beamAlpha = if (isNight) 0x5C else 0x22
-            val beamStartColor = (beamAlpha shl 24) or 0xFEF08A
+        val activeBeam = if (headlightBeamLevel > 0) headlightBeamLevel else if (drawHeadlightBeams && isNight) 1 else 0
+        if (activeBeam > 0 && mesh.headlightPositions.size >= 2) {
+            val isHigh = activeBeam >= 2
+            val beamAlpha = if (isHigh) 0xB8 else 0x68
+            val beamRgb = if (isHigh) 0xE0F2FE else 0xFEF08A
+            val beamStartColor = (beamAlpha shl 24) or beamRgb
+            val reachZ = if (isHigh) 4.65f else 2.85f
+            val spreadX = if (isHigh) 1.08f else 0.76f
             for (hpt in mesh.headlightPositions) {
-                val p0 = projectLocal(hpt.x - 0.16f, 0.06f, hpt.z, withTilt = false)
-                val p1 = projectLocal(hpt.x + 0.16f, 0.06f, hpt.z, withTilt = false)
-                val p2 = projectLocal(hpt.x + 0.78f, 0.04f, hpt.z + 2.85f, withTilt = false)
-                val p3 = projectLocal(hpt.x - 0.78f, 0.04f, hpt.z + 2.85f, withTilt = false)
+                val p0 = projectLocal(hpt.x - 0.16f, 0.08f, hpt.z, withTilt = false)
+                val p1 = projectLocal(hpt.x + 0.16f, 0.08f, hpt.z, withTilt = false)
+                val p2 = projectLocal(hpt.x + spreadX, 0.04f, hpt.z + reachZ, withTilt = false)
+                val p3 = projectLocal(hpt.x - spreadX, 0.04f, hpt.z + reachZ, withTilt = false)
                 fillPaint.shader = LinearGradient(
                     (p0.first + p1.first) * 0.5f, (p0.second + p1.second) * 0.5f,
                     (p2.first + p3.first) * 0.5f, (p2.second + p3.second) * 0.5f,
-                    beamStartColor, 0x00FEF08A, Shader.TileMode.CLAMP
+                    beamStartColor, beamRgb, Shader.TileMode.CLAMP
                 )
                 reusableBeamPath.reset()
                 reusableBeamPath.moveTo(p0.first, p0.second)
@@ -568,8 +574,18 @@ object CarAvatarRenderer {
             canvas.drawPath(path, triPaint)
         }
 
-        // 6. Taillight Glow Bloom in Night / Braking
-        if (!mesh.isArrow && (isNight || isBraking)) {
+        // 6. Headlight Lens Bloom when Low/High Beam Active + Taillight Glow
+        if (!mesh.isArrow && activeBeam > 0 && headProj.isNotEmpty()) {
+            val hlR = scalePx * if (activeBeam >= 2) 0.24f else 0.16f
+            val hlCore = if (activeBeam >= 2) 0xE6F0F9FF.toInt() else 0xCCFEF9C3.toInt()
+            val hlEdge = if (activeBeam >= 2) 0x00BAE6FD else 0x00FEF08A
+            for ((hx, hy) in headProj) {
+                fillPaint.shader = RadialGradient(hx, hy, hlR, hlCore, hlEdge, Shader.TileMode.CLAMP)
+                canvas.drawCircle(hx, hy, hlR, fillPaint)
+            }
+            fillPaint.shader = null
+        }
+        if (!mesh.isArrow && (isNight || isBraking || activeBeam > 0)) {
             val rlTail = projectLocal(-mesh.shadowHalfW * 0.65f, 0.62f, -mesh.shadowHalfL * 0.90f, withTilt = true)
             val rrTail = projectLocal(mesh.shadowHalfW * 0.65f, 0.62f, -mesh.shadowHalfL * 0.90f, withTilt = true)
             val glowR = scalePx * if (isBraking) 0.24f else 0.14f
@@ -628,7 +644,7 @@ class Car3DPreviewView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - lastTouchX
                 lastTouchX = event.x
-                yawDeg = (yawDeg + dx * 0.65f) % 360f
+                yawDeg = (yawDeg - dx * 0.65f + 360f) % 360f
                 invalidate()
                 return true
             }
@@ -682,10 +698,11 @@ class Car3DPreviewView(ctx: Context) : View(ctx) {
             yawDeg = yawDeg,
             pitchDeg = 0f,
             rollDeg = 0f,
-            isNight = true,
+            isNight = AppConfig.isNightNow(context) || AppConfig.getEffectiveHeadlightBeam(context) > 0,
             isBraking = false,
-            drawHeadlightBeams = false,
-            focalMult = 6.20f
+            drawHeadlightBeams = AppConfig.getEffectiveHeadlightBeam(context) > 0,
+            focalMult = 6.20f,
+            headlightBeamLevel = AppConfig.getEffectiveHeadlightBeam(context)
         )
 
         if (isAttachedToWindow && visibility == VISIBLE) {
