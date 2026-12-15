@@ -3485,7 +3485,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val curRoute = pendingRoute ?: return
         if (isNavigating) {
             isNavigating = false
-            navBanner.isVisible = false
+            navBannerCard.isVisible = false
             btnAddStopNav.isVisible = false
         }
         val oldOriginPt = customOriginPt ?: MapPt(currentLat, currentLon)
@@ -3716,7 +3716,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     respObj.use { resp ->
                         if (resp.isSuccessful) {
                             val s = resp.body?.string().orEmpty()
-                            if (s.contains(""routes"")) {
+                            if (s.contains("routes")) {
                                 bodyStr = s
                             }
                         }
