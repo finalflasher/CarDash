@@ -6,4 +6,10 @@
         <item name="android:navigationBarColor">@color/bg_root</item>
         <item name="colorPrimary">@color/accent_blue</item>
     </style>
+
+    <style name="Theme.CarDash.Splash" parent="Theme.CarDash">
+        <item name="android:windowBackground">@drawable/bg_launch_splash</item>
+        <item name="android:statusBarColor">#05070C</item>
+        <item name="android:navigationBarColor">#05070C</item>
+    </style>
 </resources>

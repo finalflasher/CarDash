@@ -524,6 +524,65 @@ object KinoParser {
             }
         }
 
+        // Second-pass franchise prefix merging: catches sequels without colons or numerals
+        // (e.g. "Avatar" + "Avatar The Way of Water", "Baahubali" + "Baahubali The Conclusion", "Deadpool" + "Deadpool Wolverine")
+        val franchiseKeys = movieFranchiseGroups.keys.toList()
+        val mergeInto = HashMap<String, String>()
+        val cleanByKey = HashMap<String, String>()
+        for (fk in franchiseKeys) {
+            val base = movieFranchiseGroups[fk]?.firstOrNull()?.third?.first?.trim().orEmpty()
+            cleanByKey[fk] = base.lowercase(Locale.US).replace(Regex("[^a-z0-9\s]"), " ").replace(Regex("\s+"), " ").trim()
+        }
+        // Sort candidate base titles shortest-first so "avatar" claims "avatar the way of water"
+        val sortedByLen = franchiseKeys.sortedBy { cleanByKey[it]?.length ?: 999 }
+        val genericStop = setOf("the", "movie", "part", "film", "super", "dark", "black", "white", "last", "new", "good", "bad", "love", "life", "world", "story", "night", "king", "man", "girl", "boy", "house", "home", "war", "city")
+        for (i in sortedByLen.indices) {
+            val baseKey = sortedByLen[i]
+            if (mergeInto.containsKey(baseKey)) continue
+            val baseWords = cleanByKey[baseKey].orEmpty()
+            if (baseWords.length < 4 || baseWords in genericStop) continue
+            for (j in (i + 1) until sortedByLen.size) {
+                val otherKey = sortedByLen[j]
+                if (mergeInto.containsKey(otherKey)) continue
+                val otherWords = cleanByKey[otherKey].orEmpty()
+                if (otherWords.length > baseWords.length + 1 && otherWords.startsWith("$baseWords ")) {
+                    mergeInto[otherKey] = baseKey
+                }
+            }
+        }
+        // Also merge 2-word shared franchise prefixes (e.g. "mission impossible ...", "fast furious ...", "harry potter ...", "john wick ...", "spider man ...", "iron man ...", "jurassic world ...")
+        val remainingKeys = franchiseKeys.filter { !mergeInto.containsKey(it) }
+        val twoWordBuckets = LinkedHashMap<String, MutableList<String>>()
+        for (fk in remainingKeys) {
+            val ws = cleanByKey[fk].orEmpty().split(" ").filter { it.isNotBlank() }
+            if (ws.size >= 3) {
+                val p2 = "${ws[0]} ${ws[1]}"
+                if (ws[0] !in setOf("the", "a", "an", "my", "in", "of", "to") && p2.length >= 7) {
+                    twoWordBuckets.getOrPut(p2) { mutableListOf() }.add(fk)
+                }
+            }
+        }
+        for ((_, bucketKeys) in twoWordBuckets) {
+            if (bucketKeys.size >= 2) {
+                val anchor = bucketKeys.first()
+                for (other in bucketKeys.drop(1)) {
+                    if (!mergeInto.containsKey(other)) mergeInto[other] = anchor
+                }
+            }
+        }
+        if (mergeInto.isNotEmpty()) {
+            for ((srcKey, dstKey) in mergeInto) {
+                val srcList = movieFranchiseGroups.remove(srcKey) ?: continue
+                val dstList = movieFranchiseGroups[dstKey] ?: continue
+                val dstTitle = dstList.firstOrNull()?.third?.first ?: srcList.first().third.first
+                for (tr in srcList) {
+                    val ord = if (tr.third.second <= 1) 2 else tr.third.second
+                    dstList.add(Triple(tr.first, tr.second, dstTitle to ord))
+                }
+            }
+            orderedTokens.removeAll { it.first == "movie" && mergeInto.containsKey(it.second) }
+        }
+
         val out = ArrayList<MediaEntry>(orderedTokens.size)
         for ((kind, key) in orderedTokens) {
             when (kind) {

@@ -34,6 +34,9 @@ import android.text.TextWatcher
 import android.util.Base64
 import android.util.Log
 import android.view.Gravity
+import android.widget.ProgressBar
+import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -185,6 +188,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var pinPickerOverlay: FrameLayout
     private var isPickingOriginPin: Boolean = false
     private lateinit var previewMeta: TextView
+    private lateinit var previewLoadingRow: LinearLayout
     private lateinit var btnStartNav: Button
     private lateinit var btnClosePreview: Button
     private lateinit var routeOptionsScroll: HorizontalScrollView
@@ -911,6 +915,27 @@ class OsmMapFragment : Fragment(), LocationListener {
             addView(routeOptionsRow, ViewGroup.LayoutParams(-2, -2))
         }
         // previewTitle is inside endpointsCol above
+        previewLoadingRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isVisible = false
+            setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 4, false))
+            val pb = ProgressBar(ctx).apply {
+                isIndeterminate = true
+                indeterminateTintList = ColorStateList.valueOf(0xFF38BDF8.toInt())
+            }
+            val lbl = TextView(ctx).apply {
+                text = "Calculating best route..."
+                textSize = 13f
+                setTextColor(0xFF7DD3FC.toInt())
+                setTypeface(null, Typeface.BOLD)
+            }
+            addView(pb, LinearLayout.LayoutParams(AppConfig.dp(ctx, 20, false), AppConfig.dp(ctx, 20, false)).apply {
+                rightMargin = AppConfig.dp(ctx, 10, false)
+            })
+            addView(lbl, LinearLayout.LayoutParams(-2, -2))
+        }
+        previewCard.addView(previewLoadingRow)
         previewCard.addView(previewMeta)
         previewCard.addView(routeOptionsScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
         previewCard.addView(previewBtnRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8, false) })
@@ -2974,43 +2999,41 @@ class OsmMapFragment : Fragment(), LocationListener {
                           }
                         }
                       } else {
-                        // 2D Top-Down Mode: Natural wide-spread overlapping automotive headlight fans
+                        // 2D Top-Down Mode: 100% mathematically symmetric, center-axis-parallel subdivided headlight cones
                         const y0 = 0.08;
-                        const reach2D = isHigh ? 8.8 : 6.2;
-                        const halfStart = 0.24;
-                        const halfEnd = isHigh ? 2.65 : 1.95;
-                        for (let side = 0; side < 2; side++) {
-                          const ox = originsX[side];
-                          const flareX = 0.0; // Dead-straight symmetrical forward projection!
-                          // Left half of wide fan (outer edge=0 -> center spine=1)
-                          pushV(ox - halfStart, y0, zFront, 0.0, 0.0);
-                          pushV(ox, y0, zFront, 0.0, 1.0);
-                          pushV(ox + flareX - halfEnd, y0, zFront + reach2D, 1.0, 0.0);
-                          pushV(ox, y0, zFront, 0.0, 1.0);
-                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
-                          pushV(ox + flareX - halfEnd, y0, zFront + reach2D, 1.0, 0.0);
-                          // Right half of wide fan (center spine=1 -> outer edge=0)
-                          pushV(ox, y0, zFront, 0.0, 1.0);
-                          pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
-                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
-                          pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
-                          pushV(ox + flareX + halfEnd, y0, zFront + reach2D, 1.0, 0.0);
-                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
-                        }
-                        // Soft unified center road-wash between both headlights
-                        const cw = isHigh ? 2.40 : 1.75;
-                        pushV(-0.48, y0, zFront, 0.0, 0.0);
-                        pushV(0.0, y0, zFront, 0.0, 0.65);
-                        pushV(-cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
-                        pushV(0.0, y0, zFront, 0.0, 0.65);
-                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
-                        pushV(-cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
-                        pushV(0.0, y0, zFront, 0.0, 0.65);
-                        pushV(0.48, y0, zFront, 0.0, 0.0);
-                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
-                        pushV(0.48, y0, zFront, 0.0, 0.0);
-                        pushV(cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
-                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
+                        const reach2D = isHigh ? 8.6 : 6.0;
+                        const halfStart = 0.22;
+                        const halfEnd = isHigh ? 2.35 : 1.70;
+                        const rings2D = 6;
+                        const addSymFan = (cx, hs, he, reachLen, peakEdge) => {
+                          for (let r = 0; r < rings2D; r++) {
+                            const t0 = r / rings2D;
+                            const t1 = (r + 1) / rings2D;
+                            const z0 = zFront + reachLen * t0;
+                            const z1 = zFront + reachLen * t1;
+                            const w0 = hs + (he - hs) * t0;
+                            const w1 = hs + (he - hs) * t1;
+                            // Left half (mirrored diagonal: inner-bottom -> outer-top)
+                            pushV(cx - w0, y0, z0, t0, 0.0);
+                            pushV(cx,      y0, z0, t0, peakEdge);
+                            pushV(cx - w1, y0, z1, t1, 0.0);
+                            pushV(cx,      y0, z0, t0, peakEdge);
+                            pushV(cx,      y0, z1, t1, peakEdge);
+                            pushV(cx - w1, y0, z1, t1, 0.0);
+                            // Right half (exact mirror diagonal: inner-bottom -> outer-top)
+                            pushV(cx,      y0, z0, t0, peakEdge);
+                            pushV(cx + w0, y0, z0, t0, 0.0);
+                            pushV(cx + w1, y0, z1, t1, 0.0);
+                            pushV(cx,      y0, z0, t0, peakEdge);
+                            pushV(cx + w1, y0, z1, t1, 0.0);
+                            pushV(cx,      y0, z1, t1, peakEdge);
+                          }
+                        };
+                        // Both headlight cone centers strictly parallel to car forward axis (x = -0.56 and x = +0.56)
+                        addSymFan(originsX[0], halfStart, halfEnd, reach2D, 1.0);
+                        addSymFan(originsX[1], halfStart, halfEnd, reach2D, 1.0);
+                        // Soft center bridge wash strictly centered at x = 0.0
+                        addSymFan(0.0, 0.44, isHigh ? 2.15 : 1.55, reach2D * 0.90, 0.55);
                       }
                       const beamVerts = new Float32Array(verts);
                       if (this.hasVao) gl.bindVertexArray(null);
@@ -4094,6 +4117,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             updateOriginPillUi()
             routeOptionsScroll.isVisible = false
             previewTitle.text = "● To: $destName" 
+            previewLoadingRow.isVisible = true
+            previewMeta.isVisible = false
             previewMeta.text = "Finding fastest & alternate routes..."
             btnStartNav.isEnabled = false
         }
@@ -4116,6 +4141,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                     updateViaStopBar()
                     updateTurnByTurnProgress(MapPt(currentLat, currentLon))
                 } else {
+                    previewLoadingRow.isVisible = false
+                    previewMeta.isVisible = true
                     btnStartNav.isEnabled = true
                     previewCard.isVisible = true
                     selectPreviewRoute(0)
@@ -4141,6 +4168,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                     totalDurMin = (directKm * 2.0).roundToInt().coerceAtLeast(1), steps = emptyList()
                 )
                 previewRoutes = listOf(fallback)
+                previewLoadingRow.isVisible = false
+                previewMeta.isVisible = true
                 selectedRouteIndex = 0
                 pendingRoute = fallback
                 routeOptionsScroll.isVisible = false
