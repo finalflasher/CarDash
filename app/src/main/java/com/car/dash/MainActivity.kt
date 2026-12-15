@@ -530,7 +530,7 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() {
         val media = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
         if (media?.handleBackPress() == true) return
-        super.onBackPressed()
+        // Keep Home launcher alive in RAM instead of finish()
     }
 
     fun startVoiceInput(onResult: (String) -> Unit) {
@@ -2388,13 +2388,6 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         enableImmersiveMode()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        val mf = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
-        if (mf != null && mf.handleBackPressIfNeeded()) return
-        // Keep Home launcher alive in RAM instead of calling finish()
     }
 
     override fun onDestroy() {
