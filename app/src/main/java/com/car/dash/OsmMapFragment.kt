@@ -34,9 +34,9 @@ import android.text.TextWatcher
 import android.util.Base64
 import android.util.Log
 import android.view.Gravity
-import android.widget.ProgressBar
-import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.content.res.ColorStateList
+import android.widget.ProgressBar
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -922,12 +922,12 @@ class OsmMapFragment : Fragment(), LocationListener {
             setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 4, false))
             val pb = ProgressBar(ctx).apply {
                 isIndeterminate = true
-                indeterminateTintList = ColorStateList.valueOf(0xFF38BDF8.toInt())
+                indeterminateTintList = ColorStateList.valueOf(0xFF0A84FF.toInt())
             }
             val lbl = TextView(ctx).apply {
                 text = "Calculating best route..."
                 textSize = 13f
-                setTextColor(0xFF7DD3FC.toInt())
+                setTextColor(0xFF60A5FA.toInt())
                 setTypeface(null, Typeface.BOLD)
             }
             addView(pb, LinearLayout.LayoutParams(AppConfig.dp(ctx, 20, false), AppConfig.dp(ctx, 20, false)).apply {
@@ -2006,7 +2006,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val (carB64, carRgb, carIsStock) = buildCarMeshJsPayload()
         val (initZoom, initPitchVal) = computeCameraParams(currentSpeedKmh)
         val initPitch = if (perfMode) 0.0 else initPitchVal.toDouble()
-        val initMaxPitch = if (perfMode) 0 else 48
+        val initMaxPitch = if (perfMode) 0 else 60
         val initAntialias = !perfMode
         val initRouteJson = if (lastTrafficRouteGeoJson.isNotBlank()) lastTrafficRouteGeoJson else "{\"type\":\"FeatureCollection\",\"features\":[]}"
         val initSpeedCamsJson = SpeedCameraManager.toAllRadarGeoJsonString(ctx, currentLat, currentLon)
@@ -2019,7 +2019,7 @@ class OsmMapFragment : Fragment(), LocationListener {
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
               <style>
-                html,body,#map,#canvas2d{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#000000" else "#f2f2f7"};overflow:hidden;touch-action:none;}
+                html,body,#map,#canvas2d{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b0f17" else "#e2e8f0"};overflow:hidden;touch-action:none;}
                 #canvas2d{position:fixed;left:0;top:0;display:none;z-index:2;}
                 .maplibregl-ctrl-attrib,.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left,.maplibregl-ctrl-logo{display:none!important;visibility:hidden!important;pointer-events:none!important;}
               </style>
@@ -2618,7 +2618,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let presetAnimUntilMs = 0;
                 function getChasePadding(pitch) {
                   return (!perfMode2D && pitch > 5)
-                    ? { top: Math.round(window.innerHeight * 0.14), bottom: 0, left: 0, right: 0 }
+                    ? { top: Math.round(window.innerHeight * 0.28), bottom: 0, left: 0, right: 0 }
                     : { top: 0, bottom: 0, left: 0, right: 0 };
                 }
                 let trafficVisible = $trafficOn;
@@ -2900,9 +2900,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
 
                     const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
-                    const zoomNow = (typeof map.getZoom === 'function') ? map.getZoom() : 17.5;
-                    const zoomFactor = zoomNow > 18.2 ? Math.max(0.56, 0.92 - (zoomNow - 18.2) * 0.16) : 0.92;
-                    const s = merc.meterInMercatorCoordinateUnits() * zoomFactor;
+                    const s = merc.meterInMercatorCoordinateUnits() * 1.15;
                     const rad = lastBearing * Math.PI / 180.0;
                     const cs = Math.cos(rad) * s;
                     const sn = Math.sin(rad) * s;
@@ -3002,41 +3000,43 @@ class OsmMapFragment : Fragment(), LocationListener {
                           }
                         }
                       } else {
-                        // 2D Top-Down Mode: 100% mathematically symmetric, center-axis-parallel subdivided headlight cones
+                        // 2D Top-Down Mode: Natural wide-spread overlapping automotive headlight fans
                         const y0 = 0.08;
-                        const reach2D = isHigh ? 8.6 : 6.0;
-                        const halfStart = 0.22;
-                        const halfEnd = isHigh ? 2.35 : 1.70;
-                        const rings2D = 6;
-                        const addSymFan = (cx, hs, he, reachLen, peakEdge) => {
-                          for (let r = 0; r < rings2D; r++) {
-                            const t0 = r / rings2D;
-                            const t1 = (r + 1) / rings2D;
-                            const z0 = zFront + reachLen * t0;
-                            const z1 = zFront + reachLen * t1;
-                            const w0 = hs + (he - hs) * t0;
-                            const w1 = hs + (he - hs) * t1;
-                            // Left half (mirrored diagonal: inner-bottom -> outer-top)
-                            pushV(cx - w0, y0, z0, t0, 0.0);
-                            pushV(cx,      y0, z0, t0, peakEdge);
-                            pushV(cx - w1, y0, z1, t1, 0.0);
-                            pushV(cx,      y0, z0, t0, peakEdge);
-                            pushV(cx,      y0, z1, t1, peakEdge);
-                            pushV(cx - w1, y0, z1, t1, 0.0);
-                            // Right half (exact mirror diagonal: inner-bottom -> outer-top)
-                            pushV(cx,      y0, z0, t0, peakEdge);
-                            pushV(cx + w0, y0, z0, t0, 0.0);
-                            pushV(cx + w1, y0, z1, t1, 0.0);
-                            pushV(cx,      y0, z0, t0, peakEdge);
-                            pushV(cx + w1, y0, z1, t1, 0.0);
-                            pushV(cx,      y0, z1, t1, peakEdge);
-                          }
-                        };
-                        // Both headlight cone centers strictly parallel to car forward axis (x = -0.56 and x = +0.56)
-                        addSymFan(originsX[0], halfStart, halfEnd, reach2D, 1.0);
-                        addSymFan(originsX[1], halfStart, halfEnd, reach2D, 1.0);
-                        // Soft center bridge wash strictly centered at x = 0.0
-                        addSymFan(0.0, 0.44, isHigh ? 2.15 : 1.55, reach2D * 0.90, 0.55);
+                        const reach2D = isHigh ? 8.8 : 6.2;
+                        const halfStart = 0.24;
+                        const halfEnd = isHigh ? 2.65 : 1.95;
+                        for (let side = 0; side < 2; side++) {
+                          const ox = originsX[side];
+                          const flareX = 0.0; // Dead-straight symmetrical forward projection!
+                          // Left half of wide fan (outer edge=0 -> center spine=1)
+                          pushV(ox - halfStart, y0, zFront, 0.0, 0.0);
+                          pushV(ox, y0, zFront, 0.0, 1.0);
+                          pushV(ox + flareX - halfEnd, y0, zFront + reach2D, 1.0, 0.0);
+                          pushV(ox, y0, zFront, 0.0, 1.0);
+                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
+                          pushV(ox + flareX - halfEnd, y0, zFront + reach2D, 1.0, 0.0);
+                          // Right half of wide fan (center spine=1 -> outer edge=0)
+                          pushV(ox, y0, zFront, 0.0, 1.0);
+                          pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
+                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
+                          pushV(ox + halfStart, y0, zFront, 0.0, 0.0);
+                          pushV(ox + flareX + halfEnd, y0, zFront + reach2D, 1.0, 0.0);
+                          pushV(ox + flareX, y0, zFront + reach2D, 1.0, 1.0);
+                        }
+                        // Soft unified center road-wash between both headlights
+                        const cw = isHigh ? 2.40 : 1.75;
+                        pushV(-0.48, y0, zFront, 0.0, 0.0);
+                        pushV(0.0, y0, zFront, 0.0, 0.65);
+                        pushV(-cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
+                        pushV(0.0, y0, zFront, 0.0, 0.65);
+                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
+                        pushV(-cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
+                        pushV(0.0, y0, zFront, 0.0, 0.65);
+                        pushV(0.48, y0, zFront, 0.0, 0.0);
+                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
+                        pushV(0.48, y0, zFront, 0.0, 0.0);
+                        pushV(cw, y0, zFront + reach2D * 0.92, 1.0, 0.0);
+                        pushV(0.0, y0, zFront + reach2D * 0.92, 1.0, 0.65);
                       }
                       const beamVerts = new Float32Array(verts);
                       if (this.hasVao) gl.bindVertexArray(null);
@@ -3192,7 +3192,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                 window.setPerformanceMode = function(isPerf, z, p, lat, lon, bearing) {
                   perfMode2D = !!isPerf;
-                  try { map.setMaxPitch(perfMode2D ? 0 : 48); } catch (e) {}
+                  try { map.setMaxPitch(perfMode2D ? 0 : 60); } catch (e) {}
                   try {
                     if (perfMode2D) map.touchPitch && map.touchPitch.disable();
                     else map.touchPitch && map.touchPitch.enable();
@@ -3220,7 +3220,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   const wantDark = !!isDark;
                   if (wantDark === currentDarkStyle) return;
                   currentDarkStyle = wantDark;
-                  const bg = wantDark ? '#000000' : '#f2f2f7';
+                  const bg = wantDark ? '#0b0f17' : '#e2e8f0';
                   document.documentElement.style.background = bg;
                   document.body.style.background = bg;
                   const el = document.getElementById('map');
@@ -6091,13 +6091,12 @@ class OsmMapFragment : Fragment(), LocationListener {
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
 
         val dark = AppConfig.isNightNow(ctx)
-        webMapView?.setBackgroundColor(if (dark) 0xFF000000.toInt() else 0xFFF2F2F7.toInt())
         webMapView?.evaluateJavascript("window.setMapDarkTheme && window.setMapDarkTheme($dark);", null)
 
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
-        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 22)
+        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
         searchBar.setPadding(padH, padV, padH, padV)
 
         speedCard.setPadding(AppConfig.dp(ctx, 12), padV, AppConfig.dp(ctx, 12), padV)
@@ -6112,7 +6111,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         updateSpeedometerAndSign(currentSpeedKmh)
 
         applyNavBannerPosition()
-        navBannerCard.background = AppConfig.roundedBg(ctx, 0xEC166534.toInt(), 18, 0x38FFFFFF)
+        navBannerCard.background = AppConfig.roundedBg(ctx, 0xF0115E38.toInt(), 12, 0x22FFFFFF)
         val navPadH = AppConfig.dp(ctx, 11)
         val navPadV = AppConfig.dp(ctx, 6)
         navBannerCard.setPadding(navPadH, navPadV, AppConfig.dp(ctx, 8), navPadV)
@@ -6130,7 +6129,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnRouteOverview.setPadding(navBtnPadH, navBtnPadV, navBtnPadH, navBtnPadV)
         btnRouteOverview.textSize = AppConfig.sp(ctx, 11f)
         btnRouteOverview.typeface = tfBold
-        btnStopNav.background = AppConfig.roundedBg(ctx, 0xF0FF453A.toInt(), 14)
+        btnStopNav.background = AppConfig.roundedBg(ctx, 0xE6DC2626.toInt(), 12)
         btnStopNav.setPadding(navBtnPadH, navBtnPadV, navBtnPadH, navBtnPadV)
         btnStopNav.textSize = AppConfig.sp(ctx, 11f)
         btnStopNav.typeface = tfBold
