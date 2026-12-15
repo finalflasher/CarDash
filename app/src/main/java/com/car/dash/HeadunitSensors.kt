@@ -195,7 +195,7 @@ class HeadunitSensors(
             val accel = sm?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
                 ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             if (accel != null) {
-                sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_UI)
+                sm?.registerListener(this, accel, SensorManager.SENSOR_DELAY_UI)
             }
         } catch (_: Exception) {
         }

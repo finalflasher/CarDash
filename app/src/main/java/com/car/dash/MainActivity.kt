@@ -31,6 +31,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -195,7 +196,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             val splash = BootSplashOverlay(this)
             bootSplash = splash
-            rootFrame.addView(splash, FrameLayout.LayoutParams(-1, -1))
+            (rootFrame as? ViewGroup)?.addView(splash, FrameLayout.LayoutParams(-1, -1))
             handler.postDelayed({ bootSplash?.dismissSmoothly() }, 1150L)
         }
 

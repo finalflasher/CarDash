@@ -332,7 +332,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 hwTelemetryPill.setTextColor(warnCol)
                 hwTelemetryPill.isVisible = true
                 if (::telemetrySep3.isInitialized) telemetrySep3.setTextColor(p.textSecondary)
-                syncTelemetryBarVisibility()
+                updateTelemetryBarVisibility()
             }
         }
         syncCarDynamicStateToMap()
@@ -915,7 +915,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         telemetryBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minHeight = AppConfig.dp(ctx, 38, false)
+            minimumHeight = AppConfig.dp(ctx, 38, false)
             elevation = AppConfig.dp(ctx, 2, false).toFloat()
         }
         telemetryBar.addView(tripMeterPill, LinearLayout.LayoutParams(-2, -2))

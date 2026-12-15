@@ -249,7 +249,7 @@ class MediaHubFragment : Fragment() {
     private var isTrackLoading: Boolean = false
     private var wasPlayingBeforeAccOff: Boolean = false
     private var prefetchJob: Job? = null
-    private val streamUrlCache = ConcurrentHashMap<String, Pair<Long, YtExtractor.YtStream>>()
+    private val streamUrlCache = ConcurrentHashMap<String, Pair<Long, YtPlayableStream>>()
 
     private fun getOrCreateMediaCache(ctx: Context): SimpleCache? {
         synchronized(MediaHubFragment::class.java) {
@@ -280,7 +280,7 @@ class MediaHubFragment : Fragment() {
         val progTrack = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radius
-            setColor(p.accent)
+            setColor(p.primary)
             setSize(-1, trackH)
         }
         val clipProg = ClipDrawable(progTrack, Gravity.START, ClipDrawable.HORIZONTAL)
@@ -290,7 +290,7 @@ class MediaHubFragment : Fragment() {
         }
         val thumbDrawable = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(p.accent)
+            setColor(p.primary)
             setStroke(AppConfig.dp(ctx, 2, false), if (p.isDark) Color.WHITE else p.surface)
             setSize(thumbSz, thumbSz)
         }
@@ -758,8 +758,8 @@ class MediaHubFragment : Fragment() {
             setImageResource(R.drawable.ic_mic)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = ColorDrawable(Color.TRANSPARENT)
-            minWidth = AppConfig.dp(ctx, 40, false)
-            minHeight = AppConfig.dp(ctx, 40, false)
+            minimumWidth = AppConfig.dp(ctx, 40, false)
+            minimumHeight = AppConfig.dp(ctx, 40, false)
             isClickable = true
             isFocusable = true
             setOnClickListener {
@@ -3445,7 +3445,7 @@ class MediaHubFragment : Fragment() {
                 inputBox.hint = "Search YouTube Videos..."
                 refreshHistoryShelf(isMusic = false)
                 if (cached.isEmpty()) {
-                    val savedHist = AppConfig.getMediaHistory(ctx, isMusic = false)
+                    val savedHist = AppConfig.getMediaHistory(requireContext(), isMusic = false)
                     if (savedHist.isNotEmpty()) {
                         listAdapter.submit(savedHist)
                     }
