@@ -103,6 +103,17 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
         val pivotZ: Float
     )
 
+    private data class RawNodeMesh(
+        val pos: FloatArray,
+        val norm: FloatArray,
+        val uv: FloatArray,
+        val indices: IntArray,
+        val tx: Float,
+        val ty: Float,
+        val tz: Float,
+        val zSpan: Float
+    )
+
     private inner class CarGlRenderer(private val appCtx: Context) : Renderer {
 
         private var carProgram = 0
@@ -349,17 +360,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             GLES20.glDepthMask(true)
             GLES20.glDisable(GLES20.GL_BLEND)
         }
-
-        private data class RawNodeMesh(
-            val pos: FloatArray,
-            val norm: FloatArray,
-            val uv: FloatArray,
-            val indices: IntArray,
-            val tx: Float,
-            val ty: Float,
-            val tz: Float,
-            val zSpan: Float
-        )
 
         private fun loadDirectGlb(assetPath: String) {
             try {

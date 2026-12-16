@@ -789,17 +789,23 @@ class Car3DPreviewView(ctx: Context) : FrameLayout(ctx) {
             ringPaint.color = Color.argb(120, Color.red(accent), Color.green(accent), Color.blue(accent))
             canvas.drawOval(RectF(cx - r * 1.05f, cy + h * 0.08f, cx + r * 1.05f, cy + h * 0.33f), ringPaint)
 
-            CarAvatarRenderer.drawCar(
+            val mesh = CarAvatarRenderer.getMesh(context, style)
+            CarAvatarRenderer.drawMesh3D(
                 canvas = canvas,
-                cx = cx,
-                cy = cy,
-                sizePx = min(w, h) * 0.80f,
-                yawDeg = yawDeg,
-                style = style,
+                mesh = mesh,
                 paintColor = paintColor,
+                centerX = cx,
+                centerY = cy,
+                scalePx = min(w, h) * 0.85f,
+                camPos = CarAvatarRenderer.Vec3(0f, 1.85f, -4.6f),
+                camTarget = CarAvatarRenderer.Vec3(0f, 0.35f, 0f),
+                yawDeg = yawDeg,
+                pitchDeg = 0f,
+                rollDeg = 0f,
                 isNight = true,
-                headlightsOn = AppConfig.getEffectiveHeadlightBeam(context) > 0,
-                tiltMode = true
+                isBraking = false,
+                drawHeadlightBeams = true,
+                headlightBeamLevel = AppConfig.getEffectiveHeadlightBeam(context)
             )
             postInvalidateOnAnimation()
         }
