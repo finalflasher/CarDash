@@ -424,6 +424,22 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
+        listOf(
+            R.id.btnSplit to R.drawable.ic_split,
+            R.id.btnMapOnly to R.drawable.ic_map,
+            R.id.btnMediaOnly to R.drawable.ic_media,
+            R.id.btnAllApps to R.drawable.ic_apps,
+            R.id.btnSpeedometer to R.drawable.ic_speedometer,
+            R.id.btnDockUpdate to R.drawable.ic_download,
+            R.id.btnSettings to R.drawable.ic_settings,
+            R.id.btnHideDock to R.drawable.ic_chevron_left,
+            R.id.edgePill to R.drawable.ic_chevron_right,
+            R.id.btnMiniPrev to R.drawable.ic_prev,
+            R.id.btnMiniPlayPause to R.drawable.ic_pause,
+            R.id.btnMiniNext to R.drawable.ic_next
+        ).forEach { (viewId, iconRes) ->
+            findViewById<ImageView>(viewId)?.let { VektorIcons.set(it, iconRes) }
+        }
         dockOpen = true
         edgePill.isVisible = false
         resetDockTimer()
@@ -439,7 +455,7 @@ class MainActivity : AppCompatActivity() {
         lastMiniPlaying = isPlaying
         lastMiniHasMedia = hasMedia
         if (titleChanged) miniPlayerTitle.text = title.ifBlank { "Now Playing" }
-        if (playChanged) btnMiniPlayPause.setImageResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
+        if (playChanged) VektorIcons.set(btnMiniPlayPause, if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
         refreshMiniPlayerVisibility()
     }
 
@@ -804,6 +820,7 @@ class MainActivity : AppCompatActivity() {
             syncCarDynamicStateToMap()
         }
         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
+        VektorIcons.refreshTree(rootFrame, this)
         AppConfig.applyLiveTextScale(rootFrame, this)
         AppConfig.applyLiveTextScale(activeSettingsDialogView, this)
     }
@@ -891,7 +908,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(10, 4, 10, 4)
         }
         val btnClose = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_close)
+            VektorIcons.set(this, R.drawable.ic_close)
             background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
             setColorFilter(p.textPrimary)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -1458,6 +1475,65 @@ class MainActivity : AppCompatActivity() {
                     sRow.addView(View(ctx), LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
                 }
                 styleCard.addView(sRow)
+            }
+
+            // Icon Family Presets (unified icon language across entire app)
+            val iconFamCard = addCard(rightPane, "Icon Family")
+            val curFam = AppConfig.getIconFamily(ctx)
+            IconFamily.entries.chunked(2).forEach { rowFams ->
+                val fRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                rowFams.forEach { fam ->
+                    val sel = fam == curFam
+                    val tile = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = AppConfig.roundedBg(
+                            ctx,
+                            if (sel) p.primary else p.surface,
+                            12,
+                            if (sel) 0 else p.outline
+                        )
+                        val padH = AppConfig.dp(ctx, 9, false)
+                        val padV = AppConfig.dp(ctx, 8, false)
+                        setPadding(padH, padV, padH, padV)
+                        setOnClickListener {
+                            AppConfig.setIconFamily(ctx, fam)
+                            applyGlobalAppearance()
+                            showSettingsDialog(0)
+                        }
+                    }
+                    val prevIcon = ImageView(ctx).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setImageDrawable(VektorIcons.drawableForFamily(R.drawable.ic_gps, fam))
+                        setColorFilter(if (sel) p.onPrimary else p.textPrimary)
+                    }
+                    val txtCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+                    txtCol.addView(TextView(ctx).apply {
+                        text = fam.label
+                        textSize = AppConfig.sp(ctx, 11.5f)
+                        typeface = tfBold
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                    })
+                    txtCol.addView(TextView(ctx).apply {
+                        text = fam.tagline
+                        textSize = AppConfig.sp(ctx, 9.5f)
+                        typeface = tf
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setTextColor(if (sel) p.onPrimary else p.textSecondary)
+                        alpha = if (sel) 0.88f else 1f
+                    })
+                    val icoSz = AppConfig.dp(ctx, 20, false)
+                    tile.addView(prevIcon, LinearLayout.LayoutParams(icoSz, icoSz).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+                    tile.addView(txtCol, LinearLayout.LayoutParams(0, -2, 1f))
+                    fRow.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+                }
+                if (rowFams.size == 1) {
+                    fRow.addView(View(ctx), LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+                }
+                iconFamCard.addView(fRow)
             }
 
             // UI Accent Colors (8 curated automotive accent swatches)
@@ -2067,7 +2143,7 @@ class MainActivity : AppCompatActivity() {
             typeface = tfBold
         }
         val btnClose = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_close)
+            VektorIcons.set(this, R.drawable.ic_close)
             background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18)
             setColorFilter(p.textPrimary)
             scaleType = ImageView.ScaleType.CENTER_INSIDE

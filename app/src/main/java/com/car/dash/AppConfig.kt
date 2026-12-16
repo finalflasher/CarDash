@@ -128,7 +128,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "5.6.0"
+    const val APP_VERSION = "5.7.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -245,13 +245,27 @@ object AppConfig {
         prefs(ctx).edit().putInt("ui_style_v1", style.id).apply()
     }
 
+    @Volatile private var cachedIconFamily: IconFamily? = null
+
+    fun getIconFamily(ctx: Context): IconFamily {
+        cachedIconFamily?.let { return it }
+        return IconFamily.fromId(prefs(ctx).getInt("icon_family_v1", IconFamily.MINIMAL_LINE.id)).also {
+            cachedIconFamily = it
+        }
+    }
+
+    fun setIconFamily(ctx: Context, family: IconFamily) {
+        cachedIconFamily = family
+        prefs(ctx).edit().putInt("icon_family_v1", family.id).apply()
+    }
+
     fun effectiveRadiusDp(ctx: Context, baseRadiusDp: Int): Int {
         if (baseRadiusDp <= 0) return 0
         return when (getUiStyle(ctx)) {
             UiStyle.WINDOWS_METRO -> 0
             UiStyle.OEM_SPORT -> (baseRadiusDp * 0.45f).roundToInt().coerceIn(3, 8)
-            UiStyle.MATERIAL_YOU -> (baseRadiusDp * 1.38f).roundToInt().coerceIn(baseRadiusDp, 28)
-            UiStyle.IOS_LIQUID_GLASS -> (baseRadiusDp * 1.28f).roundToInt().coerceIn(baseRadiusDp, 26)
+            UiStyle.MATERIAL_YOU -> (baseRadiusDp * 1.38f).roundToInt().coerceAtMost(maxOf(baseRadiusDp, 28))
+            UiStyle.IOS_LIQUID_GLASS -> (baseRadiusDp * 1.28f).roundToInt().coerceAtMost(maxOf(baseRadiusDp, 26))
             UiStyle.VEKTOR_MINIMAL -> baseRadiusDp
         }
     }
@@ -886,7 +900,7 @@ object AppConfig {
             })
         }
         val btnClose = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_close)
+            VektorIcons.set(this, R.drawable.ic_close)
             background = roundedBg(ctx, p.surfaceContainer, 12)
             setColorFilter(p.textSecondary)
             scaleType = ImageView.ScaleType.CENTER_INSIDE

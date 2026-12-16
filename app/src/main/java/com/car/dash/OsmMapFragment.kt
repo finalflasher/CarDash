@@ -800,7 +800,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             typeface = AppConfig.getTypeface(ctx, extraBold = true)
         }
         val btnCloseAddStop = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_close)
+            VektorIcons.set(this, R.drawable.ic_close)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setOnClickListener {
                 hideKeyboard(addStopInput)
@@ -1026,7 +1026,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         btnMapFullscreen = makeIconBtn(ctx, R.drawable.ic_fullscreen, "Toggle Map Fullscreen") {
             val full = (activity as? MainActivity)?.toggleMapFullscreen() ?: false
-            btnMapFullscreen.setImageResource(if (full) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+            VektorIcons.set(btnMapFullscreen, if (full) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
         }
 
         speedCamBanner = TextView(ctx).apply {
@@ -2063,7 +2063,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun makeIconBtn(ctx: Context, resId: Int, desc: String, onClick: () -> Unit): ImageButton {
         return ImageButton(ctx).apply {
-            setImageResource(resId)
+            VektorIcons.set(this, resId)
             contentDescription = desc
             scaleType = ImageView.ScaleType.FIT_CENTER
             val pad = AppConfig.dp(ctx, 8, false)
@@ -5377,7 +5377,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             VoiceGuidanceMode.ALERTS_ONLY -> R.drawable.ic_voice_alerts
             VoiceGuidanceMode.MUTED -> R.drawable.ic_voice_muted
         }
-        btnVoiceMode.setImageResource(iconRes)
+        VektorIcons.set(btnVoiceMode, iconRes)
         btnVoiceMode.background = if (mode == VoiceGuidanceMode.MUTED) {
             AppConfig.floatingSurfaceBg(ctx, p, 12)
         } else {
@@ -5872,7 +5872,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         setOnClickListener { onBack() }
                     }
                     backRow.addView(ImageView(ctx).apply {
-                        setImageResource(R.drawable.ic_chevron_left)
+                        VektorIcons.set(this, R.drawable.ic_chevron_left)
                         setColorFilter(p.textPrimary)
                     }, LinearLayout.LayoutParams(AppConfig.dp(ctx, 20, false), AppConfig.dp(ctx, 20, false)).apply {
                         marginEnd = AppConfig.dp(ctx, 6, false)
@@ -5908,7 +5908,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                             setOnClickListener { tile.onClick() }
                         }
                         card.addView(ImageView(ctx).apply {
-                            setImageResource(tile.iconRes)
+                            VektorIcons.set(this, tile.iconRes)
                             scaleType = ImageView.ScaleType.CENTER_INSIDE
                             setColorFilter(if (tile.highlightBg) p.onPrimary else tile.accentColor)
                             alpha = if (tile.highlightBg) 1f else 0.92f
@@ -6805,14 +6805,14 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val dark = AppConfig.isNightNow(ctx)
         if (::btnThemeToggle.isInitialized) {
-            btnThemeToggle.setImageResource(if (dark) R.drawable.ic_theme_moon else R.drawable.ic_theme_sun)
+            VektorIcons.set(btnThemeToggle, if (dark) R.drawable.ic_theme_moon else R.drawable.ic_theme_sun)
             btnThemeToggle.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
             btnThemeToggle.setColorFilter(p.textPrimary)
         }
         updateVoiceModeButton()
         if (::btnMapFullscreen.isInitialized) {
             val isFull = (activity as? MainActivity)?.isMapFullscreen() ?: false
-            btnMapFullscreen.setImageResource(if (isFull) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+            VektorIcons.set(btnMapFullscreen, if (isFull) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
             btnMapFullscreen.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
             btnMapFullscreen.setColorFilter(p.textPrimary)
         }

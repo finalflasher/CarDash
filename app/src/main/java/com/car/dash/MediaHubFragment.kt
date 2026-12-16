@@ -582,12 +582,12 @@ class MediaHubFragment : Fragment() {
                             musicTimeCur.text = lastSeekCurStr
                             musicTimeTotal.text = lastSeekTotStr
                         }
-                        if (iconChanged) btnMusicPlayPause.setImageResource(iconRes)
+                        if (iconChanged) VektorIcons.set(btnMusicPlayPause, iconRes)
                     } else if (musicSeek.progress != 0 || musicTimeCur.text != "0:00") {
                         musicSeek.progress = 0
                         musicTimeCur.text = "0:00"
                         musicTimeTotal.text = "--:--"
-                        btnMusicPlayPause.setImageResource(R.drawable.ic_media)
+                        VektorIcons.set(btnMusicPlayPause, R.drawable.ic_media)
                     }
                 }
                 if (compactPlayerCard.isVisible) {
@@ -597,7 +597,7 @@ class MediaHubFragment : Fragment() {
                         compactTimeCur.text = lastSeekCurStr
                         compactTimeTotal.text = lastSeekTotStr
                     }
-                    if (iconChanged) btnCompactPlayPause.setImageResource(iconRes)
+                    if (iconChanged) VektorIcons.set(btnCompactPlayPause, iconRes)
                 }
             }
             // Periodic 15-second shared auto-save across all formats of the active Kino movie
@@ -700,8 +700,8 @@ class MediaHubFragment : Fragment() {
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         val iconRes = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media
-                        if (::btnMusicPlayPause.isInitialized) btnMusicPlayPause.setImageResource(iconRes)
-                        if (::btnCompactPlayPause.isInitialized) btnCompactPlayPause.setImageResource(iconRes)
+                        if (::btnMusicPlayPause.isInitialized) VektorIcons.set(btnMusicPlayPause, iconRes)
+                        if (::btnCompactPlayPause.isInitialized) VektorIcons.set(btnCompactPlayPause, iconRes)
                         if (!isPlaying) saveCurrentResume()
                         notifyMiniPlayerState()
                     }
@@ -835,7 +835,7 @@ class MediaHubFragment : Fragment() {
             setPadding(AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 2, false))
         }
         searchIconBtn = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_search)
+            VektorIcons.set(this, R.drawable.ic_search)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = ColorDrawable(Color.TRANSPARENT)
             setOnClickListener {
@@ -879,7 +879,7 @@ class MediaHubFragment : Fragment() {
             })
         }
         micBtn = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_mic)
+            VektorIcons.set(this, R.drawable.ic_mic)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = ColorDrawable(Color.TRANSPARENT)
             minimumWidth = AppConfig.dp(ctx, 40, false)
@@ -1075,14 +1075,14 @@ class MediaHubFragment : Fragment() {
         videoTopRightRow.addView(btnAudioTrack, LinearLayout.LayoutParams(-2, -2))
 
         btnInPlayerFullscreen = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_fullscreen)
+            VektorIcons.set(this, R.drawable.ic_fullscreen)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = AppConfig.roundedBg(ctx, 0x88000000.toInt(), 12)
             setColorFilter(Color.WHITE)
             setOnClickListener { toggleFullscreen() }
         }
         btnCollapseVideo = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_close)
+            VektorIcons.set(this, R.drawable.ic_close)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             background = AppConfig.roundedBg(ctx, 0x88000000.toInt(), 12)
             setColorFilter(Color.WHITE)
@@ -1184,7 +1184,7 @@ class MediaHubFragment : Fragment() {
         }
         musicArt = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setImageResource(R.drawable.ic_music_note)
+            VektorIcons.set(this, R.drawable.ic_music_note)
             clipToOutline = true
         }
         musicTitle = TextView(ctx).apply {
@@ -1236,7 +1236,7 @@ class MediaHubFragment : Fragment() {
         val artSz = AppConfig.dp(ctx, 108)
         musicTopHeader.addView(musicArt, FrameLayout.LayoutParams(artSz, artSz, Gravity.CENTER_HORIZONTAL))
         btnCollapseMusic = ImageButton(ctx).apply {
-            setImageResource(R.drawable.ic_close)
+            VektorIcons.set(this, R.drawable.ic_close)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setOnClickListener { collapsePlayerPanel(stopVideo = false) }
         }
@@ -1474,7 +1474,7 @@ class MediaHubFragment : Fragment() {
         }
         compactArt = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setImageResource(R.drawable.ic_music_note)
+            VektorIcons.set(this, R.drawable.ic_music_note)
         }
         compactThumbSlot.addView(compactArt, FrameLayout.LayoutParams(-1, -1))
 
@@ -2341,7 +2341,7 @@ class MediaHubFragment : Fragment() {
             }
             val iv = ImageView(ctx).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                setImageResource(R.drawable.ic_media)
+                VektorIcons.set(this, R.drawable.ic_media)
             }
             val durPill = TextView(ctx).apply {
                 val lbl = YtExtractor.formatDurationShort(effMs).ifBlank { entry.durationLabel }
@@ -2668,7 +2668,7 @@ class MediaHubFragment : Fragment() {
 
     private fun makeMusicIcon(ctx: Context, resId: Int, onClick: () -> Unit): ImageButton {
         return ImageButton(ctx).apply {
-            setImageResource(resId)
+            VektorIcons.set(this, resId)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setOnClickListener { onClick() }
         }
@@ -3074,7 +3074,7 @@ class MediaHubFragment : Fragment() {
         val ctx = requireContext()
         compactTitle.text = shownEntry?.title.orEmpty().ifBlank { "Music Player" }
         if (::player.isInitialized) {
-            btnCompactPlayPause.setImageResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
+            VektorIcons.set(btnCompactPlayPause, if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_media)
         }
         val lp = compactThumbSlot.layoutParams as LinearLayout.LayoutParams
         if (wantVideo) {
@@ -3094,7 +3094,7 @@ class MediaHubFragment : Fragment() {
             } else if (!shownEntry?.thumbUrl.isNullOrBlank()) {
                 loadThumbIntoView(lifecycleScope, thumbCache, compactArt, shownEntry!!.thumbUrl)
             } else {
-                compactArt.setImageResource(R.drawable.ic_music_note)
+                VektorIcons.set(compactArt, R.drawable.ic_music_note)
             }
         }
     }
@@ -3481,7 +3481,7 @@ class MediaHubFragment : Fragment() {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
                 background = AppConfig.roundedBg(ctx, p.surface, 12)
-                setImageResource(R.drawable.ic_music_note)
+                VektorIcons.set(this, R.drawable.ic_music_note)
             }
             if (pl.thumbUrl.isNotBlank()) {
                 loadThumbIntoView(lifecycleScope, thumbCache, thumb, pl.thumbUrl)
@@ -4398,7 +4398,7 @@ class MediaHubFragment : Fragment() {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
                 background = AppConfig.roundedBg(ctx, 0xFF0F172A.toInt(), 8)
-                setImageResource(R.drawable.ic_media)
+                VektorIcons.set(this, R.drawable.ic_media)
             }
             loadThumbIntoView(lifecycleScope, thumbCache, thumb, part.thumbUrl)
 
@@ -4528,7 +4528,7 @@ class MediaHubFragment : Fragment() {
             }
             val iv = ImageView(ctx).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                setImageResource(R.drawable.ic_media)
+                VektorIcons.set(this, R.drawable.ic_media)
             }
             val badge = TextView(ctx).apply {
                 text = "▶ ${formatTimeMs(posMs)}"
@@ -4852,8 +4852,8 @@ class MediaHubFragment : Fragment() {
     private fun loadSquareAlbumArt(thumbUrl: String) {
         if (thumbUrl.isBlank()) {
             lastMusicArtBmp = null
-            musicArt.setImageResource(R.drawable.ic_music_note)
-            if (::compactArt.isInitialized) compactArt.setImageResource(R.drawable.ic_music_note)
+            VektorIcons.set(musicArt, R.drawable.ic_music_note)
+            if (::compactArt.isInitialized) VektorIcons.set(compactArt, R.drawable.ic_music_note)
             return
         }
         lifecycleScope.launch(Dispatchers.IO) {
@@ -5539,13 +5539,13 @@ class MediaHubFragment : Fragment() {
         isFullscreen = !isFullscreen
 
         if (isFullscreen) {
-            btnInPlayerFullscreen.setImageResource(R.drawable.ic_fullscreen_exit)
+            VektorIcons.set(btnInPlayerFullscreen, R.drawable.ic_fullscreen_exit)
             fsContainer.removeAllViews()
             fsContainer.addView(videoContainer, FrameLayout.LayoutParams(-1, -1))
             fsContainer.isVisible = true
             applyAdaptiveVideoResolutionCap(allowVariantReload = true)
         } else {
-            btnInPlayerFullscreen.setImageResource(R.drawable.ic_fullscreen)
+            VektorIcons.set(btnInPlayerFullscreen, R.drawable.ic_fullscreen)
             fsContainer.removeAllViews()
             fsContainer.isVisible = false
             val insertIdx = mediaRoot.indexOfChild(musicControlCard).coerceAtLeast(0)
@@ -5810,7 +5810,7 @@ class MediaHubFragment : Fragment() {
                 holder.thumb.tag = item.thumbUrl
                 holder.thumb.setImageBitmap(cachedBmp)
             } else {
-                holder.thumb.setImageResource(if (isMusic) R.drawable.ic_music_note else R.drawable.ic_media)
+                holder.VektorIcons.set(thumb, if (isMusic) R.drawable.ic_music_note else R.drawable.ic_media)
                 loadThumbIntoView(scope, thumbCache, holder.thumb, item.thumbUrl, maxDim = 280)
             }
 
