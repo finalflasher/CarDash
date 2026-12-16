@@ -902,6 +902,25 @@ class MainActivity : AppCompatActivity() {
             previewCard.addView(preview3D, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 132, false)))
 
             // 3D Garage Model Selector (18 Sketchfab 3D Models + 3D Arrow in clean 3-column grid)
+            val effectsCard = addCard(rightPane, "3D Car Effects & Motion")
+            addToggle(
+                effectsCard,
+                "Auto-Rotate 3D Car (Cockpit)",
+                AppConfig.isCockpitCarAutoRotate(ctx)
+            ) { on ->
+                AppConfig.setCockpitCarAutoRotate(ctx, on)
+                Toast.makeText(ctx, if (on) "Cockpit Auto-Rotate ON" else "Cockpit Auto-Rotate OFF", Toast.LENGTH_SHORT).show()
+            }
+            addToggle(
+                effectsCard,
+                "Exhaust Smoke Particles (When Moving)",
+                AppConfig.isExhaustSmokeEnabled(ctx)
+            ) { on ->
+                AppConfig.setExhaustSmokeEnabled(ctx, on)
+                mapFragment()?.syncExhaustSmokeSetting(on)
+                Toast.makeText(ctx, if (on) "Exhaust Smoke ON" else "Exhaust Smoke OFF", Toast.LENGTH_SHORT).show()
+            }
+
             val modelCard = addCard(rightPane, "3D Car Garage (${CarAvatarStyle.entries.size} Models)")
             val modelButtons = mutableListOf<Pair<CarAvatarStyle, Button>>()
             fun refreshModelBtns() {
@@ -1497,7 +1516,7 @@ class MainActivity : AppCompatActivity() {
             })
             addToggle(
                 musicFilterCard,
-                "Auto-Resume Last Media on Launch",
+                "Auto-Play Music / Media on Launch",
                 AppConfig.isAutoResumeEnabled(ctx)
             ) { on ->
                 AppConfig.setAutoResumeEnabled(ctx, on)

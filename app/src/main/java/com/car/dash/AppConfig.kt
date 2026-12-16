@@ -112,7 +112,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "4.9.1"
+    const val APP_VERSION = "5.0.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -1341,6 +1341,20 @@ object AppConfig {
 
     fun setCockpitUiScale(ctx: Context, scale: Float) {
         prefs(ctx).edit().putFloat("cockpit_ui_scale", scale.coerceIn(0.75f, 1.25f)).apply()
+    }
+
+    fun isCockpitCarAutoRotate(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("cockpit_car_auto_rotate", true)
+
+    fun setCockpitCarAutoRotate(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("cockpit_car_auto_rotate", enabled).apply()
+    }
+
+    fun isExhaustSmokeEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("exhaust_smoke_enabled", true)
+
+    fun setExhaustSmokeEnabled(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean("exhaust_smoke_enabled", enabled).apply()
     }
 
     fun getCockpitTextScale(ctx: Context): Float =

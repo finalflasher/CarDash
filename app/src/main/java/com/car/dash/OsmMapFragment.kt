@@ -250,7 +250,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     )
 
     private val cameraPresets = listOf(
-        CamPreset("Close", 19.8, 20.8, 60f),
+        CamPreset("Close", 20.4, 21.3, 60f),
         CamPreset("Medium", 18.5, 19.4, 50f),
         CamPreset("Far", 17.0, 17.9, 35f),
         CamPreset("Zoom Out", 15.6, 16.0, 0f)
@@ -375,6 +375,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             speedKmh = spd,
             braking = brk
         )
+    }
+
+    fun syncExhaustSmokeSetting(enabled: Boolean) {
+        webMapView?.evaluateJavascript("window.setExhaustSmokeEnabled && window.setExhaustSmokeEnabled($enabled);", null)
     }
 
     fun reloadCarAvatar() {
@@ -874,9 +878,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             text = "● From: Current Location (GPS)"
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            textSize = AppConfig.sp(ctx, 12f)
+            gravity = Gravity.CENTER_VERTICAL
+            textSize = AppConfig.sp(ctx, 13.5f)
             typeface = AppConfig.getTypeface(ctx, extraBold = true)
-            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false))
+            setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 10, false))
             setOnClickListener { showChooseOriginDialog() }
         }
         previewTitle = TextView(ctx).apply {
@@ -2483,7 +2488,17 @@ class OsmMapFragment : Fragment(), LocationListener {
                     // Bind all 16 Vektor JS bridge calls to 2D Canvas Engine
                     window.triggerResize = resize2D;
                     window.setCarMesh = function(b64, rgb, isStock) { state.carRgb = rgb || [56,189,248]; state.isStock = !!isStock; draw2D(); };
-                    window.setPerformanceMode = function(isPerf, z, p, lat, lon, bearing) {
+                    window.setExhaustSmokeEnabled = function(on) {
+                  exhaustSmokeEnabled = !!on;
+                  try { map.triggerRepaint(); } catch (e) {}
+                };
+                window.setCarSpeed = function(spd) {
+                  carSpeedKmh = (typeof spd === 'number' && isFinite(spd)) ? spd : 0;
+                  if (exhaustSmokeEnabled && carSpeedKmh > 2.0) {
+                    try { map.triggerRepaint(); } catch (e) {}
+                  }
+                };
+                window.setPerformanceMode = function(isPerf, z, p, lat, lon, bearing) {
                       state.is3D = !isPerf;
                       apply2D3DTilt();
                       if (typeof lat === 'number') { state.lat = lat; state.carLat = lat; }
@@ -2652,6 +2667,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let glbDirty = false;
                 let glbTexDirty = false;
                 let useDirectGlb = ${AppConfig.getCarAvatarStyle(ctx) == CarAvatarStyle.HYUNDAI_I20};
+                let exhaustSmokeEnabled = ${AppConfig.isExhaustSmokeEnabled(ctx)};
+                let carSpeedKmh = 0;
 
                 (function loadDirectGlbForMap() {
                   fetch('https://tiles.openfreemap.org/__vektor_local__/cars/i20.glb')
@@ -3078,7 +3095,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                     const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
                     const zoomNow = (typeof map.getZoom === 'function') ? map.getZoom() : 17.5;
-                    const roadScale = zoomNow > 18.0 ? Math.max(0.68, 1.0 - (zoomNow - 18.0) * 0.14) : 1.0;
+                    const roadScale = zoomNow >= 19.0 ? 1.52 : (zoomNow > 17.5 ? 1.15 + (zoomNow - 17.5) * 0.24 : 1.15);
                     const s = merc.meterInMercatorCoordinateUnits() * roadScale;
                     const rad = lastBearing * Math.PI / 180.0;
                     const cs = Math.cos(rad) * s;
@@ -3158,6 +3175,43 @@ class OsmMapFragment : Fragment(), LocationListener {
                       if (this.hasVao) gl.bindVertexArray(this.bodyVao);
                       else this.bindAttrs(gl, this.bodyVbo);
                       gl.drawArrays(gl.TRIANGLES, 0, carBodyVertCount);
+                    }
+
+                    if (exhaustSmokeEnabled && carSpeedKmh > 2.0 && this.shadowVbo) {
+                      const tSec = Date.now() * 0.001;
+                      const puffVerts = [];
+                      for (let pi = 0; pi < 5; pi++) {
+                        const phase = (tSec * (1.4 + Math.min(carSpeedKmh / 40.0, 2.0)) + pi * 0.2) % 1.0;
+                        const pz = -2.02 - phase * (1.8 + Math.min(carSpeedKmh / 35.0, 2.2));
+                        const py = 0.28 + phase * 0.58;
+                        const px = 0.52 + Math.sin(phase * 5.0 + pi) * 0.14;
+                        const r = 0.16 + phase * 0.42;
+                        const a = (1.0 - phase) * (1.0 - phase) * 0.55;
+                        const q = [
+                          [px - r, py, pz - r, -1, -1], [px + r, py, pz - r,  1, -1], [px + r, py, pz + r,  1,  1],
+                          [px - r, py, pz - r, -1, -1], [px + r, py, pz + r,  1,  1], [px - r, py, pz + r, -1,  1]
+                        ];
+                        for (const v of q) {
+                          puffVerts.push(v[0], v[1], v[2], v[3], 1.0, v[4], 0.78, 0.84, 0.92, a);
+                        }
+                      }
+                      if (puffVerts.length > 0) {
+                        if (!this.smokeVbo) this.smokeVbo = gl.createBuffer();
+                        gl.useProgram(this.program);
+                        gl.uniformMatrix4fv(this.uMvp, false, mvp32);
+                        gl.enable(gl.BLEND);
+                        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                        gl.depthMask(false);
+                        gl.uniform1f(this.uIsShadow, 1.0);
+                        gl.uniform1f(this.uAlpha, 0.52);
+                        if (this.hasVao) gl.bindVertexArray(null);
+                        gl.bindBuffer(gl.ARRAY_BUFFER, this.smokeVbo);
+                        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(puffVerts), gl.DYNAMIC_DRAW);
+                        this.bindAttrs(gl, this.smokeVbo);
+                        gl.drawArrays(gl.TRIANGLES, 0, puffVerts.length / 10);
+                        gl.depthMask(true);
+                        gl.disable(gl.BLEND);
+                      }
                     }
 
                     if (carHeadlightBeam > 0 && this.beamVbo) {
@@ -3548,7 +3602,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   stopMarkers = [];
                   map.triggerRepaint();
                 };
-                window.showRouteOverview = function(minLon, minLat, maxLon, maxLat, bottomPadPx, topPadPx) {
+                window.showRouteOverview = function(minLon, minLat, maxLon, maxLat, bottomFrac, topFrac) {
                   isOverviewLock = true;
                   userExploring = true;
                   applyTrafficOpacity(true);
@@ -3556,17 +3610,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                   try {
                     const spanLon = Math.max(Math.abs(maxLon - minLon), 0.004);
                     const spanLat = Math.max(Math.abs(maxLat - minLat), 0.004);
-                    const padLon = spanLon * 0.08;
-                    const padLat = spanLat * 0.08;
+                    const padLon = spanLon * 0.06;
+                    const padLat = spanLat * 0.06;
                     const vh = window.innerHeight || 720;
-                    const tPad = (typeof topPadPx === 'number' && topPadPx > 40) ? Math.min(topPadPx, Math.round(vh * 0.28)) : 84;
-                    const maxAllowB = Math.max(180, vh - tPad - 110);
-                    const bPad = (typeof bottomPadPx === 'number' && bottomPadPx > 60)
-                      ? Math.min(bottomPadPx, maxAllowB)
-                      : Math.min(340, maxAllowB);
+                    const tRaw = (typeof topFrac === 'number' && topFrac > 0 && topFrac < 0.45) ? Math.round(vh * topFrac) + 28 : 96;
+                    const bRaw = (typeof bottomFrac === 'number' && bottomFrac > 0.05 && bottomFrac < 0.85) ? Math.round(vh * bottomFrac) + 32 : Math.round(vh * 0.50);
+                    const tPad = Math.min(tRaw, Math.round(vh * 0.30));
+                    const bPad = Math.min(bRaw, Math.max(160, vh - tPad - 96));
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
-                      { padding: { top: tPad, bottom: bPad, left: 46, right: 60 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
+                      { padding: { top: tPad, bottom: bPad, left: 48, right: 64 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
                     );
                   } catch (e) {
                     map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 600 });
@@ -4085,14 +4138,15 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun updateOriginPillUi() {
         if (!isAdded || !::btnOriginPill.isInitialized) return
         val ctx = requireContext()
-        val p = AppConfig.getPalette(ctx)
         val label = customOriginName?.takeIf { it.isNotBlank() } ?: "Current Location (GPS)"
         btnOriginPill.text = "● From: $label"
-        btnOriginPill.setTextColor(if (customOriginPt != null) p.primary else p.textPrimary)
-        btnOriginPill.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+        btnOriginPill.setTextColor(Color.WHITE)
+        val pillFill = if (customOriginPt != null) 0xFF0A84FF.toInt() else 0xFF1D4ED8.toInt()
+        val pillStroke = if (customOriginPt != null) 0xFF93C5FD.toInt() else 0xFF60A5FA.toInt()
+        btnOriginPill.background = AppConfig.roundedBg(ctx, pillFill, 14, pillStroke)
         if (::btnSwapOriginDest.isInitialized) {
-            btnSwapOriginDest.setTextColor(p.textPrimary)
-            btnSwapOriginDest.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+            btnSwapOriginDest.setTextColor(Color.WHITE)
+            btnSwapOriginDest.background = AppConfig.roundedBg(ctx, 0xFF1E3A8A.toInt(), 14, 0xFF60A5FA.toInt())
         }
     }
 
@@ -4431,21 +4485,24 @@ class OsmMapFragment : Fragment(), LocationListener {
                     selectPreviewRoute(0)
                     val allPts = routes.flatMap { it.points } + origin + destPt
                     val b = computeBounds(allPts)
-                    previewCard.post {
-                        if (!isAdded) return@post
-                        val dens = resources.displayMetrics.density.coerceAtLeast(1f)
-                        val stackH = if (::bottomStackRef.isInitialized && bottomStackRef.height > 80) bottomStackRef.height
-                            else (previewCard.height.takeIf { it > 80 } ?: AppConfig.dp(requireContext(), 260, false)) + AppConfig.dp(requireContext(), 44, false)
-                        val topH = if (::searchBar.isInitialized && searchBar.bottom > 20) searchBar.bottom
-                            else AppConfig.dp(requireContext(), 64, false)
-                        val bottomPadCss = ((stackH / dens) + 26f).toInt().coerceIn(220, 520)
-                        val topPadCss = ((topH / dens) + 20f).toInt().coerceIn(72, 160)
+                    previewCard.postDelayed({
+                        if (!isAdded) return@postDelayed
+                        val mapH = (webMapView?.height ?: mapRoot.height).coerceAtLeast(300).toFloat()
+                        val topOcc = if (::searchBar.isInitialized && searchBar.bottom > 20) searchBar.bottom.toFloat()
+                            else AppConfig.dp(requireContext(), 64, false).toFloat()
+                        val botOcc = if (::bottomStackRef.isInitialized && bottomStackRef.height > 80) {
+                            (mapH - bottomStackRef.top.toFloat()).coerceAtLeast(bottomStackRef.height.toFloat())
+                        } else {
+                            (previewCard.height.takeIf { it > 80 } ?: AppConfig.dp(requireContext(), 280, false)).toFloat() + AppConfig.dp(requireContext(), 54, false)
+                        }
+                        val topFrac = (topOcc / mapH).coerceIn(0.08f, 0.30f)
+                        val bottomFrac = (botOcc / mapH).coerceIn(0.25f, 0.72f)
                         webMapView?.evaluateJavascript(
                             "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
-                                "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}, $bottomPadCss, $topPadCss);",
+                                "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}, $bottomFrac, $topFrac);",
                             null
                         )
-                    }
+                    }, 95L)
                 }
             } else {
                 val directKm = haversineKm(origin.latitude, origin.longitude, destPt.latitude, destPt.longitude)

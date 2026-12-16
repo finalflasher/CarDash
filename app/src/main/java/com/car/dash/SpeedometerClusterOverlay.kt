@@ -64,23 +64,25 @@ class SpeedometerClusterOverlay(
 
         cockpitTheme = AppConfig.getCockpitTheme(ctx)
 
-        // 1. Background twin-gauge & telemetry canvas
-        clusterView = SportCockpitCanvasView(ctx)
-        addView(clusterView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-
-        // 2. Center Native OpenGL ES 2.0 3D Car Stage (strictly centered between twin gauges, never overlaps left dock)
+        // 1. Full-screen Native OpenGL ES 2.0 3D Car + Beams + Exhaust Smoke BEHIND the gauges (zero side cutoff!)
         carStageContainer = FrameLayout(ctx).apply {
             clipChildren = false
             clipToPadding = false
         }
-        glCarView = GlCar3DView(ctx)
+        glCarView = GlCar3DView(ctx, zOrderOnTop = false, zOrderMediaOverlay = false).apply {
+            onCleanTap = { onCockpitInteract() }
+        }
         carStageContainer.addView(
             glCarView,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
+        addView(carStageContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-        // Wide borderless center 3D stage (no clipping window, no SWIPE 360° label)
-        addView(carStageContainer, LayoutParams(dp(460), dp(420), Gravity.CENTER))
+        // 2. Transparent twin-gauge & telemetry canvas rendered IN FRONT OF the 3D car & headlight beams
+        clusterView = SportCockpitCanvasView(ctx).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        addView(clusterView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         // Bottom car status & trip summary positioned cleanly BELOW the 3D car stage (above bottom telemetry deck)
         val carBottomStack = LinearLayout(ctx).apply {
@@ -239,7 +241,7 @@ class SpeedometerClusterOverlay(
 
         buildSettingsDrawer()
         syncCarVisuals()
-        clusterView.setOnClickListener { onCockpitInteract() }
+        // Touch swipes pass through transparent clusterView to glCarView; clean taps trigger onCockpitInteract()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -249,16 +251,14 @@ class SpeedometerClusterOverlay(
 
     private fun layoutCenterStage(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
-        val uiScale = AppConfig.getCockpitUiScale(ctx).coerceIn(0.75f, 1.25f)
-        val stageW = (w * 0.43f * uiScale).toInt().coerceIn(dp(280), (w * 0.47f).toInt())
-        val stageH = (h * 0.64f * uiScale).toInt().coerceIn(dp(240), (h * 0.70f).toInt())
         val lp = carStageContainer.layoutParams as LayoutParams
-        lp.width = stageW
-        lp.height = stageH
-        lp.gravity = Gravity.CENTER
-        lp.topMargin = 0
-        lp.bottomMargin = dp(48)
-        carStageContainer.layoutParams = lp
+        if (lp.width != LayoutParams.MATCH_PARENT || lp.height != LayoutParams.MATCH_PARENT) {
+            lp.width = LayoutParams.MATCH_PARENT
+            lp.height = LayoutParams.MATCH_PARENT
+            lp.topMargin = 0
+            lp.bottomMargin = 0
+            carStageContainer.layoutParams = lp
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -334,6 +334,57 @@ class SpeedometerClusterOverlay(
         settingsDrawerCard.addView(headRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
 
         // Theme Selector
+        addDrawerSection("3D CAR EFFECTS")
+        fun addDrawerToggle(label: String, initial: Boolean, onToggle: (Boolean) -> Unit) {
+            var state = initial
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(0xFF131A28.toInt())
+                    setStroke(1, 0x3364748B)
+                }
+            }
+            val tv = TextView(ctx).apply {
+                text = label
+                textSize = 12f
+                setTextColor(0xFFE2E8F0.toInt())
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            }
+            val pill = TextView(ctx).apply {
+                textSize = 11f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setPadding(dp(10), dp(3), dp(10), dp(3))
+            }
+            fun renderPill() {
+                pill.text = if (state) "ON" else "OFF"
+                pill.setTextColor(if (state) 0xFF05070C.toInt() else 0xFF94A3B8.toInt())
+                pill.background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(if (state) getAccentColor() else 0xFF1E293B.toInt())
+                }
+            }
+            renderPill()
+            row.setOnClickListener {
+                state = !state
+                renderPill()
+                onToggle(state)
+            }
+            row.addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(pill)
+            settingsDrawerCard.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        addDrawerToggle("Auto-Rotate 3D Car", AppConfig.isCockpitCarAutoRotate(ctx)) { on ->
+            AppConfig.setCockpitCarAutoRotate(ctx, on)
+            syncCarVisuals()
+        }
+        addDrawerToggle("Exhaust Smoke Particles", AppConfig.isExhaustSmokeEnabled(ctx)) { on ->
+            AppConfig.setExhaustSmokeEnabled(ctx, on)
+            syncCarVisuals()
+        }
+
         addDrawerSection("COCKPIT THEME")
         val themeRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -486,7 +537,9 @@ class SpeedometerClusterOverlay(
             braking = gForceVal < -0.25f,
             paintHex = if (paint.isStock) 0xFFCBD5E1.toInt() else paint.hex,
             accentHex = getAccentColor(),
-            currentSpeedKmh = targetSpeed
+            currentSpeedKmh = targetSpeed,
+            autoRotate = AppConfig.isCockpitCarAutoRotate(ctx),
+            exhaustSmoke = AppConfig.isExhaustSmokeEnabled(ctx)
         )
         when {
             beam >= 2 -> {
@@ -599,16 +652,7 @@ class SpeedometerClusterOverlay(
             val txtScale = AppConfig.getCockpitTextScale(ctx).coerceIn(0.75f, 1.35f)
             val accent = getAccentColor()
 
-            // 1. Clean Obsidian Studio Background with subtle radial depth
-            paint.style = Paint.Style.FILL
-            paint.shader = RadialGradient(
-                w * 0.5f, h * 0.48f, max(w, h) * 0.65f,
-                intArrayOf(0xFF0A0E18.toInt(), 0xFF0A0E18.toInt(), 0xFF05070C.toInt()),
-                floatArrayOf(0f, 0.55f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, 0f, w, h, paint)
-            paint.shader = null
+            // 1. Transparent foreground canvas so full-screen 3D car & headlight beams render freely behind both gauges
 
             // Subtle architectural horizon line behind center car stage
             paint.style = Paint.Style.STROKE

@@ -666,9 +666,7 @@ class Car3DPreviewView(ctx: Context) : FrameLayout(ctx) {
 
     private var style: CarAvatarStyle = AppConfig.getCarAvatarStyle(ctx)
     private var paintColor: CarPaintColor = AppConfig.getCarPaintColor(ctx)
-    private val glPreview: GlCar3DView = GlCar3DView(ctx).apply {
-        setZOrderOnTop(true)
-    }
+    private val glPreview: GlCar3DView = GlCar3DView(ctx, zOrderOnTop = true)
     private val canvasPreview: CanvasCarPreviewView = CanvasCarPreviewView(ctx)
 
     init {

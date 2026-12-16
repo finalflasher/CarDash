@@ -24,44 +24,69 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Vektor v4.9.0 Direct Multi-Mesh .GLB Native OpenGL ES 2.0 Renderer for Hyundai Elite i20.
- * - Loads `assets/cars/i20.glb` directly with ZERO conversion or decimation.
- * - Walks full glTF scene graph to extract car body + all 4 separate wheel objects with exact axle pivots.
- * - Spins all 4 wheels around their exact +X axle proportional to live `speedKmh` (forward rolling).
- * - Decodes embedded JPEG/PNG texture directly from the GLB with mipmaps + automotive clearcoat lighting.
- * - 1:1 natural touch swipe 360° rotation with inertia.
+ * Vektor v5.0.0 Full-Screen Direct Multi-Mesh .GLB Native OpenGL ES 2.0 Renderer for Hyundai Elite i20.
+ * - Renders behind Cockpit gauges (`zOrderOnTop = false, zOrderMediaOverlay = false`) with ZERO window clipping.
+ * - Walks full glTF scene graph for body + 4 separate wheel objects spinning in +X forward rolling direction.
+ * - Headlight beams aligned to exact swept-back i20 headlamp lens height (`yStart = 0.83f`) extending freely behind gauges.
+ * - Realistic 3D exhaust smoke puffs from rear tailpipe when moving (toggleable in Settings).
+ * - Optional auto-rotation toggle + 1:1 natural 360° touch swipe with inertia.
  */
-class GlCar3DView(context: Context) : GLSurfaceView(context) {
+class GlCar3DView(
+    context: Context,
+    zOrderOnTop: Boolean = false,
+    zOrderMediaOverlay: Boolean = false
+) : GLSurfaceView(context) {
 
     @Volatile var headlightLevel: Int = 0
     @Volatile var isBraking: Boolean = false
     @Volatile var paintColorHex: Int = 0xFFCBD5E1.toInt()
     @Volatile var accentColorHex: Int = 0xFF0A84FF.toInt()
     @Volatile var speedKmh: Float = 0f
+    @Volatile var autoRotateEnabled: Boolean = true
+    @Volatile var exhaustSmokeEnabled: Boolean = true
+
+    var onCleanTap: (() -> Unit)? = null
 
     @Volatile private var yawDeg: Float = 28f
     @Volatile private var yawVel: Float = 0f
     @Volatile private var isDragging: Boolean = false
     private var lastTouchX: Float = 0f
+    private var downTouchX: Float = 0f
+    private var totalDragDist: Float = 0f
 
     private val renderer: CarGlRenderer
 
     init {
         setEGLContextClientVersion(2)
         setEGLConfigChooser(8, 8, 8, 8, 16, 0)
-        holder.setFormat(PixelFormat.TRANSLUCENT)
-        setZOrderMediaOverlay(true)
+        if (zOrderOnTop || zOrderMediaOverlay) {
+            holder.setFormat(PixelFormat.TRANSLUCENT)
+            if (zOrderOnTop) setZOrderOnTop(true)
+            else setZOrderMediaOverlay(true)
+        } else {
+            holder.setFormat(PixelFormat.RGBA_8888)
+        }
         renderer = CarGlRenderer(context.applicationContext)
         setRenderer(renderer)
         renderMode = RENDERMODE_CONTINUOUSLY
     }
 
-    fun syncState(beamLevel: Int, braking: Boolean, paintHex: Int, accentHex: Int, currentSpeedKmh: Float = speedKmh) {
+    fun syncState(
+        beamLevel: Int,
+        braking: Boolean,
+        paintHex: Int,
+        accentHex: Int,
+        currentSpeedKmh: Float = speedKmh,
+        autoRotate: Boolean = autoRotateEnabled,
+        exhaustSmoke: Boolean = exhaustSmokeEnabled
+    ) {
         headlightLevel = beamLevel
         isBraking = braking
         paintColorHex = paintHex
         accentColorHex = accentHex
         speedKmh = currentSpeedKmh
+        autoRotateEnabled = autoRotate
+        exhaustSmokeEnabled = exhaustSmoke
     }
 
     fun resetAngle() {
@@ -75,13 +100,16 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                 isDragging = true
                 yawVel = 0f
                 lastTouchX = event.x
+                downTouchX = event.x
+                totalDragDist = 0f
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - lastTouchX
                 lastTouchX = event.x
-                val delta = dx * 0.55f
+                totalDragDist += abs(dx)
+                val delta = dx * 0.48f
                 yawDeg = (yawDeg + delta) % 360f
                 yawVel = delta * 0.78f
                 return true
@@ -89,6 +117,9 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 isDragging = false
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (event.actionMasked == MotionEvent.ACTION_UP && totalDragDist < 14f) {
+                    onCleanTap?.invoke()
+                }
                 return true
             }
         }
@@ -114,6 +145,19 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
         val zSpan: Float
     )
 
+    private data class SmokePuff(
+        var active: Boolean = false,
+        var x: Float = 0f,
+        var y: Float = 0f,
+        var z: Float = 0f,
+        var vx: Float = 0f,
+        var vy: Float = 0f,
+        var vz: Float = 0f,
+        var age: Float = 0f,
+        var maxAge: Float = 1.0f,
+        var baseRadius: Float = 0.14f
+    )
+
     private inner class CarGlRenderer(private val appCtx: Context) : Renderer {
 
         private var carProgram = 0
@@ -131,6 +175,13 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
         private var lowBeamVertCount = 0
         private var highBeamBuf: FloatBuffer? = null
         private var highBeamVertCount = 0
+
+        private val smokePuffs = Array(18) { SmokePuff() }
+        private val smokeScratch = FloatArray(18 * 6 * 6)
+        private val smokeBuf: FloatBuffer = ByteBuffer.allocateDirect(smokeScratch.size * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+        private var smokeSpawnAccum = 0f
+        private var smokeSeq = 0
 
         private val projMat = FloatArray(16)
         private val viewMat = FloatArray(16)
@@ -164,10 +215,11 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             if (width <= 0 || height <= 0) return
             GLES20.glViewport(0, 0, width, height)
             val aspect = width.toFloat() / height.toFloat()
-            Matrix.perspectiveM(projMat, 0, 33f, aspect, 0.25f, 45f)
+            val isWideFull = aspect > 1.35f
+            Matrix.perspectiveM(projMat, 0, if (isWideFull) 30f else 33f, aspect, 0.25f, 50f)
             Matrix.setLookAtM(
                 viewMat, 0,
-                0f, 2.25f, 7.35f,
+                0f, if (isWideFull) 2.55f else 2.20f, if (isWideFull) 8.95f else 7.15f,
                 0f, 0.56f, 0.0f,
                 0f, 1f, 0f
             )
@@ -184,16 +236,20 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                     yawVel *= 0.92f
                 } else {
                     yawVel = 0f
-                    yawDeg = (yawDeg + dt * 5.5f) % 360f
+                    if (autoRotateEnabled) {
+                        yawDeg = (yawDeg + dt * 5.5f) % 360f
+                    }
                 }
             }
 
-            // Real-world wheel spin: Elite i20 tire radius ~0.31m => deg/s = (kmh/3.6 / 0.31) * (180/PI)
+            // Real-world forward wheel spin: Elite i20 tire radius ~0.31m
             val spd = speedKmh
             if (spd > 0.3f) {
                 val degPerSec = (spd / 3.6f / 0.31f) * (180f / PI.toFloat())
                 wheelSpinDeg = (wheelSpinDeg + degPerSec * dt) % 360f
             }
+
+            updateExhaustSmoke(dt, spd)
 
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
@@ -205,10 +261,120 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             drawFloorDisc()
             drawCarAndWheels()
 
+            if (exhaustSmokeEnabled) {
+                drawExhaustSmoke()
+            }
+
             val beamLvl = headlightLevel
             if (beamLvl > 0) {
                 drawHeadlightBeams(beamLvl >= 2)
             }
+        }
+
+        private fun updateExhaustSmoke(dt: Float, spd: Float) {
+            if (exhaustSmokeEnabled && spd > 2.0f) {
+                val spawnRate = (4.5f + (spd / 12f)).coerceIn(4.5f, 16f)
+                smokeSpawnAccum += dt * spawnRate
+                while (smokeSpawnAccum >= 1f) {
+                    smokeSpawnAccum -= 1f
+                    val p = smokePuffs.firstOrNull { !it.active } ?: break
+                    smokeSeq++
+                    val jitterX = ((smokeSeq * 37 % 100) / 100f - 0.5f) * 0.14f
+                    val jitterY = ((smokeSeq * 53 % 100) / 100f - 0.5f) * 0.08f
+                    p.active = true
+                    p.x = 0.54f + jitterX * 0.4f
+                    p.y = 0.25f + jitterY * 0.4f
+                    p.z = -1.94f
+                    p.vx = jitterX * 0.9f
+                    p.vy = 0.36f + (smokeSeq % 5) * 0.06f
+                    p.vz = -(1.6f + (spd / 35f).coerceIn(0f, 2.8f))
+                    p.age = 0f
+                    p.maxAge = 0.85f + (smokeSeq % 4) * 0.14f
+                    p.baseRadius = 0.13f + (smokeSeq % 3) * 0.03f
+                }
+            }
+            for (p in smokePuffs) {
+                if (!p.active) continue
+                p.age += dt
+                if (p.age >= p.maxAge) {
+                    p.active = false
+                } else {
+                    p.x += p.vx * dt
+                    p.y += p.vy * dt
+                    p.z += p.vz * dt
+                    p.vz *= (1f - dt * 0.8f).coerceAtLeast(0.5f)
+                }
+            }
+        }
+
+        private fun drawExhaustSmoke() {
+            if (beamProgram == 0) return
+            var vCount = 0
+            var o = 0
+            // Camera-facing billboard right/up vectors in car-local space (undo yawDeg around Y)
+            val yawRad = Math.toRadians((-yawDeg).toDouble())
+            val rx = cos(yawRad).toFloat()
+            val rz = sin(yawRad).toFloat()
+
+            for (p in smokePuffs) {
+                if (!p.active) continue
+                val t = (p.age / p.maxAge).coerceIn(0f, 1f)
+                val r = p.baseRadius * (1.0f + t * 2.6f)
+                val alpha = (1f - t) * (1f - t) * 0.42f
+                val dx = rx * r
+                val dz = rz * r
+
+                fun putV(px: Float, py: Float, pz: Float, u: Float, v: Float, a: Float) {
+                    smokeScratch[o++] = px; smokeScratch[o++] = py; smokeScratch[o++] = pz
+                    smokeScratch[o++] = u; smokeScratch[o++] = v; smokeScratch[o++] = a
+                    vCount++
+                }
+                val x0 = p.x - dx; val z0 = p.z - dz
+                val x1 = p.x + dx; val z1 = p.z + dz
+                val y0 = p.y - r;  val y1 = p.y + r
+                putV(x0, y0, z0, -1f, -1f, alpha)
+                putV(x1, y0, z1,  1f, -1f, alpha)
+                putV(x1, y1, z1,  1f,  1f, alpha)
+                putV(x0, y0, z0, -1f, -1f, alpha)
+                putV(x1, y1, z1,  1f,  1f, alpha)
+                putV(x0, y1, z0, -1f,  1f, alpha)
+            }
+            if (vCount <= 0) return
+
+            smokeBuf.position(0)
+            smokeBuf.put(smokeScratch, 0, o)
+            smokeBuf.position(0)
+
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+
+            GLES20.glUseProgram(beamProgram)
+            val uMvp = GLES20.glGetUniformLocation(beamProgram, "uMvp")
+            val uColor = GLES20.glGetUniformLocation(beamProgram, "uColor")
+            val uAlpha = GLES20.glGetUniformLocation(beamProgram, "uAlpha")
+            val uMode = GLES20.glGetUniformLocation(beamProgram, "uMode")
+            val aPos = GLES20.glGetAttribLocation(beamProgram, "aPos")
+            val aData = GLES20.glGetAttribLocation(beamProgram, "aData")
+
+            GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMat, 0)
+            GLES20.glUniform3f(uColor, 0.78f, 0.83f, 0.90f)
+            GLES20.glUniform1f(uAlpha, 1.0f)
+            GLES20.glUniform1f(uMode, 2.0f)
+
+            smokeBuf.position(0)
+            GLES20.glEnableVertexAttribArray(aPos)
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 6 * 4, smokeBuf)
+            smokeBuf.position(3)
+            GLES20.glEnableVertexAttribArray(aData)
+            GLES20.glVertexAttribPointer(aData, 3, GLES20.GL_FLOAT, false, 6 * 4, smokeBuf)
+
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vCount)
+
+            GLES20.glDisableVertexAttribArray(aPos)
+            GLES20.glDisableVertexAttribArray(aData)
+            GLES20.glDepthMask(true)
+            GLES20.glDisable(GLES20.GL_BLEND)
         }
 
         private fun drawFloorDisc() {
@@ -304,10 +470,8 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                 GLES20.glUniform1f(uHasTex, 0.0f)
             }
 
-            // 1. Draw Car Body
             drawBufferWithMatrices(bodyBuf, bodyVertCount, mvpMat, modelMat, uMvp, uModel, aPos, aNorm, aUv)
 
-            // 2. Draw all 4 separate Wheel objects rotating forward (+X axis) around their exact axles
             for (i in 0 until wheelParts.size) {
                 val wp = wheelParts[i]
                 System.arraycopy(modelMat, 0, wheelModelMat, 0, 16)
@@ -367,11 +531,11 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                 val bytes = appCtx.assets.open(assetPath).use { it.readBytes() }
                 if (bytes.size < 28) return
                 val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                if (bb.int != 0x46546C67) return // "glTF"
-                bb.int // version
-                bb.int // total length
+                if (bb.int != 0x46546C67) return
+                bb.int
+                bb.int
                 val jsonLen = bb.int
-                bb.int // JSON chunk type
+                bb.int
                 val jsonStr = String(bytes, 20, jsonLen, Charsets.UTF_8)
                 val gltf = JSONObject(jsonStr)
 
@@ -476,7 +640,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                 }
                 if (collected.isEmpty()) return
 
-                // Compute global bounding box across body + all 4 wheels
                 var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
                 var minY = Float.MAX_VALUE
                 var minZ = Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
@@ -496,7 +659,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                 val totalLen = (maxZ - minZ).coerceAtLeast(0.01f)
                 val scale = 3.90f / totalLen
 
-                // Separate body meshes from wheel meshes (wheels are compact ~18% of car length)
                 val bodyMeshes = ArrayList<RawNodeMesh>()
                 val wheelMeshes = ArrayList<RawNodeMesh>()
                 if (collected.size == 1) {
@@ -507,7 +669,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                     }
                 }
 
-                // Pack combined body mesh in car-normalized space
                 val totalBodyIndices = bodyMeshes.sumOf { it.indices.size }
                 if (totalBodyIndices > 0) {
                     val interleaved = FloatArray(totalBodyIndices * 8)
@@ -533,7 +694,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                     bodyVertCount = totalBodyIndices
                 }
 
-                // Pack each wheel centered at its exact local axle pivot (0,0,0) with world normalized pivot
                 for (wm in wheelMeshes) {
                     val wArr = FloatArray(wm.indices.size * 8)
                     var o = 0
@@ -563,7 +723,6 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
                     )
                 }
 
-                // Decode embedded JPEG/PNG texture directly from GLB bufferView
                 val images = gltf.optJSONArray("images")
                 if (images != null && images.length() > 0) {
                     val imgObj = images.getJSONObject(0)
@@ -614,15 +773,16 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             floorVertCount = segs * 3
         }
 
+        // Raised to exact Hyundai Elite i20 headlamp lens height (yStart = 0.83f, zStart = 1.72f)
         private fun buildCylindricalBeams(isHigh: Boolean): FloatBuffer {
             val segs = 16
-            val length = if (isHigh) 3.4f else 2.2f
-            val startR = if (isHigh) 0.14f else 0.12f
-            val endR = if (isHigh) 0.72f else 0.52f
-            val yStart = 0.64f
-            val yEnd = if (isHigh) 0.42f else 0.18f
-            val zStart = 1.88f
-            val xOffsets = floatArrayOf(-0.62f, 0.62f)
+            val length = if (isHigh) 4.4f else 3.0f
+            val startR = if (isHigh) 0.13f else 0.11f
+            val endR = if (isHigh) 0.78f else 0.56f
+            val yStart = 0.83f
+            val yEnd = if (isHigh) 0.54f else 0.30f
+            val zStart = 1.72f
+            val xOffsets = floatArrayOf(-0.60f, 0.60f)
             val data = FloatArray(xOffsets.size * segs * 6 * 6)
             var o = 0
             for (hx in xOffsets) {
@@ -694,7 +854,7 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             varying vec2 vUv;
             void main() {
                 vec3 N = normalize(vNormW);
-                vec3 V = normalize(vec3(0.0, 2.25, 7.35) - vPosW);
+                vec3 V = normalize(vec3(0.0, 2.55, 8.95) - vPosW);
                 vec3 L1 = normalize(vec3(0.45, 0.85, 0.55));
                 vec3 L2 = normalize(vec3(-0.55, 0.45, -0.50));
                 float d1 = max(dot(N, L1), 0.0);
@@ -729,7 +889,11 @@ class GlCar3DView(context: Context) : GLSurfaceView(context) {
             uniform float uMode;
             varying vec3 vData;
             void main() {
-                if (uMode > 0.5) {
+                if (uMode > 1.5) {
+                    float d = length(vData.xy);
+                    float soft = (1.0 - smoothstep(0.05, 1.0, d));
+                    gl_FragColor = vec4(uColor, soft * soft * vData.z * uAlpha);
+                } else if (uMode > 0.5) {
                     float r = length(vData.xy);
                     float ring = smoothstep(0.92, 0.97, r) * (1.0 - smoothstep(0.97, 1.0, r));
                     float glow = (1.0 - smoothstep(0.0, 0.95, r)) * 0.14;
