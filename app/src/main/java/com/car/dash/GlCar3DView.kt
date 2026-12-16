@@ -269,6 +269,12 @@ class GlCar3DView(
             if (beamLvl > 0) {
                 drawHeadlightBeams(beamLvl >= 2)
             }
+            // Low-heat 30fps cap for 4 GB Android 9 headunit (reduces GPU thermal load by ~50%)
+            val frameMs = (System.nanoTime() - now) / 1_000_000L
+            val targetMs = if (isDragging || abs(yawVel) > 0.08f) 24L else 34L
+            if (frameMs < targetMs) {
+                try { Thread.sleep(targetMs - frameMs) } catch (_: InterruptedException) {}
+            }
         }
 
         private fun updateExhaustSmoke(dt: Float, spd: Float) {

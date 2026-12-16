@@ -2301,7 +2301,7 @@ class MediaHubFragment : Fragment() {
         } else {
             "Drive Picks$destPart (${activeNavEtaMin}m left)"
         }
-        driveFitLabel.setTextColor(if (isExactMode) 0xFF22C55E.toInt() else 0xFF38BDF8.toInt())
+        driveFitLabel.setTextColor(p.textSecondary)
         driveFitLabel.textSize = AppConfig.sp(ctx, 12f)
         driveFitLabel.typeface = tfBold
         driveFitRow.removeAllViews()
@@ -2313,7 +2313,7 @@ class MediaHubFragment : Fragment() {
         sorted.forEachIndexed { idx, (entry, effMs) ->
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, if (isExactMode) 0x6622C55E else 0x5538BDF8)
+                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
                 setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false))
                 setOnClickListener {
                     currentPlayingList = playList
@@ -2340,7 +2340,7 @@ class MediaHubFragment : Fragment() {
                 setTextColor(Color.WHITE)
                 textSize = 9.5f
                 typeface = tfBold
-                background = AppConfig.roundedBg(ctx, if (isExactMode) 0xDD15803D.toInt() else 0xCC0369A1.toInt(), 7)
+                background = AppConfig.roundedBg(ctx, 0xD90B1018.toInt(), 7, 0x33FFFFFF)
                 setPadding(AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 2, false))
             }
             thumbWrap.addView(iv, FrameLayout.LayoutParams(-1, -1))

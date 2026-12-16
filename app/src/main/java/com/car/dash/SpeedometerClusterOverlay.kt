@@ -384,6 +384,10 @@ class SpeedometerClusterOverlay(
             AppConfig.setExhaustSmokeEnabled(ctx, on)
             syncCarVisuals()
         }
+        addDrawerToggle("Transparent Gauges", AppConfig.isCockpitGaugesTransparent(ctx)) { on ->
+            AppConfig.setCockpitGaugesTransparent(ctx, on)
+            clusterView.invalidate()
+        }
 
         addDrawerSection("COCKPIT THEME")
         val themeRow = LinearLayout(ctx).apply {
@@ -872,16 +876,22 @@ class SpeedometerClusterOverlay(
         }
 
         private fun drawGaugeChassis(canvas: Canvas, cx: Float, cy: Float, r: Float, accent: Int) {
-            // Recessed dark metallic dial face
+            val isTransparent = AppConfig.isCockpitGaugesTransparent(ctx)
             paint.style = Paint.Style.FILL
+            paint.alpha = if (isTransparent) 78 else 255
             paint.shader = RadialGradient(
                 cx, cy - r * 0.18f, r * 1.05f,
-                intArrayOf(0xFF101829.toInt(), 0xFF080C15.toInt(), 0xFF05070C.toInt()),
+                if (isTransparent) {
+                    intArrayOf(0xFF101829.toInt(), 0xFF0A0E18.toInt(), 0xFF05070C.toInt())
+                } else {
+                    intArrayOf(0xFF101829.toInt(), 0xFF080C15.toInt(), 0xFF05070C.toInt())
+                },
                 floatArrayOf(0f, 0.72f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawCircle(cx, cy, r, paint)
             paint.shader = null
+            paint.alpha = 255
 
             // Brushed outer metallic bezel
             paint.style = Paint.Style.STROKE

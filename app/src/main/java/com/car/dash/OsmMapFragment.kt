@@ -3608,21 +3608,26 @@ class OsmMapFragment : Fragment(), LocationListener {
                   applyTrafficOpacity(true);
                   if (relockTimer) clearTimeout(relockTimer);
                   try {
-                    const spanLon = Math.max(Math.abs(maxLon - minLon), 0.004);
-                    const spanLat = Math.max(Math.abs(maxLat - minLat), 0.004);
-                    const padLon = spanLon * 0.06;
-                    const padLat = spanLat * 0.06;
+                    // CRITICAL: Clear persistent 28% chase-camera top padding first so fitBounds centers dead-middle in the empty area!
+                    try { map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }); } catch (e) {}
+                    const spanLon = Math.max(Math.abs(maxLon - minLon), 0.003);
+                    const spanLat = Math.max(Math.abs(maxLat - minLat), 0.003);
+                    const padLon = spanLon * 0.025;
+                    const padLat = spanLat * 0.025;
                     const vh = window.innerHeight || 720;
-                    const tRaw = (typeof topFrac === 'number' && topFrac > 0 && topFrac < 0.45) ? Math.round(vh * topFrac) + 28 : 96;
-                    const bRaw = (typeof bottomFrac === 'number' && bottomFrac > 0.05 && bottomFrac < 0.85) ? Math.round(vh * bottomFrac) + 32 : Math.round(vh * 0.50);
-                    const tPad = Math.min(tRaw, Math.round(vh * 0.30));
-                    const bPad = Math.min(bRaw, Math.max(160, vh - tPad - 96));
+                    const tPad = (typeof topFrac === 'number' && topFrac > 0 && topFrac < 0.40)
+                      ? Math.round(vh * topFrac) + 18
+                      : 78;
+                    const bRaw = (typeof bottomFrac === 'number' && bottomFrac > 0.10 && bottomFrac < 0.82)
+                      ? Math.round(vh * bottomFrac) + 18
+                      : Math.round(vh * 0.54);
+                    const bPad = Math.min(bRaw, Math.max(120, vh - tPad - 76));
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
-                      { padding: { top: tPad, bottom: bPad, left: 48, right: 64 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
+                      { padding: { top: tPad, bottom: bPad, left: 26, right: 44 }, pitch: 0, bearing: 0, maxZoom: 16.5, duration: 550 }
                     );
                   } catch (e) {
-                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 600 });
+                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 550 });
                   }
                   map.triggerRepaint();
                 };
@@ -4044,7 +4049,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             val box = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 14, if (selected) 0 else p.outline)
+                background = AppConfig.roundedBg(ctx, if (selected) p.surface else p.surfaceContainer, 14, if (selected) p.primary else p.outline)
                 setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false))
                 isClickable = true
                 isFocusable = true
@@ -4058,13 +4063,13 @@ class OsmMapFragment : Fragment(), LocationListener {
                 text = "${r.totalDurMin} min"
                 textSize = AppConfig.sp(ctx, 13f)
                 typeface = tfBold
-                setTextColor(if (selected) p.onPrimary else p.textPrimary)
+                setTextColor(p.textPrimary)
             }
             val tvTag = TextView(ctx).apply {
                 text = " • $tag"
                 textSize = AppConfig.sp(ctx, 10.5f)
                 typeface = tfBold
-                setTextColor(if (selected) p.onPrimary else p.primary)
+                setTextColor(if (selected) p.primary else p.textSecondary)
             }
             topLine.addView(tvTime)
             topLine.addView(tvTag)
@@ -4074,8 +4079,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 textSize = AppConfig.sp(ctx, 10.8f)
                 typeface = tfBold
                 setTextColor(
-                    if (selected) p.onPrimary
-                    else if (r.tollCount > 0) 0xFFFF9F0A.toInt() else 0xFF30D158.toInt()
+                    if (r.tollCount > 0) 0xFFD4A359.toInt() else p.textSecondary
                 )
             }
             val viaClean = r.summaryRoad.ifBlank { "Standard route" }
@@ -4085,7 +4089,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 typeface = tfReg
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-                setTextColor(if (selected) 0xE6FFFFFF.toInt() else p.textSecondary)
+                setTextColor(p.textSecondary)
             }
             box.addView(topLine)
             box.addView(tvDistToll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 2, false) })
@@ -4138,15 +4142,16 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun updateOriginPillUi() {
         if (!isAdded || !::btnOriginPill.isInitialized) return
         val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
         val label = customOriginName?.takeIf { it.isNotBlank() } ?: "Current Location (GPS)"
         btnOriginPill.text = "● From: $label"
-        btnOriginPill.setTextColor(Color.WHITE)
-        val pillFill = if (customOriginPt != null) 0xFF0A84FF.toInt() else 0xFF1D4ED8.toInt()
-        val pillStroke = if (customOriginPt != null) 0xFF93C5FD.toInt() else 0xFF60A5FA.toInt()
+        btnOriginPill.setTextColor(p.textPrimary)
+        val pillFill = if (customOriginPt != null) p.surface else p.surfaceContainer
+        val pillStroke = if (customOriginPt != null) p.primary else p.outline
         btnOriginPill.background = AppConfig.roundedBg(ctx, pillFill, 14, pillStroke)
         if (::btnSwapOriginDest.isInitialized) {
-            btnSwapOriginDest.setTextColor(Color.WHITE)
-            btnSwapOriginDest.background = AppConfig.roundedBg(ctx, 0xFF1E3A8A.toInt(), 14, 0xFF60A5FA.toInt())
+            btnSwapOriginDest.setTextColor(p.textPrimary)
+            btnSwapOriginDest.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
         }
     }
 
