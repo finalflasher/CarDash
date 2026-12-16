@@ -131,7 +131,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private lateinit var mapRoot: FrameLayout
     private var webMapView: WebView? = null
-    private var car3dOverlay: Car3DMapOverlayView? = null
+    private var cachedI20GlbBase64: String? = null
     private var usingZeroWebGlEngine: Boolean = false
     private lateinit var speedText: TextView
     private lateinit var unitText: TextView
@@ -155,7 +155,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var btnTrafficToggle: ImageButton
     private lateinit var btnViewMode: Button
     private lateinit var btnPinCam: ImageButton
-    private lateinit var btnThemeToggle: Button
+    private lateinit var btnThemeToggle: ImageButton
     private lateinit var speedCamBanner: TextView
     private lateinit var avgSpeedZonePill: TextView
     private lateinit var telemetryBar: LinearLayout
@@ -371,11 +371,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             "window.setCarHeadlights && window.setCarHeadlights($beam, $spd, $brk);",
             null
         )
-        car3dOverlay?.syncState(
-            is3D = !AppConfig.isMapPerformanceMode(requireContext()),
-            speedKmh = spd,
-            braking = brk
-        )
+
     }
 
     fun syncExhaustSmokeSetting(enabled: Boolean) {
@@ -383,35 +379,25 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     fun reloadCarAvatar() {
-        car3dOverlay?.reloadVehicle()
         if (!isAdded) return
         pushCarMeshToMap()
     }
 
-    private fun buildCarMeshJsPayload(): Triple<String, String, Boolean> {
-        val ctx = context ?: return Triple("", "229,57,53", true)
+    private fun buildCarMeshJsPayload(): Triple<Boolean, String, Boolean> {
+        val ctx = context ?: return Triple(true, "203,213,225", true)
         val style = AppConfig.getCarAvatarStyle(ctx)
         val paint = AppConfig.getCarPaintColor(ctx)
         val r = (paint.hex shr 16) and 0xFF
         val g = (paint.hex shr 8) and 0xFF
         val b = paint.hex and 0xFF
         val rgb = "$r,$g,$b"
-        val b64 = if (style.assetFile != null) {
-            try {
-                ctx.assets.open("cars/${style.assetFile}").use { inp ->
-                    Base64.encodeToString(inp.readBytes(), Base64.NO_WRAP)
-                }
-            } catch (_: Exception) {
-                ""
-            }
-        } else ""
-        return Triple(b64, rgb, paint.isStock)
+        return Triple(style == CarAvatarStyle.HYUNDAI_I20, rgb, paint.isStock)
     }
 
     private fun pushCarMeshToMap() {
         val wv = webMapView ?: return
-        val (b64, rgb, isStock) = buildCarMeshJsPayload()
-        wv.evaluateJavascript("window.setCarMesh && window.setCarMesh('$b64', [$rgb], $isStock);", null)
+        val (useGlb, rgb, isStock) = buildCarMeshJsPayload()
+        wv.evaluateJavascript("window.setCarMesh && window.setCarMesh($useGlb, [$rgb], $isStock);", null)
     }
 
     @SuppressLint("ClickableViewAccessibility", "SetJavaScriptEnabled")
@@ -471,7 +457,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                             else -> "application/octet-stream"
                         }
                         return try {
-                            val resp = android.webkit.WebResourceResponse(mime, "UTF-8", ctx.assets.open(assetRel))
+                            val enc = if (assetRel.endsWith(".glb")) null else "UTF-8"
+                            val resp = android.webkit.WebResourceResponse(mime, enc, ctx.assets.open(assetRel))
                             resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
                             resp
                         } catch (_: Exception) { null }
@@ -521,13 +508,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                     activity?.runOnUiThread {
                         if (!isAdded) return@runOnUiThread
                         usingZeroWebGlEngine = active
-                        car3dOverlay?.isVisible = active
-                        car3dOverlay?.syncState(
-                            is3D = !AppConfig.isMapPerformanceMode(requireContext()),
-                            speedKmh = currentSpeedKmh,
-                            braking = liveHardBraking
-                        )
                     }
+                }
+
+                @JavascriptInterface
+                fun getI20GlbBase64(): String {
+                    return cachedI20GlbBase64 ?: try {
+                        ctx.assets.open("cars/i20.glb").use {
+                            Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)
+                        }.also { cachedI20GlbBase64 = it }
+                    } catch (_: Exception) { "" }
                 }
 
                 @JavascriptInterface
@@ -560,13 +550,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
         mapRoot.addView(webMapView, FrameLayout.LayoutParams(-1, -1))
-        val overlay3d = Car3DMapOverlayView(ctx).apply {
-            visibility = View.GONE
-            isClickable = false
-            isFocusable = false
-        }
-        car3dOverlay = overlay3d
-        mapRoot.addView(overlay3d, FrameLayout.LayoutParams(-1, -1))
+
 
         pinPickerOverlay = FrameLayout(ctx).apply {
             visibility = View.GONE
@@ -1003,20 +987,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             showPinSpeedCameraDialog()
         }
 
-        btnThemeToggle = Button(ctx).apply {
-            text = if (AppConfig.isNightNow(ctx)) "☾" else "☀"
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                val nextMode = if (AppConfig.isNightNow(ctx)) ThemeMode.LIGHT else ThemeMode.DARK
-                AppConfig.setThemeMode(ctx, nextMode)
-                (activity as? MainActivity)?.applyGlobalAppearance()
-                Toast.makeText(ctx, if (nextMode == ThemeMode.LIGHT) "Day Theme" else "Night Theme", Toast.LENGTH_SHORT).show()
-            }
+        btnThemeToggle = makeIconBtn(
+            ctx,
+            if (AppConfig.isNightNow(ctx)) R.drawable.ic_theme_moon else R.drawable.ic_theme_sun,
+            "Toggle Day/Night Theme"
+        ) {
+            val nextMode = if (AppConfig.isNightNow(ctx)) ThemeMode.LIGHT else ThemeMode.DARK
+            AppConfig.setThemeMode(ctx, nextMode)
+            (activity as? MainActivity)?.applyGlobalAppearance()
+            Toast.makeText(ctx, if (nextMode == ThemeMode.LIGHT) "Day Theme" else "Night Theme", Toast.LENGTH_SHORT).show()
         }
 
         speedCamBanner = TextView(ctx).apply {
@@ -1247,7 +1226,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             "window.setPerformanceMode && window.setPerformanceMode($perf2D, $zoom, $pitch, $currentLat, $currentLon, $brg);",
             null
         )
-        car3dOverlay?.syncState(is3D = !perf2D, speedKmh = currentSpeedKmh, braking = liveHardBraking)
+
     }
 
     private fun updateViewModeChipStyle() {
@@ -2043,7 +2022,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         } else {
             "https://tiles.openfreemap.org/styles/liberty"
         }
-        val (carB64, carRgb, carIsStock) = buildCarMeshJsPayload()
+        val (carUseGlb, carRgb, carIsStock) = buildCarMeshJsPayload()
         val (initZoom, initPitchVal) = computeCameraParams(currentSpeedKmh)
         val initPitch = if (perfMode) 0.0 else initPitchVal.toDouble()
         val initMaxPitch = if (perfMode) 0 else 60
@@ -2213,8 +2192,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                       var reach = isHigh ? 118 : 66;
                       var spread = isHigh ? 34 : 22;
                       var grad = ctx.createLinearGradient(0, -14, 0, -14 - reach);
-                      grad.addColorStop(0, isHigh ? 'rgba(224,242,254,0.82)' : 'rgba(254,240,138,0.62)');
-                      grad.addColorStop(1, isHigh ? 'rgba(224,242,254,0)' : 'rgba(254,240,138,0)');
+                      grad.addColorStop(0, isHigh ? 'rgba(245,250,255,0.84)' : 'rgba(250,252,255,0.68)');
+                      grad.addColorStop(1, 'rgba(248,252,255,0)');
                       ctx.fillStyle = grad;
                       ctx.beginPath();
                       ctx.moveTo(-7, -14);
@@ -2259,7 +2238,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                     // Headlight lenses
                     if (state.beam > 0) {
-                      ctx.fillStyle = state.beam >= 2 ? '#e0f2fe' : '#fef08a';
+                      ctx.fillStyle = '#f8fafc';
                       ctx.beginPath(); ctx.arc(-6, -16, 2.6, 0, Math.PI * 2); ctx.fill();
                       ctx.beginPath(); ctx.arc(6, -16, 2.6, 0, Math.PI * 2); ctx.fill();
                     }
@@ -2689,9 +2668,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let carSpeedKmh = 0;
 
                 (function loadDirectGlbForMap() {
-                  fetch('https://tiles.openfreemap.org/__vektor_local__/cars/i20.glb')
-                    .then(r => r.arrayBuffer())
-                    .then(buf => {
+                  const parseGlbBuf = (buf) => {
                       const dv = new DataView(buf);
                       if (dv.getUint32(0, true) !== 0x46546C67) return;
                       const jsonLen = dv.getUint32(12, true);
@@ -2792,7 +2769,21 @@ class OsmMapFragment : Fragment(), LocationListener {
                         im.src = url;
                       }
                       try { map.triggerRepaint(); } catch (e) {}
-                    }).catch(() => {});
+                  };
+                  try {
+                    const b64 = (window.VektorMapBridge && window.VektorMapBridge.getI20GlbBase64) ? window.VektorMapBridge.getI20GlbBase64() : '';
+                    if (b64 && b64.length > 100) {
+                      const bin = atob(b64);
+                      const u8 = new Uint8Array(bin.length);
+                      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+                      parseGlbBuf(u8.buffer);
+                      return;
+                    }
+                  } catch (e) {}
+                  fetch('https://tiles.openfreemap.org/__vektor_local__/cars/i20.glb')
+                    .then(r => r.arrayBuffer())
+                    .then(parseGlbBuf)
+                    .catch(() => {});
                 })();
 
                 function mat4Mul64(a, b) {
@@ -2854,75 +2845,17 @@ class OsmMapFragment : Fragment(), LocationListener {
                   return { bodyData: out, bodyCount: tris.length * 3, shadowData: sh.data, shadowCount: sh.count };
                 }
 
-                function decodeVmeshBase64(b64, paintRgb, isStock) {
-                  if (!b64 || b64.length < 64) return buildArrowTriangles(paintRgb, isStock);
-                  try {
-                    const bin = atob(b64);
-                    const buf = new ArrayBuffer(bin.length);
-                    const u8 = new Uint8Array(buf);
-                    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-                    const dv = new DataView(buf);
-                    if (u8[0] !== 86 || u8[1] !== 77 || u8[2] !== 48 || u8[3] !== 49) {
-                      return buildArrowTriangles(paintRgb, isStock);
-                    }
-                    const vc = dv.getUint16(4, true);
-                    const tc = dv.getUint16(6, true);
-                    const halfW = dv.getFloat32(8, true) || 0.90;
-                    const halfL = dv.getFloat32(12, true) || 2.05;
-                    const scale = 3.2 / 32767.0;
-                    const vx = new Float32Array(vc), vy = new Float32Array(vc), vz = new Float32Array(vc);
-                    let off = 48;
-                    for (let i = 0; i < vc; i++) {
-                      vx[i] = dv.getInt16(off, true) * scale; off += 2;
-                      vy[i] = dv.getInt16(off, true) * scale + 0.05; off += 2;
-                      vz[i] = dv.getInt16(off, true) * scale; off += 2;
-                    }
-                    const out = new Float32Array(tc * 3 * 10);
-                    let o = 0;
-                    const pr = paintRgb[0] / 255, pg = paintRgb[1] / 255, pb = paintRgb[2] / 255;
-                    for (let t = 0; t < tc; t++) {
-                      const i0 = dv.getUint16(off, true);
-                      const i1 = dv.getUint16(off + 2, true);
-                      const i2 = dv.getUint16(off + 4, true);
-                      let r = u8[off + 6] / 255, g = u8[off + 7] / 255, b = u8[off + 8] / 255;
-                      const flags = u8[off + 9];
-                      off += 10;
-                      if ((flags & 2) !== 0 && !isStock) {
-                        const lum = 0.65 + 0.35 * (0.299*r + 0.587*g + 0.114*b);
-                        r = Math.min(1, pr * lum);
-                        g = Math.min(1, pg * lum);
-                        b = Math.min(1, pb * lum);
-                      }
-                      const emissive = (flags & 1) !== 0 ? 1.0 : 0.0;
-                      const x0 = vx[i0], y0 = vy[i0], z0 = vz[i0];
-                      const x1 = vx[i1], y1 = vy[i1], z1 = vz[i1];
-                      const x2 = vx[i2], y2 = vy[i2], z2 = vz[i2];
-                      const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
-                      const wx = x2 - x0, wy = y2 - y0, wz = z2 - z0;
-                      let nx = uy*wz - uz*wy, ny = uz*wx - ux*wz, nz = ux*wy - uy*wx;
-                      const nl = Math.hypot(nx, ny, nz) || 1;
-                      nx /= nl; ny /= nl; nz /= nl;
-                      out[o++]=x0; out[o++]=y0; out[o++]=z0; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
-                      out[o++]=x1; out[o++]=y1; out[o++]=z1; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
-                      out[o++]=x2; out[o++]=y2; out[o++]=z2; out[o++]=nx; out[o++]=ny; out[o++]=nz; out[o++]=r; out[o++]=g; out[o++]=b; out[o++]=emissive;
-                    }
-                    const sh = buildShadowQuad(halfW, halfL);
-                    return { bodyData: out, bodyCount: tc * 3, shadowData: sh.data, shadowCount: sh.count };
-                  } catch (e) {
-                    return buildArrowTriangles(paintRgb, isStock);
-                  }
-                }
-
-                window.setCarMesh = function(b64, paintRgb, isStock) {
-                  const res = decodeVmeshBase64(b64, paintRgb, isStock);
+                window.setCarMesh = function(useGlb, paintRgb, isStock) {
+                  useDirectGlb = !!useGlb;
+                  const res = buildArrowTriangles(paintRgb || [56,189,248], isStock);
                   carBodyData = res.bodyData;
                   carBodyVertCount = res.bodyCount;
                   carShadowData = res.shadowData;
                   carShadowVertCount = res.shadowCount;
                   carMeshDirty = true;
-                  map.triggerRepaint();
+                  try { map.triggerRepaint(); } catch (e) {}
                 };
-                window.setCarMesh('$carB64', [$carRgb], $carIsStock);
+                window.setCarMesh($carUseGlb, [$carRgb], $carIsStock);
 
                 const car3DLayer = {
                   id: 'vektor-car-3d',
@@ -3032,6 +2965,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       precision highp float;
                       uniform sampler2D u_tex;
                       uniform float u_has_tex;
+                      uniform float u_is_dark;
                       varying vec3 v_norm;
                       varying vec2 v_uv;
                       void main() {
@@ -3042,9 +2976,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                         float keyDiff = dot(n, keyDir) * 0.5 + 0.5;
                         float fillDiff = dot(n, fillDir) * 0.5 + 0.5;
                         vec3 halfV = normalize(keyDir + viewDir);
-                        float spec = pow(max(dot(n, halfV), 0.0), 36.0) * 0.30;
+                        float spec = pow(max(dot(n, halfV), 0.0), 34.0) * (u_is_dark > 0.5 ? 0.22 : 0.38);
                         vec3 base = (u_has_tex > 0.5) ? texture2D(u_tex, v_uv).rgb : vec3(0.78, 0.82, 0.88);
-                        vec3 lit = base * (0.58 + 0.34 * keyDiff + 0.16 * fillDiff) + vec3(spec);
+                        float amb = (u_is_dark > 0.5) ? 0.44 : 0.72;
+                        float expMult = (u_is_dark > 0.5) ? 0.84 : 1.18;
+                        vec3 lit = base * (amb + 0.34 * keyDiff + 0.16 * fillDiff) * expMult + vec3(spec);
                         gl_FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
                       }
                     `;
@@ -3055,6 +2991,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     this.gMvp = gl.getUniformLocation(this.glbProg, 'u_mvp');
                     this.gTex = gl.getUniformLocation(this.glbProg, 'u_tex');
                     this.gHasTex = gl.getUniformLocation(this.glbProg, 'u_has_tex');
+                    this.gIsDark = gl.getUniformLocation(this.glbProg, 'u_is_dark');
                     this.gPos = gl.getAttribLocation(this.glbProg, 'a_pos');
                     this.gNorm = gl.getAttribLocation(this.glbProg, 'a_norm');
                     this.gUv = gl.getAttribLocation(this.glbProg, 'a_uv');
@@ -3168,6 +3105,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       }
                       gl.useProgram(this.glbProg);
                       gl.uniformMatrix4fv(this.gMvp, false, mvp32);
+                      if (this.gIsDark) gl.uniform1f(this.gIsDark, currentDarkStyle ? 1.0 : 0.0);
                       if (this.glbTexObj) {
                         gl.activeTexture(gl.TEXTURE0);
                         gl.bindTexture(gl.TEXTURE_2D, this.glbTexObj);
@@ -3236,9 +3174,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                       const isHigh = carHeadlightBeam >= 2;
                       const is3D = (!perfMode2D && typeof map.getPitch === 'function' && map.getPitch() > 15);
                       const reach = isHigh ? 8.2 : 5.4;
-                      const br = isHigh ? 0.90 : 1.00;
-                      const bg = isHigh ? 0.97 : 0.95;
-                      const bb = isHigh ? 1.00 : 0.72;
+                      const br = isHigh ? 0.94 : 0.98;
+                      const bg = isHigh ? 0.98 : 0.99;
+                      const bb = 1.00;
                       const zFront = 1.62;
                       const verts = [];
                       const pushV = (x, y, z, along, edge) => {
@@ -6506,11 +6444,9 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val dark = AppConfig.isNightNow(ctx)
         if (::btnThemeToggle.isInitialized) {
-            btnThemeToggle.text = if (dark) "☾" else "☀"
-            btnThemeToggle.textSize = AppConfig.sp(ctx, 16f)
-            btnThemeToggle.typeface = tfBold
+            btnThemeToggle.setImageResource(if (dark) R.drawable.ic_theme_moon else R.drawable.ic_theme_sun)
             btnThemeToggle.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
-            btnThemeToggle.setTextColor(p.textPrimary)
+            btnThemeToggle.setColorFilter(p.textPrimary)
         }
         val pushRouteAfterTheme = if (lastTrafficRouteGeoJson.isNotBlank()) {
             "window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);"
@@ -6900,96 +6836,3 @@ class OsmMapFragment : Fragment(), LocationListener {
  * headlight cones, taillight/brake glow, and speed-based smoke/dust particles in both 3D Chase
  * and 2D Top-Down modes without needing WebGL2.
  */
-class Car3DMapOverlayView(ctx: Context) : View(ctx) {
-    private var style: CarAvatarStyle = AppConfig.getCarAvatarStyle(ctx)
-    private var paintColor: CarPaintColor = AppConfig.getCarPaintColor(ctx)
-    private var is3DMode: Boolean = !AppConfig.isMapPerformanceMode(ctx)
-    private var speedKmh: Int = 0
-    private var isBraking: Boolean = false
-
-    private data class DustPuff(var x: Float, var y: Float, var r: Float, var a: Float)
-    private val puffs = ArrayList<DustPuff>(20)
-    private val puffPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-
-    init {
-        CarAvatarRenderer.init(ctx)
-    }
-
-    fun reloadVehicle() {
-        style = AppConfig.getCarAvatarStyle(context)
-        paintColor = AppConfig.getCarPaintColor(context)
-        invalidate()
-    }
-
-    fun syncState(is3D: Boolean, speedKmh: Int, braking: Boolean) {
-        this.is3DMode = is3D
-        this.speedKmh = speedKmh
-        this.isBraking = braking
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 1f || h <= 1f) return
-
-        val cx = w * 0.5f
-        val cy = if (is3DMode) h * 0.62f else h * 0.50f
-        val scale = (minOf(w, h) * if (is3DMode) 0.145f else 0.115f).coerceIn(38f, 96f)
-        val night = AppConfig.isNightNow(context)
-        val beam = AppConfig.getEffectiveHeadlightBeam(context)
-
-        if (speedKmh > 10 && puffs.size < 18) {
-            puffs.add(
-                DustPuff(
-                    x = cx + (Math.random().toFloat() - 0.5f) * scale * 0.55f,
-                    y = cy + scale * 0.42f,
-                    r = scale * 0.08f,
-                    a = 0.42f
-                )
-            )
-        }
-        val iter = puffs.iterator()
-        while (iter.hasNext()) {
-            val pt = iter.next()
-            pt.y += 1.9f
-            pt.r += 0.45f
-            pt.a -= 0.025f
-            if (pt.a <= 0.02f) {
-                iter.remove()
-            } else {
-                puffPaint.color = Color.argb((pt.a * 255).toInt(), 203, 213, 225)
-                canvas.drawCircle(pt.x, pt.y, pt.r, puffPaint)
-            }
-        }
-
-        val camPos = if (is3DMode) {
-            CarAvatarRenderer.Vec3(0f, 5.4f, -11.2f)
-        } else {
-            CarAvatarRenderer.Vec3(0f, 14.0f, -1.2f)
-        }
-        CarAvatarRenderer.drawMesh3D(
-            canvas = canvas,
-            mesh = CarAvatarRenderer.getMesh(context, style),
-            paintColor = paintColor,
-            centerX = cx,
-            centerY = cy,
-            scalePx = scale,
-            camPos = camPos,
-            camTarget = CarAvatarRenderer.Vec3(0f, 0.35f, 0.25f),
-            yawDeg = 0f,
-            pitchDeg = 0f,
-            rollDeg = 0f,
-            isNight = night || beam > 0,
-            isBraking = isBraking,
-            drawHeadlightBeams = beam > 0,
-            focalMult = 5.4f,
-            headlightBeamLevel = beam
-        )
-
-        if (speedKmh > 10 || puffs.isNotEmpty()) {
-            postInvalidateOnAnimation()
-        }
-    }
-}

@@ -575,16 +575,17 @@ class SpeedometerClusterOverlay(
             currentSpeedKmh = targetSpeed,
             autoRotate = AppConfig.isCockpitCarAutoRotate(ctx),
             exhaustSmoke = AppConfig.isExhaustSmokeEnabled(ctx),
-            beamHeightOffset = AppConfig.getCockpitBeamOffset(ctx)
+            beamHeightOffset = AppConfig.getCockpitBeamOffset(ctx),
+            darkTheme = true
         )
         when {
             beam >= 2 -> {
                 carStatusChip.text = "HIGH BEAM ON"
-                carStatusChip.setTextColor(0xFF7DD3FC.toInt())
+                carStatusChip.setTextColor(0xFFFFFFFF.toInt())
             }
             beam == 1 -> {
                 carStatusChip.text = "HEADLIGHTS ON"
-                carStatusChip.setTextColor(0xFFFDE047.toInt())
+                carStatusChip.setTextColor(0xFFF1F5F9.toInt())
             }
             else -> {
                 carStatusChip.text = "DRL STANDBY"

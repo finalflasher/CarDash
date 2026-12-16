@@ -45,6 +45,7 @@ class GlCar3DView(
     @Volatile var autoRotateEnabled: Boolean = true
     @Volatile var exhaustSmokeEnabled: Boolean = true
     @Volatile var beamOffset: Int = 0
+    @Volatile var isDarkTheme: Boolean = true
 
     var onCleanTap: (() -> Unit)? = null
 
@@ -80,7 +81,8 @@ class GlCar3DView(
         currentSpeedKmh: Float = speedKmh,
         autoRotate: Boolean = autoRotateEnabled,
         exhaustSmoke: Boolean = exhaustSmokeEnabled,
-        beamHeightOffset: Int = beamOffset
+        beamHeightOffset: Int = beamOffset,
+        darkTheme: Boolean = isDarkTheme
     ) {
         headlightLevel = beamLevel
         isBraking = braking
@@ -90,6 +92,7 @@ class GlCar3DView(
         autoRotateEnabled = autoRotate
         exhaustSmokeEnabled = exhaustSmoke
         beamOffset = beamHeightOffset
+        isDarkTheme = darkTheme
     }
 
     fun resetAngle() {
@@ -469,11 +472,13 @@ class GlCar3DView(
             val uTex = GLES20.glGetUniformLocation(carProgram, "uTex")
             val uHasTex = GLES20.glGetUniformLocation(carProgram, "uHasTex")
             val uHeadlightOn = GLES20.glGetUniformLocation(carProgram, "uHeadlightLevel")
+            val uIsDark = GLES20.glGetUniformLocation(carProgram, "uIsDark")
             val aPos = GLES20.glGetAttribLocation(carProgram, "aPos")
             val aNorm = GLES20.glGetAttribLocation(carProgram, "aNorm")
             val aUv = GLES20.glGetAttribLocation(carProgram, "aUv")
 
             GLES20.glUniform1f(uHeadlightOn, headlightLevel.toFloat())
+            GLES20.glUniform1f(uIsDark, if (isDarkTheme) 1.0f else 0.0f)
             if (carTexId != 0) {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, carTexId)
@@ -516,11 +521,11 @@ class GlCar3DView(
 
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMat, 0)
             if (isHigh) {
-                GLES20.glUniform3f(uColor, 0.86f, 0.95f, 1.00f)
-                GLES20.glUniform1f(uAlpha, 0.34f)
+                GLES20.glUniform3f(uColor, 0.94f, 0.98f, 1.00f)
+                GLES20.glUniform1f(uAlpha, 0.38f)
             } else {
-                GLES20.glUniform3f(uColor, 1.00f, 0.94f, 0.74f)
-                GLES20.glUniform1f(uAlpha, 0.28f)
+                GLES20.glUniform3f(uColor, 0.97f, 0.99f, 1.00f)
+                GLES20.glUniform1f(uAlpha, 0.30f)
             }
             GLES20.glUniform1f(uMode, 0.0f)
             GLES20.glUniform1f(uBeamYOffset, beamOffset * 0.01f)
@@ -864,6 +869,7 @@ class GlCar3DView(
             uniform sampler2D uTex;
             uniform float uHasTex;
             uniform float uHeadlightLevel;
+            uniform float uIsDark;
             varying vec3 vNormW;
             varying vec3 vPosW;
             varying vec2 vUv;
@@ -878,10 +884,12 @@ class GlCar3DView(
 
                 vec3 base = (uHasTex > 0.5) ? texture2D(uTex, vUv).rgb : vec3(0.80, 0.84, 0.89);
                 vec3 H = normalize(L1 + V);
-                float spec = pow(max(dot(N, H), 0.0), 36.0) * 0.28;
-                float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.14;
+                float spec = pow(max(dot(N, H), 0.0), 36.0) * (uIsDark > 0.5 ? 0.24 : 0.36);
+                float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * (uIsDark > 0.5 ? 0.12 : 0.18);
+                float exposure = (uIsDark > 0.5) ? 0.86 : 1.15;
+                float amb = (uIsDark > 0.5) ? 0.38 : 0.56;
 
-                vec3 col = base * (0.44 + 0.34 * hemi + 0.50 * d1 + 0.16 * d2) + vec3(spec) + vec3(0.42, 0.68, 0.96) * rim;
+                vec3 col = base * (amb + 0.32 * hemi + 0.48 * d1 + 0.16 * d2) * exposure + vec3(spec) + vec3(0.55, 0.72, 0.96) * rim;
                 gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
             }
         """
