@@ -54,12 +54,26 @@ enum class VoiceGuidanceMode(val id: Int, val label: String) {
     }
 }
 
+enum class UiStyle(val id: Int, val label: String, val tagline: String) {
+    VEKTOR_MINIMAL(0, "Vektor Minimal", "Clean frosted automotive UI"),
+    MATERIAL_YOU(1, "Android Material", "Rounded pills & tonal surfaces"),
+    WINDOWS_METRO(2, "Windows 8 Metro", "Sharp flat geometric tiles"),
+    IOS_LIQUID_GLASS(3, "iOS Liquid Glass", "Translucent specular glass"),
+    OEM_SPORT(4, "OEM Sport", "Tight chamfered GT cluster");
+
+    companion object {
+        fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: VEKTOR_MINIMAL
+    }
+}
+
 enum class ColorPalette(val id: Int, val label: String, val swatchHex: Int) {
     COBALT_BLUE(0, "Cobalt Blue", 0xFF3B82F6.toInt()),
     EMERALD_MINT(1, "Emerald Mint", 0xFF10B981.toInt()),
     SUNSET_AMBER(2, "Sunset Amber", 0xFFF59E0B.toInt()),
     CRIMSON_GT(3, "Crimson GT", 0xFFEF4444.toInt()),
     VIOLET_DUSK(4, "Violet Dusk", 0xFF8B5CF6.toInt()),
+    OCEAN_CYAN(6, "Ocean Cyan", 0xFF06B6D4.toInt()),
+    NEON_ROSE(7, "Neon Rose", 0xFFEC4899.toInt()),
     OLED_MONO(5, "OLED Mono", 0xFFE2E8F0.toInt());
 
     companion object {
@@ -114,7 +128,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "5.5.1"
+    const val APP_VERSION = "5.6.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -136,6 +150,7 @@ object AppConfig {
     @Volatile private var cachedFontWeight: Int = -1
     @Volatile private var cachedThemeMode: ThemeMode? = null
     @Volatile private var cachedColorPalette: ColorPalette? = null
+    @Volatile private var cachedUiStyle: UiStyle? = null
     @Volatile private var cachedNightAutoMs: Long = 0L
     @Volatile private var cachedNightAutoVal: Boolean = true
     @Volatile private var cachedPaletteKey: Int = -1
@@ -215,6 +230,40 @@ object AppConfig {
         cachedColorPalette = palette
         cachedPaletteKey = -1
         prefs(ctx).edit().putInt("color_palette_v1", palette.id).apply()
+    }
+
+    fun getUiStyle(ctx: Context): UiStyle {
+        cachedUiStyle?.let { return it }
+        return UiStyle.fromId(prefs(ctx).getInt("ui_style_v1", UiStyle.VEKTOR_MINIMAL.id)).also {
+            cachedUiStyle = it
+        }
+    }
+
+    fun setUiStyle(ctx: Context, style: UiStyle) {
+        cachedUiStyle = style
+        cachedPaletteKey = -1
+        prefs(ctx).edit().putInt("ui_style_v1", style.id).apply()
+    }
+
+    fun effectiveRadiusDp(ctx: Context, baseRadiusDp: Int): Int {
+        if (baseRadiusDp <= 0) return 0
+        return when (getUiStyle(ctx)) {
+            UiStyle.WINDOWS_METRO -> 0
+            UiStyle.OEM_SPORT -> (baseRadiusDp * 0.45f).roundToInt().coerceIn(3, 8)
+            UiStyle.MATERIAL_YOU -> (baseRadiusDp * 1.38f).roundToInt().coerceIn(baseRadiusDp, 28)
+            UiStyle.IOS_LIQUID_GLASS -> (baseRadiusDp * 1.28f).roundToInt().coerceIn(baseRadiusDp, 26)
+            UiStyle.VEKTOR_MINIMAL -> baseRadiusDp
+        }
+    }
+
+    private fun blendColors(base: Int, tint: Int, ratio: Float): Int {
+        val r = ratio.coerceIn(0f, 1f)
+        val inv = 1f - r
+        val a = Color.alpha(base)
+        val red = (Color.red(base) * inv + Color.red(tint) * r).roundToInt().coerceIn(0, 255)
+        val grn = (Color.green(base) * inv + Color.green(tint) * r).roundToInt().coerceIn(0, 255)
+        val blu = (Color.blue(base) * inv + Color.blue(tint) * r).roundToInt().coerceIn(0, 255)
+        return Color.argb(a, red, grn, blu)
     }
 
     // Performance Mode (Default ON = 2D flat top-down map with zero tilt; OFF = 3D chase camera + 3D buildings)
@@ -579,24 +628,48 @@ object AppConfig {
     fun getPalette(ctx: Context): Palette {
         val dark = isNightNow(ctx)
         val cp = getColorPalette(ctx)
-        val key = (if (dark) 100 else 0) + cp.id
+        val style = getUiStyle(ctx)
+        val key = (if (dark) 1000 else 0) + style.id * 20 + cp.id
         cachedPaletteVal?.let { if (cachedPaletteKey == key) return it }
         val built = if (dark) {
             val isOled = (cp == ColorPalette.OLED_MONO)
-            val bgRoot = if (isOled) 0xFF000000.toInt() else 0xFF090B0E.toInt()
-            val surface = if (isOled) 0xFF0C0E12.toInt() else 0xFF12151B.toInt()
-            val surfaceContainer = if (isOled) 0xFF15181E.toInt() else 0xFF1B1F27.toInt()
-            // Minimal Modern Automotive Dark Palette
-            val textPrimary = 0xFFF8FAFC.toInt()
-            val textSecondary = 0xFF94A3B8.toInt()
-            val outline = if (isOled) 0x1AFFFFFF else 0x1EFFFFFF
             val (primary, onPrimary) = when (cp) {
                 ColorPalette.EMERALD_MINT -> 0xFF30D158.toInt() to 0xFF042312.toInt()
                 ColorPalette.SUNSET_AMBER -> 0xFFFF9F0A.toInt() to 0xFF241502.toInt()
                 ColorPalette.CRIMSON_GT -> 0xFFFF453A.toInt() to 0xFFFFFFFF.toInt()
                 ColorPalette.VIOLET_DUSK -> 0xFFBF5AF2.toInt() to 0xFFFFFFFF.toInt()
+                ColorPalette.OCEAN_CYAN -> 0xFF06B6D4.toInt() to 0xFF04222B.toInt()
+                ColorPalette.NEON_ROSE -> 0xFFEC4899.toInt() to 0xFFFFFFFF.toInt()
                 ColorPalette.OLED_MONO -> 0xFFFFFFFF.toInt() to 0xFF000000.toInt()
-                else -> 0xFF0A84FF.toInt() to 0xFFFFFFFF.toInt() // Apple System Blue
+                else -> 0xFF0A84FF.toInt() to 0xFFFFFFFF.toInt()
+            }
+            val bgRoot = when (style) {
+                UiStyle.WINDOWS_METRO -> 0xFF000000.toInt()
+                UiStyle.MATERIAL_YOU -> blendColors(0xFF0E1117.toInt(), primary, 0.06f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xFF070B12.toInt()
+                UiStyle.OEM_SPORT -> 0xFF06080C.toInt()
+                UiStyle.VEKTOR_MINIMAL -> if (isOled) 0xFF000000.toInt() else 0xFF090B0E.toInt()
+            }
+            val surface = when (style) {
+                UiStyle.WINDOWS_METRO -> 0xFF101010.toInt()
+                UiStyle.MATERIAL_YOU -> blendColors(0xFF151922.toInt(), primary, 0.09f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xCC141B26.toInt()
+                UiStyle.OEM_SPORT -> 0xFF10141C.toInt()
+                UiStyle.VEKTOR_MINIMAL -> if (isOled) 0xFF0C0E12.toInt() else 0xFF12151B.toInt()
+            }
+            val surfaceContainer = when (style) {
+                UiStyle.WINDOWS_METRO -> 0xFF1C1C1C.toInt()
+                UiStyle.MATERIAL_YOU -> blendColors(0xFF1E2430.toInt(), primary, 0.13f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xBA1E2838.toInt()
+                UiStyle.OEM_SPORT -> 0xFF181E2A.toInt()
+                UiStyle.VEKTOR_MINIMAL -> if (isOled) 0xFF15181E.toInt() else 0xFF1B1F27.toInt()
+            }
+            val outline = when (style) {
+                UiStyle.WINDOWS_METRO -> 0x3AFFFFFF
+                UiStyle.MATERIAL_YOU -> blendColors(0x22FFFFFF, primary, 0.25f)
+                UiStyle.IOS_LIQUID_GLASS -> 0x40FFFFFF
+                UiStyle.OEM_SPORT -> blendColors(0x28FFFFFF, primary, 0.35f)
+                UiStyle.VEKTOR_MINIMAL -> if (isOled) 0x1AFFFFFF else 0x1EFFFFFF
             }
             Palette(
                 isDark = true,
@@ -605,30 +678,59 @@ object AppConfig {
                 surfaceContainer = surfaceContainer,
                 primary = primary,
                 onPrimary = onPrimary,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
+                textPrimary = 0xFFF8FAFC.toInt(),
+                textSecondary = 0xFF94A3B8.toInt(),
                 outline = outline
             )
         } else {
-            // Apple iOS 26 / CarPlay Ultra Semantic Light Palette
             val primary = when (cp) {
-                ColorPalette.EMERALD_MINT -> 0xFF34C759.toInt()
-                ColorPalette.SUNSET_AMBER -> 0xFFFF9500.toInt()
-                ColorPalette.CRIMSON_GT -> 0xFFFF3B30.toInt()
-                ColorPalette.VIOLET_DUSK -> 0xFFAF52DE.toInt()
+                ColorPalette.EMERALD_MINT -> 0xFF16A34A.toInt()
+                ColorPalette.SUNSET_AMBER -> 0xFFD97706.toInt()
+                ColorPalette.CRIMSON_GT -> 0xFFDC2626.toInt()
+                ColorPalette.VIOLET_DUSK -> 0xFF9333EA.toInt()
+                ColorPalette.OCEAN_CYAN -> 0xFF0891B2.toInt()
+                ColorPalette.NEON_ROSE -> 0xFFDB2777.toInt()
                 ColorPalette.OLED_MONO -> 0xFF1C1C1E.toInt()
-                else -> 0xFF007AFF.toInt() // Apple System Blue
+                else -> 0xFF007AFF.toInt()
+            }
+            val bgRoot = when (style) {
+                UiStyle.WINDOWS_METRO -> 0xFFEEEEEE.toInt()
+                UiStyle.MATERIAL_YOU -> blendColors(0xFFF4F6FA.toInt(), primary, 0.06f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xFFEAF0F8.toInt()
+                UiStyle.OEM_SPORT -> 0xFFEDF0F5.toInt()
+                UiStyle.VEKTOR_MINIMAL -> 0xFFF4F6F9.toInt()
+            }
+            val surface = when (style) {
+                UiStyle.WINDOWS_METRO -> 0xFFFFFFFF.toInt()
+                UiStyle.MATERIAL_YOU -> blendColors(0xFFFFFFFF.toInt(), primary, 0.04f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xDEFFFFFF.toInt()
+                UiStyle.OEM_SPORT -> 0xFFF8FAFC.toInt()
+                UiStyle.VEKTOR_MINIMAL -> 0xFFFFFFFF.toInt()
+            }
+            val surfaceContainer = when (style) {
+                UiStyle.WINDOWS_METRO -> 0xFFE2E2E2.toInt()
+                UiStyle.MATERIAL_YOU -> blendColors(0xFFEAEFF7.toInt(), primary, 0.11f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xCCE8EFFA.toInt()
+                UiStyle.OEM_SPORT -> 0xFFE4E9F2.toInt()
+                UiStyle.VEKTOR_MINIMAL -> 0xFFEBEFF5.toInt()
+            }
+            val outline = when (style) {
+                UiStyle.WINDOWS_METRO -> 0x36000000
+                UiStyle.MATERIAL_YOU -> blendColors(0x180F172A, primary, 0.25f)
+                UiStyle.IOS_LIQUID_GLASS -> 0x55FFFFFF
+                UiStyle.OEM_SPORT -> blendColors(0x220F172A, primary, 0.30f)
+                UiStyle.VEKTOR_MINIMAL -> 0x160F172A
             }
             Palette(
                 isDark = false,
-                bgRoot = 0xFFF4F6F9.toInt(),
-                surface = 0xFFFFFFFF.toInt(),
-                surfaceContainer = 0xFFEBEFF5.toInt(),
+                bgRoot = bgRoot,
+                surface = surface,
+                surfaceContainer = surfaceContainer,
                 primary = primary,
                 onPrimary = Color.WHITE,
                 textPrimary = 0xFF0F172A.toInt(),
                 textSecondary = 0xFF64748B.toInt(),
-                outline = 0x160F172A
+                outline = outline
             )
         }
         cachedPaletteVal = built
@@ -637,33 +739,71 @@ object AppConfig {
     }
 
     fun roundedBg(ctx: Context, color: Int, radiusDp: Int, strokeColor: Int = 0): GradientDrawable {
+        val style = getUiStyle(ctx)
+        val effR = effectiveRadiusDp(ctx, radiusDp)
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(color)
-            cornerRadius = dp(ctx, radiusDp, applyUiScale = false).toFloat()
-            if (strokeColor != 0) setStroke(dp(ctx, 1, false), strokeColor)
+            cornerRadius = dp(ctx, effR, applyUiScale = false).toFloat()
+            val effStroke = when {
+                strokeColor != 0 -> strokeColor
+                style == UiStyle.IOS_LIQUID_GLASS -> 0x26FFFFFF
+                style == UiStyle.WINDOWS_METRO -> 0x22FFFFFF
+                else -> 0
+            }
+            if (effStroke != 0) setStroke(dp(ctx, 1, false).coerceAtLeast(1), effStroke)
         }
     }
 
     fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 18): Drawable {
-        val topCol = if (p.isDark) 0xFF171A21.toInt() else 0xFFFFFFFF.toInt()
-        val botCol = if (p.isDark) 0xFF12151B.toInt() else 0xFFF8FAFC.toInt()
+        val style = getUiStyle(ctx)
+        val effR = effectiveRadiusDp(ctx, radiusDp)
+        val strokePx = dp(ctx, if (style == UiStyle.WINDOWS_METRO || style == UiStyle.IOS_LIQUID_GLASS) 1 else 1, false).coerceAtLeast(1)
+        if (style == UiStyle.WINDOWS_METRO) {
+            return GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(p.surface)
+                cornerRadius = 0f
+                setStroke(strokePx, p.outline)
+            }
+        }
+        val (topCol, botCol) = when (style) {
+            UiStyle.IOS_LIQUID_GLASS -> if (p.isDark) 0xD41B2536.toInt() to 0xBC101622.toInt() else 0xECFFFFFF.toInt() to 0xD4E8F1FC.toInt()
+            UiStyle.MATERIAL_YOU -> p.surface to blendColors(p.surface, p.primary, if (p.isDark) 0.06f else 0.04f)
+            UiStyle.OEM_SPORT -> if (p.isDark) 0xFF141923.toInt() to 0xFF0C1017.toInt() else 0xFFFFFFFF.toInt() to 0xFFEEF2F7.toInt()
+            else -> if (p.isDark) 0xFF171A21.toInt() to 0xFF12151B.toInt() else 0xFFFFFFFF.toInt() to 0xFFF8FAFC.toInt()
+        }
         return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topCol, botCol)).apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(ctx, radiusDp, applyUiScale = false).toFloat()
-            setStroke(dp(ctx, 1, false).coerceAtLeast(1), p.outline)
+            cornerRadius = dp(ctx, effR, applyUiScale = false).toFloat()
+            setStroke(strokePx, p.outline)
         }
     }
 
-    // Minimal frosted glass floating control material
+    // Floating control material adapted to active UI Style
     fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 20): Drawable {
-        val topCol = if (p.isDark) 0xE6181B22.toInt() else 0xF5FFFFFF.toInt()
-        val botCol = if (p.isDark) 0xDC11141A.toInt() else 0xECF4F7FB.toInt()
-        val rimCol = if (p.isDark) 0x24FFFFFF else 0x1A0F172A
+        val style = getUiStyle(ctx)
+        val effR = effectiveRadiusDp(ctx, radiusDp)
+        val strokePx = dp(ctx, 1, false).coerceAtLeast(1)
+        if (style == UiStyle.WINDOWS_METRO) {
+            return GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(if (p.isDark) 0xF2121212.toInt() else 0xF8FFFFFF.toInt())
+                cornerRadius = 0f
+                setStroke(strokePx, p.outline)
+            }
+        }
+        val (topCol, botCol, rimCol) = when (style) {
+            UiStyle.IOS_LIQUID_GLASS -> if (p.isDark) Triple(0xB8243248.toInt(), 0xA8131B2A.toInt(), 0x52FFFFFF) else Triple(0xDEFFFFFF.toInt(), 0xC6E6EFFA.toInt(), 0x70FFFFFF)
+            UiStyle.MATERIAL_YOU -> if (p.isDark) Triple(blendColors(0xEE1A202C.toInt(), p.primary, 0.12f), blendColors(0xE6141923.toInt(), p.primary, 0.10f), p.outline)
+                else Triple(blendColors(0xF8FFFFFF.toInt(), p.primary, 0.05f), blendColors(0xF0EEF3FA.toInt(), p.primary, 0.08f), p.outline)
+            UiStyle.OEM_SPORT -> if (p.isDark) Triple(0xEE161C28.toInt(), 0xE60D1119.toInt(), p.outline) else Triple(0xF8FFFFFF.toInt(), 0xF0E8EEF6.toInt(), p.outline)
+            else -> if (p.isDark) Triple(0xE6181B22.toInt(), 0xDC11141A.toInt(), 0x24FFFFFF) else Triple(0xF5FFFFFF.toInt(), 0xECF4F7FB.toInt(), 0x1A0F172A)
+        }
         return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topCol, botCol)).apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(ctx, radiusDp, applyUiScale = false).toFloat()
-            setStroke(dp(ctx, 1, false).coerceAtLeast(1), rimCol)
+            cornerRadius = dp(ctx, effR, applyUiScale = false).toFloat()
+            setStroke(strokePx, rimCol)
         }
     }
 

@@ -2065,8 +2065,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         return ImageButton(ctx).apply {
             setImageResource(resId)
             contentDescription = desc
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 7, false))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            val pad = AppConfig.dp(ctx, 8, false)
+            setPadding(pad, pad, pad, pad)
             setOnClickListener { onClick() }
         }
     }
@@ -5860,7 +5861,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         AppConfig.showMinimalDialog(ctx, "Pin Road Alert", "$activeTotal active on map", widthFrac = 0.54f) { dlg, body ->
             val gap = AppConfig.dp(ctx, 8, false)
             val tileH = AppConfig.dp(ctx, 94, false)
-            val iconSz = AppConfig.dp(ctx, 28, false)
+            val iconSz = (AppConfig.dp(ctx, 22, false) * AppConfig.getIconScale(ctx).coerceIn(0.85f, 1.35f)).toInt()
 
             fun renderTileGrid(tiles: List<PinTile>, cols: Int, backTitle: String?, onBack: (() -> Unit)?) {
                 body.removeAllViews()
@@ -5910,6 +5911,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                             setImageResource(tile.iconRes)
                             scaleType = ImageView.ScaleType.CENTER_INSIDE
                             setColorFilter(if (tile.highlightBg) p.onPrimary else tile.accentColor)
+                            alpha = if (tile.highlightBg) 1f else 0.92f
                         }, LinearLayout.LayoutParams(iconSz, iconSz).apply {
                             bottomMargin = AppConfig.dp(ctx, 7, false)
                         })
@@ -5945,39 +5947,39 @@ class OsmMapFragment : Fragment(), LocationListener {
             fun showRootGrid() {
                 val avgActive = manualAvgZoneLimitKmh > 0
                 val rootTiles = listOf(
-                    PinTile("Cameras", "Speed • RLVD • Post", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                    PinTile("Cameras", "Speed • RLVD • Post", R.drawable.ic_camera_radar, p.textPrimary) {
                         val camTiles = listOf(
-                            PinTile("50 km/h", "Speed Cam", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                            PinTile("50 km/h", "Speed Cam", R.drawable.ic_camera_radar, p.textPrimary) {
                                 SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, 50, "Custom 50 km/h Cam")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned 50 km/h Speed Camera", Toast.LENGTH_SHORT).show()
                                 dlg.dismiss()
                             },
-                            PinTile("60 km/h", "Speed Cam", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                            PinTile("60 km/h", "Speed Cam", R.drawable.ic_camera_radar, p.textPrimary) {
                                 SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, 60, "Custom 60 km/h Cam")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned 60 km/h Speed Camera", Toast.LENGTH_SHORT).show()
                                 dlg.dismiss()
                             },
-                            PinTile("80 km/h", "Speed Cam", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                            PinTile("80 km/h", "Speed Cam", R.drawable.ic_camera_radar, p.textPrimary) {
                                 SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, 80, "Custom 80 km/h Cam")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned 80 km/h Speed Camera", Toast.LENGTH_SHORT).show()
                                 dlg.dismiss()
                             },
-                            PinTile("100 km/h", "Speed Cam", R.drawable.ic_camera_radar, 0xFFEF4444.toInt()) {
+                            PinTile("100 km/h", "Speed Cam", R.drawable.ic_camera_radar, p.textPrimary) {
                                 SpeedCameraManager.addCustomCamera(ctx, currentLat, currentLon, 100, "Custom 100 km/h Cam")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned 100 km/h Speed Camera", Toast.LENGTH_SHORT).show()
                                 dlg.dismiss()
                             },
-                            PinTile("Red-Light", "RLVD Cam", R.drawable.ic_traffic, 0xFFF97316.toInt()) {
+                            PinTile("Red-Light", "RLVD Cam", R.drawable.ic_traffic, p.textPrimary) {
                                 SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.RLVD, "Custom RLVD Camera")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned Red-Light Camera", Toast.LENGTH_SHORT).show()
                                 dlg.dismiss()
                             },
-                            PinTile("Checkpost", "Traffic Post", R.drawable.ic_checkpost, 0xFF3B82F6.toInt()) {
+                            PinTile("Checkpost", "Traffic Post", R.drawable.ic_checkpost, p.textPrimary) {
                                 SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.CHECKPOST, "Custom Checkpost")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned Traffic Checkpost", Toast.LENGTH_SHORT).show()
@@ -5986,21 +5988,21 @@ class OsmMapFragment : Fragment(), LocationListener {
                         )
                         renderTileGrid(camTiles, cols = 3, backTitle = "Cameras & Enforcement", onBack = { showRootGrid() })
                     },
-                    PinTile("Hazards", "Breaker • Rail • Toll", R.drawable.ic_speed_breaker, 0xFFF59E0B.toInt()) {
+                    PinTile("Hazards", "Breaker • Rail • Toll", R.drawable.ic_speed_breaker, p.textPrimary) {
                         val hazTiles = listOf(
-                            PinTile("Breaker", "Speed Bump", R.drawable.ic_speed_breaker, 0xFFF59E0B.toInt()) {
+                            PinTile("Breaker", "Speed Bump", R.drawable.ic_speed_breaker, p.textPrimary) {
                                 SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.SPEED_BREAKER, "Custom Speed Breaker")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned Speed Breaker", Toast.LENGTH_SHORT).show()
                                 dlg.dismiss()
                             },
-                            PinTile("Railway", "Crossing", R.drawable.ic_railway, 0xFFEF4444.toInt()) {
+                            PinTile("Railway", "Crossing", R.drawable.ic_railway, p.textPrimary) {
                                 SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.RAILWAY, "Railway Crossing")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned Railway Crossing", Toast.LENGTH_SHORT).show()
                                 dlg.dismiss()
                             },
-                            PinTile("Toll Plaza", "FASTag", R.drawable.ic_toll, 0xFF10B981.toInt()) {
+                            PinTile("Toll Plaza", "FASTag", R.drawable.ic_toll, p.textPrimary) {
                                 SpeedCameraManager.addCustomHazard(ctx, currentLat, currentLon, RoadHazardType.TOLL, "Custom Toll Plaza")
                                 pushSpeedCamerasToMap()
                                 Toast.makeText(ctx, "Pinned Toll Plaza", Toast.LENGTH_SHORT).show()
@@ -6013,7 +6015,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         label = if (avgActive) "Stop Zone" else "Avg Zone",
                         sub = if (avgActive) "${manualAvgZoneLimitKmh} km/h Active" else "Start 100 km/h",
                         iconRes = R.drawable.ic_avg_zone,
-                        accentColor = p.primary,
+                        accentColor = if (avgActive) p.onPrimary else p.textPrimary,
                         highlightBg = avgActive
                     ) {
                         if (manualAvgZoneLimitKmh > 0) {
@@ -6906,27 +6908,44 @@ class OsmMapFragment : Fragment(), LocationListener {
         unitText.typeface = tf
 
         val railSz = AppConfig.dp(ctx, 38)
+        val iconScale = AppConfig.getIconScale(ctx)
+        val targetGlyphPx = (AppConfig.dp(ctx, 20, false) * iconScale).toInt()
+        val railIconPad = ((railSz - targetGlyphPx) / 2).coerceIn(AppConfig.dp(ctx, 3, false), (railSz * 0.36f).toInt())
+
+        val allRightIconBtns = listOfNotNull(
+            if (::btnRecenterRef.isInitialized) btnRecenterRef else null,
+            if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
+            if (::btnPinCam.isInitialized) btnPinCam else null,
+            if (::btnThemeToggle.isInitialized) btnThemeToggle else null,
+            if (::btnVoiceMode.isInitialized) btnVoiceMode else null,
+            if (::btnMapFullscreen.isInitialized) btnMapFullscreen else null
+        )
+        allRightIconBtns.forEach { b ->
+            b.scaleType = ImageView.ScaleType.FIT_CENTER
+            b.setPadding(railIconPad, railIconPad, railIconPad, railIconPad)
+            (b.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = railSz
+                lp.height = railSz
+                b.layoutParams = lp
+            }
+            b.requestLayout()
+        }
         listOf(btnRecenterRef, btnPinCam).forEach { b ->
             b.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
             b.setColorFilter(p.textPrimary)
-            b.layoutParams = (b.layoutParams as LinearLayout.LayoutParams).apply {
-                width = railSz
-                height = railSz
-            }
-        }
-        (btnTrafficToggle.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            width = railSz
-            height = railSz
         }
         updateTrafficChipLabel()
+        updateVoiceModeButton()
 
-        btnViewMode.textSize = AppConfig.sp(ctx, 11f)
+        btnViewMode.textSize = AppConfig.sp(ctx, 11f * iconScale.coerceIn(0.82f, 1.38f))
         btnViewMode.typeface = tfBold
         btnViewMode.setPadding(0, 0, 0, 0)
-        (btnViewMode.layoutParams as? LinearLayout.LayoutParams)?.apply {
-            width = railSz
-            height = railSz
+        (btnViewMode.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.width = railSz
+            lp.height = railSz
+            btnViewMode.layoutParams = lp
         }
+        btnViewMode.requestLayout()
         updateViewModeChipStyle()
 
         speedCamBanner.textSize = AppConfig.sp(ctx, 12f)

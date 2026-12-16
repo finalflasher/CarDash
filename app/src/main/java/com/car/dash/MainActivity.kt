@@ -20,6 +20,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.text.TextUtils
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
@@ -77,6 +78,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splitRoot: LinearLayout
     private lateinit var panelA: View
     private lateinit var panelB: View
+    private lateinit var settingsPanelHost: FrameLayout
+    private var settingsOpenedFromMapOnly: Boolean = false
+    private var activeSettingsKinoInput: EditText? = null
     private lateinit var divider: View
     private lateinit var leftDock: View
     private lateinit var dockContent: LinearLayout
@@ -194,6 +198,7 @@ class MainActivity : AppCompatActivity() {
         splitRoot = findViewById(R.id.splitRoot)
         panelA = findViewById(R.id.panelA)
         panelB = findViewById(R.id.panelB)
+        settingsPanelHost = findViewById(R.id.settingsPanelHost)
         divider = findViewById(R.id.splitDivider)
         leftDock = findViewById(R.id.leftDock)
         dockContent = findViewById(R.id.dockContent)
@@ -213,7 +218,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             supportFragmentManager.beginTransaction()
                 .replace(R.id.panelA, OsmMapFragment(), "MAP")
-                .replace(R.id.panelB, MediaHubFragment(), "MEDIA")
+                .replace(R.id.panelBFragment, MediaHubFragment(), "MEDIA")
                 .commitNow()
         }
 
@@ -268,6 +273,7 @@ class MainActivity : AppCompatActivity() {
         edgePill.setOnClickListener { showDock() }
 
         fun openSplitView() {
+            if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
             if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnSplit
             panelA.isVisible = true
@@ -289,6 +295,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnMapOnly).setOnClickListener {
+            if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
             if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnMapOnly
             panelA.isVisible = true
@@ -303,6 +310,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnMediaOnly).setOnClickListener {
+            if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
             if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnMediaOnly
             panelA.isVisible = false
@@ -332,7 +340,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnSettings).setOnClickListener {
-            showSettingsDialog(lastSettingsCategory)
+            if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) {
+                closeSettingsPanel()
+            } else {
+                showSettingsDialog(lastSettingsCategory)
+            }
             resetDockTimer()
         }
 
@@ -723,7 +735,8 @@ class MainActivity : AppCompatActivity() {
         val iconPad = AppConfig.iconDp(this, 9)
         for (i in 1 until dockContent.childCount) {
             val btn = dockContent.getChildAt(i) as? ImageButton ?: continue
-            val isActive = btn.id == activeDockModeId
+            val settingsOpen = ::settingsPanelHost.isInitialized && settingsPanelHost.isVisible
+            val isActive = if (settingsOpen) btn.id == R.id.btnSettings else btn.id == activeDockModeId
             val isUpdate = btn.id == R.id.btnDockUpdate
             btn.background = when {
                 isUpdate -> AppConfig.roundedBg(this, 0xFF10B981.toInt(), 12)
@@ -756,6 +769,8 @@ class MainActivity : AppCompatActivity() {
         val p = AppConfig.getPalette(this)
         rootFrame.setBackgroundColor(p.bgRoot)
         leftDock.background = AppConfig.surfaceBg(this, p, 16)
+        panelA.background = AppConfig.surfaceBg(this, p, 18)
+        panelB.background = AppConfig.surfaceBg(this, p, 18)
         edgePill.background = AppConfig.surfaceBg(this, p, 12)
         edgePill.setColorFilter(p.textPrimary)
 
@@ -795,13 +810,55 @@ class MainActivity : AppCompatActivity() {
 
     // ==================== CLEAN 2-PANE CATEGORIZED SETTINGS DASHBOARD ====================
 
+    private fun closeSettingsPanel(restoreLayout: Boolean = true) {
+        activeSettingsKinoInput?.let { inp ->
+            val newUrl = inp.text.toString().trim()
+            if (newUrl.isNotBlank() && newUrl != AppConfig.getKinoAlbumUrl(this)) {
+                AppConfig.setKinoAlbumUrl(this, newUrl)
+                (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.reloadKinoFromConfig()
+            }
+        }
+        activeSettingsKinoInput = null
+        activeSettingsDialogView = null
+        if (::settingsPanelHost.isInitialized) {
+            settingsPanelHost.removeAllViews()
+            settingsPanelHost.isVisible = false
+        }
+        if (restoreLayout && settingsOpenedFromMapOnly) {
+            settingsOpenedFromMapOnly = false
+            activeDockModeId = R.id.btnMapOnly
+            panelA.isVisible = true
+            panelB.isVisible = false
+            divider.isVisible = false
+            (panelA.layoutParams as LinearLayout.LayoutParams).weight = 100f
+            splitRoot.requestLayout()
+            notifyMediaPanelSplitState()
+            refreshMiniPlayerVisibility()
+        } else {
+            settingsOpenedFromMapOnly = false
+        }
+        refreshDockButtonStyles()
+    }
+
     private fun showSettingsDialog(initialTab: Int = 0) {
         val ctx = this
+        if (clusterOverlay != null) closeSpeedometerCluster()
+        // If user is in Map-Only mode, temporarily open the right panel slot for docked Settings
+        if (!panelB.isVisible) {
+            settingsOpenedFromMapOnly = true
+            panelA.isVisible = true
+            panelB.isVisible = true
+            divider.isVisible = true
+            (panelA.layoutParams as LinearLayout.LayoutParams).weight = leftWeight.coerceIn(45f, 58f)
+            (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f - leftWeight.coerceIn(45f, 58f)
+            splitRoot.requestLayout()
+            notifyMediaPanelSplitState()
+            refreshMiniPlayerVisibility()
+        }
+
         val p = AppConfig.getPalette(ctx)
         val tf = AppConfig.getTypeface(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
-        val dialog = Dialog(ctx)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
         var selectedTab = initialTab.coerceIn(0, 3)
         var kinoInputRef: EditText? = null
@@ -809,7 +866,7 @@ class MainActivity : AppCompatActivity() {
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = AppConfig.surfaceBg(ctx, p, 18)
-            val pad = AppConfig.dp(ctx, 16, false)
+            val pad = AppConfig.dp(ctx, 12, false)
             setPadding(pad, pad, pad, pad)
         }
 
@@ -817,54 +874,52 @@ class MainActivity : AppCompatActivity() {
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(4, 0, 4, AppConfig.dp(ctx, 12, false))
+            setPadding(4, 0, 4, AppConfig.dp(ctx, 8, false))
         }
         val titleTv = TextView(ctx).apply {
-            text = "Vektor Settings"
-            textSize = AppConfig.sp(ctx, 18.5f)
+            text = "Settings"
+            textSize = AppConfig.sp(ctx, 17f)
             setTextColor(p.textPrimary)
             typeface = tfBold
         }
         val verPill = TextView(ctx).apply {
             text = "v${AppConfig.APP_VERSION}"
-            textSize = 11.5f
+            textSize = 11f
             setTextColor(p.primary)
             typeface = tfBold
             background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
-            setPadding(12, 5, 12, 5)
+            setPadding(10, 4, 10, 4)
         }
         val btnClose = ImageButton(ctx).apply {
             setImageResource(R.drawable.ic_close)
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 18)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
             setColorFilter(p.textPrimary)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setOnClickListener { dialog.dismiss() }
+            setOnClickListener { closeSettingsPanel() }
         }
         header.addView(titleTv, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(verPill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 10, false) })
-        header.addView(btnClose, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36, false), AppConfig.dp(ctx, 36, false)))
+        header.addView(verPill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        header.addView(btnClose, LinearLayout.LayoutParams(AppConfig.dp(ctx, 34, false), AppConfig.dp(ctx, 34, false)))
         root.addView(header)
 
-        // Two-Pane Split: Left Category Rail + Right Content Scroll Pane
-        val bodySplit = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
+        // Compact Horizontal Category Tabs (fits cleanly inside Media panel slot)
+        val tabBarScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
         }
-
         val leftRail = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, AppConfig.dp(ctx, 12, false), 0)
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
+        tabBarScroll.addView(leftRail)
+        root.addView(tabBarScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
 
         val rightScroll = ScrollView(ctx)
         val rightPane = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false))
+            setPadding(AppConfig.dp(ctx, 2, false), 0, AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 12, false))
         }
         rightScroll.addView(rightPane)
-
-        bodySplit.addView(leftRail, LinearLayout.LayoutParams(AppConfig.dp(ctx, 150, false), -1))
-        bodySplit.addView(rightScroll, LinearLayout.LayoutParams(0, -1, 1f))
-        root.addView(bodySplit, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(rightScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         fun addCard(parent: LinearLayout, title: String? = null): LinearLayout {
             val card = LinearLayout(ctx).apply {
@@ -1091,7 +1146,7 @@ class MainActivity : AppCompatActivity() {
                 background = AppConfig.roundedBg(ctx, p.primary, 12)
                 setTextColor(p.onPrimary)
                 setOnClickListener {
-                    dialog.dismiss()
+                    closeSettingsPanel()
                     (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.openOfflineMapDownloaderOverlay()
                 }
             }
@@ -1104,7 +1159,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     OfflineMapManager.clearAllOfflineMaps(ctx)
                     Toast.makeText(ctx, "Offline map tiles cleared", Toast.LENGTH_SHORT).show()
-                    dialog.dismiss()
+                    closeSettingsPanel()
                     showSettingsDialog(1)
                 }
             }
@@ -1170,7 +1225,7 @@ class MainActivity : AppCompatActivity() {
                 background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
                 setTextColor(p.textPrimary)
                 setOnClickListener {
-                    dialog.dismiss()
+                    closeSettingsPanel()
                     mapFragment()?.showCngRangeDialog()
                 }
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 4; bottomMargin = 6 })
@@ -1196,7 +1251,6 @@ class MainActivity : AppCompatActivity() {
                     setTextColor(if (sel) p.onPrimary else p.textPrimary)
                     setOnClickListener {
                         AppConfig.setAutoGalaStrength(ctx, idx)
-                        dialog.dismiss()
                         showSettingsDialog(1)
                     }
                 }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
@@ -1208,7 +1262,7 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.setObdEnabled(ctx, on)
                 mapFragment()?.refreshObdConnection()
                 if (on && AppConfig.getObdDeviceAddress(ctx).isBlank()) {
-                    dialog.dismiss()
+                    closeSettingsPanel()
                     mapFragment()?.openObdDevicePicker()
                 }
             }
@@ -1227,7 +1281,7 @@ class MainActivity : AppCompatActivity() {
                 background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
                 setTextColor(p.textPrimary)
                 setOnClickListener {
-                    dialog.dismiss()
+                    closeSettingsPanel()
                     mapFragment()?.openObdDevicePicker()
                 }
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
@@ -1238,7 +1292,7 @@ class MainActivity : AppCompatActivity() {
                 background = AppConfig.roundedBg(ctx, p.primary, 12)
                 setTextColor(p.onPrimary)
                 setOnClickListener {
-                    dialog.dismiss()
+                    closeSettingsPanel()
                     mapFragment()?.openObdDiagnostics()
                 }
             }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1342,7 +1396,6 @@ class MainActivity : AppCompatActivity() {
                     setOnClickListener {
                         AppConfig.setThemeMode(ctx, mode)
                         applyGlobalAppearance()
-                        dialog.dismiss()
                         showSettingsDialog(0)
                     }
                 }
@@ -1358,10 +1411,59 @@ class MainActivity : AppCompatActivity() {
                 applyGlobalAppearance()
             }
 
-            // Minimalist Modern Color Palettes (6 curated automotive palettes)
-            val paletteCard = addCard(rightPane, "Color Palette")
+            // UI Design Theme Styles (Vektor Minimal, Android Material, Windows 8 Metro, iOS Liquid Glass, OEM Sport)
+            val styleCard = addCard(rightPane, "UI Theme Style")
+            val curStyle = AppConfig.getUiStyle(ctx)
+            UiStyle.entries.chunked(2).forEach { rowStyles ->
+                val sRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                rowStyles.forEach { st ->
+                    val sel = st == curStyle
+                    val tile = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = AppConfig.roundedBg(
+                            ctx,
+                            if (sel) p.primary else p.surface,
+                            12,
+                            if (sel) 0 else p.outline
+                        )
+                        val padH = AppConfig.dp(ctx, 10, false)
+                        val padV = AppConfig.dp(ctx, 8, false)
+                        setPadding(padH, padV, padH, padV)
+                        setOnClickListener {
+                            AppConfig.setUiStyle(ctx, st)
+                            applyGlobalAppearance()
+                            showSettingsDialog(0)
+                        }
+                    }
+                    tile.addView(TextView(ctx).apply {
+                        text = st.label
+                        textSize = AppConfig.sp(ctx, 12f)
+                        typeface = tfBold
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                    })
+                    tile.addView(TextView(ctx).apply {
+                        text = st.tagline
+                        textSize = AppConfig.sp(ctx, 10f)
+                        typeface = tf
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setTextColor(if (sel) p.onPrimary else p.textSecondary)
+                        alpha = if (sel) 0.88f else 1f
+                    })
+                    sRow.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+                }
+                if (rowStyles.size == 1) {
+                    sRow.addView(View(ctx), LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
+                }
+                styleCard.addView(sRow)
+            }
+
+            // UI Accent Colors (8 curated automotive accent swatches)
+            val paletteCard = addCard(rightPane, "UI Accent Color")
             val curPal = AppConfig.getColorPalette(ctx)
-            ColorPalette.entries.chunked(3).forEach { rowItems ->
+            ColorPalette.entries.chunked(2).forEach { rowItems ->
                 val pRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
                 rowItems.forEach { pal ->
                     val sel = pal == curPal
@@ -1379,7 +1481,6 @@ class MainActivity : AppCompatActivity() {
                         setOnClickListener {
                             AppConfig.setColorPalette(ctx, pal)
                             applyGlobalAppearance()
-                            dialog.dismiss()
                             showSettingsDialog(0)
                         }
                     }
@@ -1586,7 +1687,7 @@ class MainActivity : AppCompatActivity() {
                 background = AppConfig.roundedBg(ctx, p.primary, 12)
                 setTextColor(p.onPrimary)
                 setOnClickListener {
-                    dialog.dismiss()
+                    closeSettingsPanel()
                     showAppDrawerDialog()
                 }
             }
@@ -1633,6 +1734,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12.5f
             }
             kinoInputRef = kinoInput
+            activeSettingsKinoInput = kinoInput
             kinoCard.addView(kinoInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 })
 
             val kinoBtnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1699,7 +1801,7 @@ class MainActivity : AppCompatActivity() {
                 background = AppConfig.roundedBg(ctx, p.primary, 12)
                 setTextColor(p.onPrimary)
                 setOnClickListener {
-                    dialog.dismiss()
+                    closeSettingsPanel()
                     requestGoogleAccountLogin(forceSwitch = true)
                 }
             }
@@ -1730,7 +1832,6 @@ class MainActivity : AppCompatActivity() {
                         GoogleAuthManager.signOutAll(ctx)
                         mediaFragment()?.onGoogleLoginUpdated()
                         Toast.makeText(ctx, "Signed out", Toast.LENGTH_SHORT).show()
-                        dialog.dismiss()
                         showSettingsDialog(3)
                     }
                 }
@@ -1869,7 +1970,7 @@ class MainActivity : AppCompatActivity() {
             otaCard.addView(btnCheckUpdate, LinearLayout.LayoutParams(-1, -2))
         }
 
-        val tabLabels = listOf("Appearance", "Navigation", "Vehicle & 3D", "Media & App")
+        val tabLabels = listOf("Appearance", "Navigation", "Vehicle", "Media & App")
         val tabBtns = mutableListOf<Button>()
 
         fun selectTab(idx: Int) {
@@ -1877,7 +1978,7 @@ class MainActivity : AppCompatActivity() {
             lastSettingsCategory = idx
             tabBtns.forEachIndexed { i, b ->
                 val sel = i == idx
-                b.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surfaceContainer, 14)
+                b.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surfaceContainer, 12, if (sel) 0 else p.outline)
                 b.setTextColor(if (sel) p.onPrimary else p.textPrimary)
             }
             rightPane.removeAllViews()
@@ -1894,39 +1995,27 @@ class MainActivity : AppCompatActivity() {
             val b = Button(ctx).apply {
                 text = label
                 isAllCaps = false
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                textSize = AppConfig.sp(ctx, 13f)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                gravity = Gravity.CENTER
+                textSize = AppConfig.sp(ctx, 12f)
                 typeface = tfBold
-                setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 12, false))
+                setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 8, false))
                 setOnClickListener { selectTab(idx) }
             }
             tabBtns.add(b)
-            leftRail.addView(b, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+            leftRail.addView(b, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
         }
 
         selectTab(selectedTab)
 
-        dialog.setOnDismissListener {
-            kinoInputRef?.let { inp ->
-                val newUrl = inp.text.toString().trim()
-                if (newUrl.isNotBlank() && newUrl != AppConfig.getKinoAlbumUrl(ctx)) {
-                    AppConfig.setKinoAlbumUrl(ctx, newUrl)
-                    mediaFragment()?.reloadKinoFromConfig()
-                }
-            }
-        }
-
-        dialog.setContentView(root)
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setDimAmount(0.32f)
-            setGravity(Gravity.CENTER)
-            setLayout((resources.displayMetrics.widthPixels * 0.72).toInt(), (resources.displayMetrics.heightPixels * 0.86).toInt())
-        }
-        AppConfig.styleDialogWindow(dialog.window)
-        dialog.setOnDismissListener { activeSettingsDialogView = null }
-        dialog.show()
-        activeSettingsDialogView = dialog.window?.decorView
+        settingsPanelHost.removeAllViews()
+        settingsPanelHost.addView(root, FrameLayout.LayoutParams(-1, -1))
+        settingsPanelHost.isVisible = true
+        activeSettingsDialogView = root
+        refreshDockButtonStyles()
     }
 
     private var startupOtaChecked = false
