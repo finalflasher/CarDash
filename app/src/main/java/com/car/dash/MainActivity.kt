@@ -744,7 +744,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyGlobalAppearance() {
+    fun applyGlobalAppearance() {
         val p = AppConfig.getPalette(this)
         rootFrame.setBackgroundColor(p.bgRoot)
         leftDock.background = AppConfig.surfaceBg(this, p, 16)

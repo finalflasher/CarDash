@@ -44,6 +44,7 @@ class GlCar3DView(
     @Volatile var speedKmh: Float = 0f
     @Volatile var autoRotateEnabled: Boolean = true
     @Volatile var exhaustSmokeEnabled: Boolean = true
+    @Volatile var beamOffset: Int = 0
 
     var onCleanTap: (() -> Unit)? = null
 
@@ -78,7 +79,8 @@ class GlCar3DView(
         accentHex: Int,
         currentSpeedKmh: Float = speedKmh,
         autoRotate: Boolean = autoRotateEnabled,
-        exhaustSmoke: Boolean = exhaustSmokeEnabled
+        exhaustSmoke: Boolean = exhaustSmokeEnabled,
+        beamHeightOffset: Int = beamOffset
     ) {
         headlightLevel = beamLevel
         isBraking = braking
@@ -87,6 +89,7 @@ class GlCar3DView(
         speedKmh = currentSpeedKmh
         autoRotateEnabled = autoRotate
         exhaustSmokeEnabled = exhaustSmoke
+        beamOffset = beamHeightOffset
     }
 
     fun resetAngle() {
@@ -360,6 +363,7 @@ class GlCar3DView(
             val uColor = GLES20.glGetUniformLocation(beamProgram, "uColor")
             val uAlpha = GLES20.glGetUniformLocation(beamProgram, "uAlpha")
             val uMode = GLES20.glGetUniformLocation(beamProgram, "uMode")
+            val uBeamYOffset = GLES20.glGetUniformLocation(beamProgram, "uBeamYOffset")
             val aPos = GLES20.glGetAttribLocation(beamProgram, "aPos")
             val aData = GLES20.glGetAttribLocation(beamProgram, "aData")
 
@@ -367,6 +371,7 @@ class GlCar3DView(
             GLES20.glUniform3f(uColor, 0.78f, 0.83f, 0.90f)
             GLES20.glUniform1f(uAlpha, 1.0f)
             GLES20.glUniform1f(uMode, 2.0f)
+            GLES20.glUniform1f(uBeamYOffset, 0.0f)
 
             smokeBuf.position(0)
             GLES20.glEnableVertexAttribArray(aPos)
@@ -396,6 +401,7 @@ class GlCar3DView(
             val uColor = GLES20.glGetUniformLocation(beamProgram, "uColor")
             val uAlpha = GLES20.glGetUniformLocation(beamProgram, "uAlpha")
             val uMode = GLES20.glGetUniformLocation(beamProgram, "uMode")
+            val uBeamYOffset = GLES20.glGetUniformLocation(beamProgram, "uBeamYOffset")
             val aPos = GLES20.glGetAttribLocation(beamProgram, "aPos")
             val aData = GLES20.glGetAttribLocation(beamProgram, "aData")
 
@@ -404,6 +410,7 @@ class GlCar3DView(
             GLES20.glUniform3f(uColor, Color.red(ac) / 255f, Color.green(ac) / 255f, Color.blue(ac) / 255f)
             GLES20.glUniform1f(uAlpha, 0.85f)
             GLES20.glUniform1f(uMode, 1.0f)
+            GLES20.glUniform1f(uBeamYOffset, 0.0f)
 
             buf.position(0)
             GLES20.glEnableVertexAttribArray(aPos)
@@ -503,6 +510,7 @@ class GlCar3DView(
             val uColor = GLES20.glGetUniformLocation(beamProgram, "uColor")
             val uAlpha = GLES20.glGetUniformLocation(beamProgram, "uAlpha")
             val uMode = GLES20.glGetUniformLocation(beamProgram, "uMode")
+            val uBeamYOffset = GLES20.glGetUniformLocation(beamProgram, "uBeamYOffset")
             val aPos = GLES20.glGetAttribLocation(beamProgram, "aPos")
             val aData = GLES20.glGetAttribLocation(beamProgram, "aData")
 
@@ -515,6 +523,7 @@ class GlCar3DView(
                 GLES20.glUniform1f(uAlpha, 0.28f)
             }
             GLES20.glUniform1f(uMode, 0.0f)
+            GLES20.glUniform1f(uBeamYOffset, beamOffset * 0.01f)
 
             buf.position(0)
             GLES20.glEnableVertexAttribArray(aPos)
@@ -785,8 +794,8 @@ class GlCar3DView(
             val length = if (isHigh) 4.4f else 3.0f
             val startR = if (isHigh) 0.13f else 0.11f
             val endR = if (isHigh) 0.78f else 0.56f
-            val yStart = 0.83f
-            val yEnd = if (isHigh) 0.54f else 0.30f
+            val yStart = 0.78f
+            val yEnd = if (isHigh) 0.50f else 0.28f
             val zStart = 1.72f
             val xOffsets = floatArrayOf(-0.60f, 0.60f)
             val data = FloatArray(xOffsets.size * segs * 6 * 6)
@@ -879,12 +888,14 @@ class GlCar3DView(
 
         private const val BEAM_VS = """
             uniform mat4 uMvp;
+            uniform float uBeamYOffset;
             attribute vec3 aPos;
             attribute vec3 aData;
             varying vec3 vData;
             void main() {
                 vData = aData;
-                gl_Position = uMvp * vec4(aPos, 1.0);
+                vec3 p = aPos + vec3(0.0, uBeamYOffset, 0.0);
+                gl_Position = uMvp * vec4(p, 1.0);
             }
         """
 

@@ -112,7 +112,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "5.1.0"
+    const val APP_VERSION = "5.2.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -1348,6 +1348,13 @@ object AppConfig {
 
     fun setCockpitCarAutoRotate(ctx: Context, enabled: Boolean) {
         prefs(ctx).edit().putBoolean("cockpit_car_auto_rotate", enabled).apply()
+    }
+
+    fun getCockpitBeamOffset(ctx: Context): Int =
+        prefs(ctx).getInt("cockpit_beam_offset", 0).coerceIn(-15, 15)
+
+    fun setCockpitBeamOffset(ctx: Context, offset: Int) {
+        prefs(ctx).edit().putInt("cockpit_beam_offset", offset.coerceIn(-15, 15)).apply()
     }
 
     fun isCockpitGaugesTransparent(ctx: Context): Boolean =

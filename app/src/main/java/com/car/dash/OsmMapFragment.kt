@@ -155,6 +155,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var btnTrafficToggle: ImageButton
     private lateinit var btnViewMode: Button
     private lateinit var btnPinCam: ImageButton
+    private lateinit var btnThemeToggle: Button
     private lateinit var speedCamBanner: TextView
     private lateinit var avgSpeedZonePill: TextView
     private lateinit var telemetryBar: LinearLayout
@@ -1002,6 +1003,22 @@ class OsmMapFragment : Fragment(), LocationListener {
             showPinSpeedCameraDialog()
         }
 
+        btnThemeToggle = Button(ctx).apply {
+            text = if (AppConfig.isNightNow(ctx)) "☾" else "☀"
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                val nextMode = if (AppConfig.isNightNow(ctx)) ThemeMode.DAY else ThemeMode.NIGHT
+                AppConfig.setThemeMode(ctx, nextMode)
+                (activity as? MainActivity)?.applyGlobalAppearance()
+                Toast.makeText(ctx, if (nextMode == ThemeMode.DAY) "Day Theme" else "Night Theme", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         speedCamBanner = TextView(ctx).apply {
             visibility = View.GONE
             maxLines = 1
@@ -1103,6 +1120,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
+        mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
 
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         topOverlayRef = topOverlay
@@ -3335,75 +3353,81 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
 
                 function attachCustomLayers() {
-                  const layers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : [];
+                  let layers = [];
+                  try { layers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : []; } catch (e) { layers = []; }
                   apply3DBuildingsVisibility();
 
-                  let lastGeomIdx = -1;
-                  for (let i = 0; i < layers.length; i++) {
-                    const l = layers[i];
-                    if (l.type !== 'symbol' && !(l.id && l.id.indexOf('boundary') !== -1)) {
-                      lastGeomIdx = i;
-                    }
-                  }
                   let labelInsertBeforeId = undefined;
-                  for (let i = lastGeomIdx + 1; i < layers.length; i++) {
-                    if (layers[i].type === 'symbol') {
+                  for (let i = 0; i < layers.length; i++) {
+                    if (layers[i] && layers[i].type === 'symbol') {
                       labelInsertBeforeId = layers[i].id;
                       break;
                     }
                   }
 
                   // 1. Live Google Traffic transparent overlay
-                  if (!map.getSource('google-traffic')) {
-                    map.addSource('google-traffic', {
-                      type: 'raster',
-                      tiles: [
-                        'https://mt0.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
-                        'https://mt1.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
-                        'https://mt2.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
-                        'https://mt3.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}'
-                      ],
-                      tileSize: 256,
-                      maxzoom: 20
-                    });
-                    map.addLayer({
-                      id: 'google-traffic-layer',
-                      type: 'raster',
-                      source: 'google-traffic',
-                      layout: { visibility: trafficVisible ? 'visible' : 'none' },
-                      paint: {
-                        'raster-opacity': isOverviewLock
-                          ? 0.18
-                          : ['interpolate', ['linear'], ['zoom'], 8, 0.22, 11, 0.34, 13.5, 0.56, 16, 0.78]
-                      }
-                    }, labelInsertBeforeId);
-                  }
+                  try {
+                    if (!map.getSource('google-traffic')) {
+                      map.addSource('google-traffic', {
+                        type: 'raster',
+                        tiles: [
+                          'https://mt0.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
+                          'https://mt1.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
+                          'https://mt2.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}',
+                          'https://mt3.google.com/vt?lyrs=m@221097413,traffic|seconds_into_week:-1&apistyle=s.e%3Al%7Cp.v%3Aoff%2Cs.e%3Ag%7Cp.v%3Aoff&x={x}&y={y}&z={z}'
+                        ],
+                        tileSize: 256,
+                        maxzoom: 20
+                      });
+                    }
+                    if (!map.getLayer('google-traffic-layer')) {
+                      map.addLayer({
+                        id: 'google-traffic-layer',
+                        type: 'raster',
+                        source: 'google-traffic',
+                        layout: { visibility: trafficVisible ? 'visible' : 'none' },
+                        paint: {
+                          'raster-opacity': isOverviewLock
+                            ? 0.18
+                            : ['interpolate', ['linear'], ['zoom'], 8, 0.22, 11, 0.34, 13.5, 0.56, 16, 0.78]
+                        }
+                      }, labelInsertBeforeId);
+                    }
+                  } catch (e) {}
 
-                  // 2. Real-Time Traffic-Colored Navigation Route Layer
-                  if (!map.getSource('vektor-route')) {
-                    map.addSource('vektor-route', { type: 'geojson', data: pendingRouteGeoJson });
-                    map.addLayer({
-                      id: 'vektor-route-casing',
-                      type: 'line',
-                      source: 'vektor-route',
-                      layout: { 'line-join': 'round', 'line-cap': 'round' },
-                      paint: {
-                        'line-color': currentDarkStyle ? '#0f172a' : '#ffffff',
-                        'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5.2, 13, 8.8, 17, 12.2],
-                        'line-opacity': 0.92
-                      }
-                    }, labelInsertBeforeId);
-                    map.addLayer({
-                      id: 'vektor-route-line',
-                      type: 'line',
-                      source: 'vektor-route',
-                      layout: { 'line-join': 'round', 'line-cap': 'round' },
-                      paint: {
-                        'line-color': ['coalesce', ['get', 'color'], '#1A73E8'],
-                        'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3.2, 13, 6.0, 17, 8.4]
-                      }
-                    }, labelInsertBeforeId);
-                  }
+                  // 2. Real-Time Traffic-Colored Navigation Route Layer (ALWAYS preserved across Day/Night style switches)
+                  try {
+                    if (!map.getSource('vektor-route')) {
+                      map.addSource('vektor-route', { type: 'geojson', data: pendingRouteGeoJson });
+                    } else {
+                      map.getSource('vektor-route').setData(pendingRouteGeoJson);
+                    }
+                    if (!map.getLayer('vektor-route-casing')) {
+                      map.addLayer({
+                        id: 'vektor-route-casing',
+                        type: 'line',
+                        source: 'vektor-route',
+                        layout: { 'line-join': 'round', 'line-cap': 'round' },
+                        paint: {
+                          'line-color': currentDarkStyle ? '#0f172a' : '#ffffff',
+                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5.2, 13, 8.8, 17, 12.2],
+                          'line-opacity': 0.92
+                        }
+                      }, labelInsertBeforeId);
+                    }
+                    if (!map.getLayer('vektor-route-line')) {
+                      map.addLayer({
+                        id: 'vektor-route-line',
+                        type: 'line',
+                        source: 'vektor-route',
+                        layout: { 'line-join': 'round', 'line-cap': 'round' },
+                        paint: {
+                          'line-color': ['coalesce', ['get', 'color'], '#1A73E8'],
+                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3.2, 13, 6.0, 17, 8.4]
+                        }
+                      }, labelInsertBeforeId);
+                    }
+                  } catch (e) {}
 
                   // 3. Speed Camera Markers (below 3D Car)
                   if (!map.getSource('vektor-speedcams')) {
@@ -3503,7 +3527,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                   const nextUrl = wantDark
                     ? 'https://tiles.openfreemap.org/styles/dark'
                     : 'https://tiles.openfreemap.org/styles/liberty';
-                  map.setStyle(nextUrl);
+                  map.setStyle(nextUrl, { diff: false });
+                  map.once('styledata', () => { attachCustomLayers(); });
+                  setTimeout(() => { attachCustomLayers(); try { map.triggerRepaint(); } catch (e) {} }, 500);
+                  setTimeout(() => { attachCustomLayers(); try { map.triggerRepaint(); } catch (e) {} }, 1400);
                 };
 
                 window.triggerResize = function() {
@@ -3618,10 +3645,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                     const tPad = (typeof topFrac === 'number' && topFrac > 0 && topFrac < 0.40)
                       ? Math.round(vh * topFrac) + 18
                       : 78;
-                    const bRaw = (typeof bottomFrac === 'number' && bottomFrac > 0.10 && bottomFrac < 0.82)
+                    const bRaw = (typeof bottomFrac === 'number' && bottomFrac > 0.04 && bottomFrac < 0.82)
                       ? Math.round(vh * bottomFrac) + 18
                       : Math.round(vh * 0.54);
-                    const bPad = Math.min(bRaw, Math.max(120, vh - tPad - 76));
+                    const bPad = Math.min(bRaw, Math.max(48, vh - tPad - 76));
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
                       { padding: { top: tPad, bottom: bPad, left: 26, right: 44 }, pitch: 0, bearing: 0, maxZoom: 16.5, duration: 550 }
@@ -4491,22 +4518,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     val allPts = routes.flatMap { it.points } + origin + destPt
                     val b = computeBounds(allPts)
                     previewCard.postDelayed({
-                        if (!isAdded) return@postDelayed
-                        val mapH = (webMapView?.height ?: mapRoot.height).coerceAtLeast(300).toFloat()
-                        val topOcc = if (::searchBar.isInitialized && searchBar.bottom > 20) searchBar.bottom.toFloat()
-                            else AppConfig.dp(requireContext(), 64, false).toFloat()
-                        val botOcc = if (::bottomStackRef.isInitialized && bottomStackRef.height > 80) {
-                            (mapH - bottomStackRef.top.toFloat()).coerceAtLeast(bottomStackRef.height.toFloat())
-                        } else {
-                            (previewCard.height.takeIf { it > 80 } ?: AppConfig.dp(requireContext(), 280, false)).toFloat() + AppConfig.dp(requireContext(), 54, false)
-                        }
-                        val topFrac = (topOcc / mapH).coerceIn(0.08f, 0.30f)
-                        val bottomFrac = (botOcc / mapH).coerceIn(0.25f, 0.72f)
-                        webMapView?.evaluateJavascript(
-                            "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
-                                "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}, $bottomFrac, $topFrac);",
-                            null
-                        )
+                        dispatchDynamicRouteOverview(b, destPt)
                     }, 95L)
                 }
             } else {
@@ -4884,6 +4896,33 @@ class OsmMapFragment : Fragment(), LocationListener {
         speakNav("Starting navigation to ${route.destName}. ${route.totalDurMin} minutes.")
     }
 
+    private fun dispatchDynamicRouteOverview(b: DoubleArray, destPt: MapPt) {
+        if (!isAdded) return
+        val mapH = (webMapView?.height ?: mapRoot.height).coerceAtLeast(300).toFloat()
+        var topOcc = if (::searchBar.isInitialized && searchBar.bottom > 20) searchBar.bottom.toFloat()
+            else AppConfig.dp(requireContext(), 64, false).toFloat()
+        if (::navBannerCard.isInitialized && navBannerCard.isVisible && navBannerCard.bottom > topOcc) {
+            topOcc = navBannerCard.bottom.toFloat()
+        }
+        if (::viaStopBar.isInitialized && viaStopBar.isVisible && viaStopBar.bottom > topOcc) {
+            topOcc = viaStopBar.bottom.toFloat()
+        }
+        val botOcc = if (::previewCard.isInitialized && previewCard.isVisible && ::bottomStackRef.isInitialized && bottomStackRef.height > 80) {
+            (mapH - bottomStackRef.top.toFloat()).coerceAtLeast(bottomStackRef.height.toFloat())
+        } else if (::telemetryBar.isInitialized && telemetryBar.isVisible) {
+            AppConfig.dp(requireContext(), 54, false).toFloat()
+        } else {
+            AppConfig.dp(requireContext(), 44, false).toFloat()
+        }
+        val topFrac = (topOcc / mapH).coerceIn(0.08f, 0.42f)
+        val bottomFrac = (botOcc / mapH).coerceIn(0.06f, 0.72f)
+        webMapView?.evaluateJavascript(
+            "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
+                "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}, $bottomFrac, $topFrac);",
+            null
+        )
+    }
+
     private fun toggleRouteOverview() {
         val route = pendingRoute ?: return
         if (!isNavigating) return
@@ -4893,13 +4932,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             addStopPanel.isVisible = false
             val pts = route.points + MapPt(currentLat, currentLon) + route.destPoint
             val b = computeBounds(pts)
-            val pushRouteJs = if (lastTrafficRouteGeoJson.isNotBlank()) {
-                "window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);"
-            } else ""
-            webMapView?.evaluateJavascript(
-                pushRouteJs + "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]});",
-                null
-            )
+            if (lastTrafficRouteGeoJson.isNotBlank()) {
+                webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);", null)
+            }
+            dispatchDynamicRouteOverview(b, route.destPoint)
         } else {
             isOverviewMode = false
             userExploringMap = false
@@ -6469,7 +6505,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
 
         val dark = AppConfig.isNightNow(ctx)
-        webMapView?.evaluateJavascript("window.setMapDarkTheme && window.setMapDarkTheme($dark);", null)
+        if (::btnThemeToggle.isInitialized) {
+            btnThemeToggle.text = if (dark) "☾" else "☀"
+            btnThemeToggle.textSize = AppConfig.sp(ctx, 16f)
+            btnThemeToggle.typeface = tfBold
+            btnThemeToggle.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
+            btnThemeToggle.setTextColor(p.textPrimary)
+        }
+        val pushRouteAfterTheme = if (lastTrafficRouteGeoJson.isNotBlank()) {
+            "window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);"
+        } else ""
+        webMapView?.evaluateJavascript(pushRouteAfterTheme + "window.setMapDarkTheme && window.setMapDarkTheme($dark);", null)
 
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)

@@ -91,11 +91,11 @@ class SpeedometerClusterOverlay(
         }
         carStatusChip = TextView(ctx).apply {
             text = "DRL STANDBY"
-            textSize = 10.5f
+            textSize = 13.5f
             setTextColor(0xFF94A3B8.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = 0.10f
-            setPadding(dp(10), dp(3), dp(10), dp(3))
+            setPadding(dp(14), dp(5), dp(14), dp(5))
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
                 setColor(0xCC0D131F.toInt())
@@ -104,7 +104,7 @@ class SpeedometerClusterOverlay(
         }
         carTripLabel = TextView(ctx).apply {
             text = "TRIP 0.0 km  •  CNG ~180 km"
-            textSize = 11f
+            textSize = 14.5f
             setTextColor(0xFF8B9AB0.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setPadding(0, dp(5), 0, 0)
@@ -114,7 +114,7 @@ class SpeedometerClusterOverlay(
         addView(
             carBottomStack,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dp(74)
+                bottomMargin = dp(82)
             }
         )
 
@@ -135,14 +135,14 @@ class SpeedometerClusterOverlay(
         }
         val brandTitle = TextView(ctx).apply {
             text = "VEKTOR"
-            textSize = 15f
+            textSize = 20f
             setTextColor(0xFFF8FAFC.toInt())
             typeface = Typeface.create("sans-serif-black", Typeface.ITALIC)
             letterSpacing = 0.16f
         }
         val brandTag = TextView(ctx).apply {
             text = "GT COCKPIT"
-            textSize = 10f
+            textSize = 13f
             setTextColor(getAccentColor())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = 0.14f
@@ -176,7 +176,7 @@ class SpeedometerClusterOverlay(
         }
         statusLabel = TextView(ctx).apply {
             text = "GPS Mode • Tap for OBD-II"
-            textSize = 11.5f
+            textSize = 14.5f
             setTextColor(0xFFCBD5E1.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
@@ -187,7 +187,7 @@ class SpeedometerClusterOverlay(
 
         clockLabel = TextView(ctx).apply {
             text = timeFmt.format(Date())
-            textSize = 15f
+            textSize = 20f
             setTextColor(0xFFE2E8F0.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = 0.06f
@@ -290,12 +290,14 @@ class SpeedometerClusterOverlay(
     private fun makeHeaderBtn(label: String, bgCol: Int, txtCol: Int, strokeCol: Int, onClick: () -> Unit): TextView {
         return TextView(ctx).apply {
             text = label
-            textSize = 12f
+            textSize = 15.5f
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
             setTextColor(txtCol)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(18), dp(9), dp(18), dp(9))
             background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(12).toFloat()
                 setColor(bgCol)
                 setStroke(1, strokeCol)
             }
@@ -436,18 +438,47 @@ class SpeedometerClusterOverlay(
             clusterView.invalidate()
         }
 
-        // Live Text Scale Slider (75% - 135%)
-        val curTxtPct = (AppConfig.getCockpitTextScale(ctx) * 100f).roundToInt().coerceIn(75, 135)
+        val curBeamOff = AppConfig.getCockpitBeamOffset(ctx)
+        addLiveSliderRow(
+            title = "Headlight Beam Height",
+            minVal = -15,
+            maxVal = 15,
+            currentVal = curBeamOff,
+            unit = ""
+        ) { off ->
+            AppConfig.setCockpitBeamOffset(ctx, off)
+            syncCarVisuals()
+        }
+
+        // Normalized Text Scale Slider (80% - 150%, default 100%)
+        val curTxtPct = (AppConfig.getCockpitTextScale(ctx) * 100f).roundToInt().coerceIn(80, 150)
         addLiveSliderRow(
             title = "Text Scale",
-            minVal = 75,
-            maxVal = 135,
+            minVal = 80,
+            maxVal = 150,
             currentVal = curTxtPct,
             unit = "%"
         ) { pct ->
             AppConfig.setCockpitTextScale(ctx, pct / 100f)
             clusterView.invalidate()
         }
+
+        val btnResetSliders = makeHeaderBtn("Reset Cockpit Defaults", 0xFF131A28.toInt(), 0xFFE2E8F0.toInt(), 0x3364748B) {
+            AppConfig.setCockpitUiScale(ctx, 1.0f)
+            AppConfig.setCockpitTextScale(ctx, 1.0f)
+            AppConfig.setCockpitBeamOffset(ctx, 0)
+            AppConfig.setCockpitCarAutoRotate(ctx, true)
+            AppConfig.setExhaustSmokeEnabled(ctx, true)
+            AppConfig.setCockpitGaugesTransparent(ctx, true)
+            layoutCenterStage(width, height)
+            syncCarVisuals()
+            clusterView.invalidate()
+            buildSettingsDrawer()
+        }
+        btnResetSliders.textSize = 12.5f
+        btnResetSliders.minHeight = dp(36)
+        btnResetSliders.setPadding(dp(12), dp(6), dp(12), dp(6))
+        settingsDrawerCard.addView(btnResetSliders, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
 
         // Reset View Angle + Peak Speed
         addDrawerSection("VEHICLE & TRIP")
@@ -543,7 +574,8 @@ class SpeedometerClusterOverlay(
             accentHex = getAccentColor(),
             currentSpeedKmh = targetSpeed,
             autoRotate = AppConfig.isCockpitCarAutoRotate(ctx),
-            exhaustSmoke = AppConfig.isExhaustSmokeEnabled(ctx)
+            exhaustSmoke = AppConfig.isExhaustSmokeEnabled(ctx),
+            beamHeightOffset = AppConfig.getCockpitBeamOffset(ctx)
         )
         when {
             beam >= 2 -> {
@@ -927,8 +959,8 @@ class SpeedometerClusterOverlay(
 
         private fun drawBottomTelemetryBar(canvas: Canvas, w: Float, h: Float, accent: Int, txtScale: Float) {
             val marginX = dp(24).toFloat()
-            val barH = dp(52).toFloat()
-            val top = h - barH - dp(12).toFloat()
+            val barH = dp(60).toFloat()
+            val top = h - barH - dp(10).toFloat()
             barRect.set(marginX, top, w - marginX, top + barH)
 
             paint.style = Paint.Style.FILL
@@ -963,13 +995,13 @@ class SpeedometerClusterOverlay(
                 textPaint.textAlign = Paint.Align.CENTER
                 textPaint.textSkewX = 0f
                 textPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                textPaint.textSize = (dp(9).toFloat() * txtScale).coerceIn(8f, 14f)
+                textPaint.textSize = (dp(11).toFloat() * txtScale).coerceIn(10f, 18f)
                 textPaint.color = 0xFF64748B.toInt()
-                canvas.drawText(cells[i].first, cx, top + dp(19), textPaint)
+                canvas.drawText(cells[i].first, cx, top + dp(22), textPaint)
 
-                textPaint.textSize = (dp(13).toFloat() * txtScale).coerceIn(11f, 20f)
+                textPaint.textSize = (dp(16).toFloat() * txtScale).coerceIn(13f, 24f)
                 textPaint.color = if (i == 4) accent else 0xFFF1F5F9.toInt()
-                canvas.drawText(cells[i].second, cx, top + dp(39), textPaint)
+                canvas.drawText(cells[i].second, cx, top + dp(46), textPaint)
             }
         }
     }
