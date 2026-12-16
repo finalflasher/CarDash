@@ -82,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     private var settingsOpenedFromMapOnly: Boolean = false
     private var activeSettingsKinoInput: EditText? = null
     private var isRefreshingSettingsUi: Boolean = false
+    private var activeSettingsScrollView: ScrollView? = null
     private lateinit var divider: View
     private lateinit var leftDock: View
     private lateinit var dockContent: LinearLayout
@@ -495,7 +496,7 @@ class MainActivity : AppCompatActivity() {
         (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.setLeftDockHidden(!open)
         dockAnimator?.cancel()
 
-        val targetWidth = if (open) AppConfig.dp(this, 72) else 0
+        val targetWidth = if (open) AppConfig.dp(this, AppConfig.getDockWidthDp(this), false) else 0
         val targetMargin = if (open) AppConfig.dp(this, 8, false) else 0
         val lp = leftDock.layoutParams as LinearLayout.LayoutParams
         val startWidth = lp.width.coerceAtLeast(0)
@@ -748,9 +749,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshDockButtonStyles() {
         val p = AppConfig.getPalette(this)
-        val btnSize = AppConfig.iconDp(this, 48)
-        val btnH = AppConfig.iconDp(this, 42)
-        val iconPad = AppConfig.iconDp(this, 9)
+        val dockPx = AppConfig.dp(this, AppConfig.getDockWidthDp(this), false)
+        val maxBtnPx = (dockPx - AppConfig.dp(this, 14, false)).coerceAtLeast(AppConfig.dp(this, 32, false))
+        val btnSize = AppConfig.iconDp(this, 48).coerceAtMost(maxBtnPx)
+        val btnH = (btnSize * 0.88f).toInt().coerceAtLeast(AppConfig.dp(this, 30, false))
+        val targetGlyph = (AppConfig.dp(this, 20, false) * AppConfig.getIconScale(this)).toInt()
+        val iconPad = ((minOf(btnSize, btnH) - targetGlyph) / 2).coerceIn(AppConfig.dp(this, 4, false), (minOf(btnSize, btnH) * 0.34f).toInt())
         for (i in 1 until dockContent.childCount) {
             val btn = dockContent.getChildAt(i) as? ImageButton ?: continue
             val settingsOpen = ::settingsPanelHost.isInitialized && settingsPanelHost.isVisible
@@ -783,7 +787,7 @@ class MainActivity : AppCompatActivity() {
         return activeDockModeId == R.id.btnMapOnly
     }
 
-    fun applyGlobalAppearance() {
+    fun applyGlobalAppearance(rebuildSettings: Boolean = false) {
         val p = AppConfig.getPalette(this)
         rootFrame.setBackgroundColor(p.bgRoot)
         leftDock.background = AppConfig.surfaceBg(this, p, 16)
@@ -807,7 +811,7 @@ class MainActivity : AppCompatActivity() {
 
         if (dockOpen) {
             val dockLp = leftDock.layoutParams as LinearLayout.LayoutParams
-            dockLp.width = AppConfig.iconDp(this, 72).coerceAtLeast(AppConfig.dp(this, 60))
+            dockLp.width = AppConfig.dp(this, AppConfig.getDockWidthDp(this), false)
             leftDock.layoutParams = dockLp
         }
 
@@ -822,10 +826,11 @@ class MainActivity : AppCompatActivity() {
             syncCarDynamicStateToMap()
         }
         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
-        if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible && !isRefreshingSettingsUi) {
+        if (rebuildSettings && ::settingsPanelHost.isInitialized && settingsPanelHost.isVisible && !isRefreshingSettingsUi) {
+            val savedY = activeSettingsScrollView?.scrollY ?: 0
             isRefreshingSettingsUi = true
             try {
-                showSettingsDialog(lastSettingsCategory)
+                showSettingsDialog(lastSettingsCategory, preserveScrollY = savedY)
             } finally {
                 isRefreshingSettingsUi = false
             }
@@ -847,6 +852,7 @@ class MainActivity : AppCompatActivity() {
         }
         activeSettingsKinoInput = null
         activeSettingsDialogView = null
+        activeSettingsScrollView = null
         if (::settingsPanelHost.isInitialized) {
             settingsPanelHost.removeAllViews()
             settingsPanelHost.isVisible = false
@@ -867,7 +873,7 @@ class MainActivity : AppCompatActivity() {
         refreshDockButtonStyles()
     }
 
-    private fun showSettingsDialog(initialTab: Int = 0) {
+    private fun showSettingsDialog(initialTab: Int = 0, preserveScrollY: Int = 0) {
         val ctx = this
         if (clusterOverlay != null) closeSpeedometerCluster()
         // If user is in Map-Only mode, temporarily open the right panel slot for docked Settings
@@ -941,6 +947,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(tabBarScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
 
         val rightScroll = ScrollView(ctx)
+        activeSettingsScrollView = rightScroll
         val rightPane = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(AppConfig.dp(ctx, 2, false), 0, AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 12, false))
@@ -1493,7 +1500,7 @@ class MainActivity : AppCompatActivity() {
                     setTextColor(if (sel) p.onPrimary else p.textPrimary)
                     setOnClickListener {
                         AppConfig.setThemeMode(ctx, mode)
-                        applyGlobalAppearance()
+                        applyGlobalAppearance(rebuildSettings = true)
                     }
                 }
                 modeRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
@@ -1528,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
                         setPadding(padH, padV, padH, padV)
                         setOnClickListener {
                             AppConfig.setUiStyle(ctx, st)
-                            applyGlobalAppearance()
+                            applyGlobalAppearance(rebuildSettings = true)
                         }
                     }
                     tile.addView(TextView(ctx).apply {
@@ -1577,7 +1584,7 @@ class MainActivity : AppCompatActivity() {
                         setPadding(padH, padV, padH, padV)
                         setOnClickListener {
                             AppConfig.setIconFamily(ctx, fam)
-                            applyGlobalAppearance()
+                            applyGlobalAppearance(rebuildSettings = true)
                         }
                     }
                     val prevIcon = ImageView(ctx).apply {
@@ -1634,7 +1641,7 @@ class MainActivity : AppCompatActivity() {
                         setPadding(cp, cp, cp, cp)
                         setOnClickListener {
                             AppConfig.setColorPalette(ctx, pal)
-                            applyGlobalAppearance()
+                            applyGlobalAppearance(rebuildSettings = true)
                         }
                     }
                     val dotSz = AppConfig.dp(ctx, 14, false)
@@ -1750,6 +1757,12 @@ class MainActivity : AppCompatActivity() {
                 val dpVal = 8 + prog
                 AppConfig.setDividerWidthDp(ctx, dpVal)
                 tv.text = "Split Divider Gap: ${dpVal}dp"
+                applyGlobalAppearance()
+            }
+            addSlider("Left Dock Width: ${AppConfig.getDockWidthDp(ctx)}dp", 48, AppConfig.getDockWidthDp(ctx) - 48) { prog, tv ->
+                val dpVal = (48 + prog).coerceIn(48, 96)
+                AppConfig.setDockWidthDp(ctx, dpVal)
+                tv.text = "Left Dock Width: ${dpVal}dp"
                 applyGlobalAppearance()
             }
         }
@@ -2163,6 +2176,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         selectTab(selectedTab)
+        if (preserveScrollY > 0) {
+            rightScroll.post { rightScroll.scrollTo(0, preserveScrollY) }
+        }
 
         settingsPanelHost.removeAllViews()
         settingsPanelHost.addView(root, FrameLayout.LayoutParams(-1, -1))

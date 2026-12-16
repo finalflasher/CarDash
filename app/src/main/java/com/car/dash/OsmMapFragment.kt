@@ -1007,7 +1007,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         ) {
             val nextMode = if (AppConfig.isNightNow(ctx)) ThemeMode.LIGHT else ThemeMode.DARK
             AppConfig.setThemeMode(ctx, nextMode)
-            (activity as? MainActivity)?.applyGlobalAppearance()
+            (activity as? MainActivity)?.applyGlobalAppearance(rebuildSettings = true)
             Toast.makeText(ctx, if (nextMode == ThemeMode.LIGHT) "Day Theme" else "Night Theme", Toast.LENGTH_SHORT).show()
         }
 
