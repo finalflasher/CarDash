@@ -5810,7 +5810,7 @@ class MediaHubFragment : Fragment() {
                 holder.thumb.tag = item.thumbUrl
                 holder.thumb.setImageBitmap(cachedBmp)
             } else {
-                holder.VektorIcons.set(thumb, if (isMusic) R.drawable.ic_music_note else R.drawable.ic_media)
+                VektorIcons.set(holder.thumb, if (isMusic) R.drawable.ic_music_note else R.drawable.ic_media)
                 loadThumbIntoView(scope, thumbCache, holder.thumb, item.thumbUrl, maxDim = 280)
             }
 
