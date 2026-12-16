@@ -1178,15 +1178,6 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val telemetryScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
-            overviewAltRoutesBar = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                visibility = View.GONE
-                elevation = AppConfig.dp(ctx, 8, false).toFloat()
-            }
-            addView(overviewAltRoutesBar, LinearLayout.LayoutParams(-1, -2).apply {
-                marginEnd = AppConfig.dp(ctx, 56, false)
-                bottomMargin = AppConfig.dp(ctx, 8, false)
-            })
             addView(telemetryBar, ViewGroup.LayoutParams(-2, -2))
         }
 
@@ -1200,9 +1191,19 @@ class OsmMapFragment : Fragment(), LocationListener {
             marginStart = AppConfig.dp(ctx, 8)
         })
 
+        overviewAltRoutesBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            elevation = AppConfig.dp(ctx, 8, false).toFloat()
+        }
+
         val bottomStack = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         bottomStackRef = bottomStack
         bottomStack.addView(previewCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6) })
+        bottomStack.addView(overviewAltRoutesBar, LinearLayout.LayoutParams(-1, -2).apply {
+            marginEnd = AppConfig.dp(ctx, 56, false)
+            bottomMargin = AppConfig.dp(ctx, 8, false)
+        })
         bottomStack.addView(bottomBarRow, LinearLayout.LayoutParams(-1, -2))
         applyNavBannerPosition()
 
