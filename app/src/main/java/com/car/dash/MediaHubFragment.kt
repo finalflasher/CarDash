@@ -287,6 +287,10 @@ class MediaHubFragment : Fragment() {
     private lateinit var activePlaylistHeaderTitle: TextView
     private lateinit var musicPlaylistsPanel: ScrollView
     private lateinit var musicPlaylistsListBox: LinearLayout
+    private lateinit var offlineMixPanel: ScrollView
+    private lateinit var offlineMixBox: LinearLayout
+    private var musicShowOfflineMixPanel: Boolean = false
+    private var offlineMixDownloadJob: Job? = null
     private var musicShowPlaylistsPanel = false
     private var musicShowHistoryChip = false
     private val tabPersonalizedState = mutableMapOf<MediaSourceType, Boolean>()
@@ -1425,6 +1429,15 @@ class MediaHubFragment : Fragment() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 12, false))
         }
+        offlineMixBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = AppConfig.dp(ctx, 10, false)
+            setPadding(pad, AppConfig.dp(ctx, 6, false), pad, AppConfig.dp(ctx, 16, false))
+        }
+        offlineMixPanel = ScrollView(ctx).apply {
+            visibility = View.GONE
+            addView(offlineMixBox, ViewGroup.LayoutParams(-1, -2))
+        }
         musicPlaylistsPanel = ScrollView(ctx).apply {
             visibility = View.GONE
             addView(musicPlaylistsListBox, ViewGroup.LayoutParams(-1, -2))
@@ -1650,6 +1663,7 @@ class MediaHubFragment : Fragment() {
         mediaRoot.addView(collapsibleShelfWrap, LinearLayout.LayoutParams(-1, -2))
         mediaRoot.addView(kinoBreadcrumbRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(musicPlaylistsPanel, LinearLayout.LayoutParams(-1, 0, 1.0f))
+        mediaRoot.addView(offlineMixPanel, LinearLayout.LayoutParams(-1, 0, 1.0f))
         mediaRoot.addView(recycler, LinearLayout.LayoutParams(-1, 0, 1.0f))
 
         // Coalesced zero-stutter video window scaling on layout change (zero work while Music is playing!)
@@ -2893,26 +2907,35 @@ class MediaHubFragment : Fragment() {
             }
         }
 
-        val forYouSelected = activePlaylistBrowseId == null && !musicShowHistoryChip && (!isMusic || !musicShowPlaylistsPanel)
+        val forYouSelected = activePlaylistBrowseId == null && !musicShowHistoryChip && (!isMusic || (!musicShowPlaylistsPanel && !musicShowOfflineMixPanel))
         if (isMusic) {
             val stInfo = OfflineMusicManager.getStorageInfo(ctx)
             val dlLabel = if (stInfo.count > 0) "Downloads (${stInfo.count})" else "Downloads"
-            val dlSelected = (activePlaylistBrowseId == "__OFFLINE_DOWNLOADS__")
+            val dlSelected = (activePlaylistBrowseId == "__OFFLINE_DOWNLOADS__" && !musicShowOfflineMixPanel)
             val dlChip = makeChip(dlLabel, dlSelected) {
                 activePlaylistBrowseId = "__OFFLINE_DOWNLOADS__"
                 musicShowPlaylistsPanel = false
+                musicShowOfflineMixPanel = false
+                if (::offlineMixPanel.isInitialized) offlineMixPanel.isVisible = false
+                recycler.isVisible = true
                 val items = OfflineMusicManager.listDownloadedEntries(ctx)
                 val info = OfflineMusicManager.getStorageInfo(ctx)
                 activePlaylistHeaderTitle.text = "Offline (${info.count}) • ${OfflineMusicManager.formatBytes(info.usedBytes)} used • ${OfflineMusicManager.formatBytes(info.freeBytes)} free"
                 activePlaylistHeaderRow.isVisible = true
                 listAdapter.submit(items)
                 if (items.isEmpty()) {
-                    showTransientStatus("No downloaded songs yet — tap 'Download List' to save songs offline!")
+                    showTransientStatus("No downloaded songs yet — tap 'Save Offline' to configure Offline Mix!")
                 }
                 renderPlaylistChips(tab)
             }
-            val btnDlAll = makeChip("⬇ Save Offline", false) {
-                showOfflineMusicDownloadDialog()
+            val btnDlAll = makeChip("⬇ Save Offline", musicShowOfflineMixPanel) {
+                musicShowOfflineMixPanel = !musicShowOfflineMixPanel
+                if (musicShowOfflineMixPanel) {
+                    musicShowPlaylistsPanel = false
+                    activePlaylistBrowseId = null
+                    musicShowHistoryChip = false
+                }
+                updateMusicModeView()
             }
             playlistChipsRow.addView(dlChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
             playlistChipsRow.addView(btnDlAll, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
@@ -2920,7 +2943,10 @@ class MediaHubFragment : Fragment() {
         val forYouBtn = makeChip("For You", forYouSelected) {
             activePlaylistBrowseId = null
             musicShowHistoryChip = false
-            if (isMusic) musicShowPlaylistsPanel = false
+            if (isMusic) {
+                musicShowPlaylistsPanel = false
+                musicShowOfflineMixPanel = false
+            }
             activePlaylistHeaderRow.isVisible = false
             showTransientStatus(null)
             if (isMusic) {
@@ -3350,16 +3376,24 @@ class MediaHubFragment : Fragment() {
 
         if (!isMusic) {
             musicPlaylistsPanel.isVisible = false
+            if (::offlineMixPanel.isInitialized) offlineMixPanel.isVisible = false
             recycler.isVisible = true
             return
         }
 
         val viewingSpecificPlaylist = activePlaylistBrowseId != null
-        if (musicShowPlaylistsPanel && !viewingSpecificPlaylist) {
+        if (musicShowOfflineMixPanel) {
+            renderOfflineMixPanel()
+            if (::offlineMixPanel.isInitialized) offlineMixPanel.isVisible = true
+            musicPlaylistsPanel.isVisible = false
+            recycler.isVisible = false
+        } else if (musicShowPlaylistsPanel && !viewingSpecificPlaylist) {
             renderMusicPlaylistsPanel()
+            if (::offlineMixPanel.isInitialized) offlineMixPanel.isVisible = false
             musicPlaylistsPanel.isVisible = true
             recycler.isVisible = false
         } else {
+            if (::offlineMixPanel.isInitialized) offlineMixPanel.isVisible = false
             musicPlaylistsPanel.isVisible = false
             recycler.isVisible = true
             if (!viewingSpecificPlaylist && !musicShowHistoryChip) {
@@ -5216,29 +5250,211 @@ class MediaHubFragment : Fragment() {
         playEntry(currentPlayingList[currentPlayingIndex])
     }
 
-    private fun showOfflineMusicDownloadDialog() {
-        if (!isAdded) return
+    private fun renderOfflineMixPanel() {
+        if (!isAdded || !::offlineMixBox.isInitialized) return
         val ctx = requireContext()
-        val info = OfflineMusicManager.getStorageInfo(ctx)
-        val candidates = (tabCache[MediaSourceType.YT_MUSIC].orEmpty() + AppConfig.getMediaHistory(ctx, isMusic = true))
-            .distinctBy { OfflineMusicManager.keyFor(it) }
-            .filter { OfflineMusicManager.keyFor(it).isNotBlank() && !OfflineMusicManager.isDownloaded(ctx, OfflineMusicManager.keyFor(it)) }
-            .take(15)
-        val msg = "Offline Music Used: ${OfflineMusicManager.formatBytes(info.usedBytes)} (${info.count} songs)\n" +
-            "Available Storage: ${OfflineMusicManager.formatBytes(info.freeBytes)}\n\n" +
-            if (candidates.isEmpty()) "Current list songs are already downloaded!"
-            else "Download ${candidates.size} songs (~${candidates.size * 4} MB) for offline driving?"
+        val p = AppConfig.getPalette(ctx)
+        val tf = AppConfig.getTypeface(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        offlineMixBox.removeAllViews()
 
-        android.app.AlertDialog.Builder(ctx)
-            .setTitle("Offline Music Downloads")
-            .setMessage(msg)
-            .setPositiveButton(if (candidates.isNotEmpty()) "Download (${candidates.size})" else "OK") { _, _ ->
-                if (candidates.isEmpty()) return@setPositiveButton
-                lifecycleScope.launch {
+        val info = OfflineMusicManager.getStorageInfo(ctx)
+        val selectedIds = AppConfig.getOfflineMixSelectedPlaylists(ctx).toMutableSet()
+
+        // Top Header Row
+        val hdr = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, AppConfig.dp(ctx, 8, false))
+        }
+        val titleTv = TextView(ctx).apply {
+            text = "Offline Mix & Smart Downloads"
+            textSize = AppConfig.sp(ctx, 14f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+        }
+        val btnDone = Button(ctx).apply {
+            text = "Done"
+            isAllCaps = false
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            textSize = AppConfig.sp(ctx, 11.5f)
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+            setTextColor(p.textPrimary)
+            setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false))
+            setOnClickListener {
+                musicShowOfflineMixPanel = false
+                updateMusicModeView()
+            }
+        }
+        hdr.addView(titleTv, LinearLayout.LayoutParams(0, -2, 1f))
+        hdr.addView(btnDone, LinearLayout.LayoutParams(-2, -2))
+        offlineMixBox.addView(hdr)
+
+        // Storage Summary Card
+        val storageTv = TextView(ctx).apply {
+            text = "Saved: ${info.count} songs (${OfflineMusicManager.formatBytes(info.usedBytes)}) • Free: ${OfflineMusicManager.formatBytes(info.freeBytes)}"
+            textSize = AppConfig.sp(ctx, 11.5f)
+            typeface = tf
+            setTextColor(p.textSecondary)
+            background = AppConfig.surfaceBg(ctx, p, 12)
+            val pad = AppConfig.dp(ctx, 10, false)
+            setPadding(pad, AppConfig.dp(ctx, 8, false), pad, AppConfig.dp(ctx, 8, false))
+        }
+        offlineMixBox.addView(storageTv, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+
+        // Smart Downloads / Offline Mixtape Card (Toggle + Song Count Slider)
+        val mixCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.surfaceBg(ctx, p, 14)
+            val pad = AppConfig.dp(ctx, 10, false)
+            setPadding(pad, pad, pad, pad)
+        }
+        val autoRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val autoLbl = TextView(ctx).apply {
+            text = "Offline Mixtape (Auto-Download Recent)"
+            textSize = AppConfig.sp(ctx, 12.5f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+        }
+        val autoSwitch = android.widget.Switch(ctx).apply {
+            isChecked = AppConfig.isOfflineMixAutoEnabled(ctx)
+            setOnCheckedChangeListener { _, checked ->
+                AppConfig.setOfflineMixAutoEnabled(ctx, checked)
+            }
+        }
+        autoRow.addView(autoLbl, LinearLayout.LayoutParams(0, -2, 1f))
+        autoRow.addView(autoSwitch, LinearLayout.LayoutParams(-2, -2))
+        mixCard.addView(autoRow)
+
+        val curCount = AppConfig.getOfflineMixSongCount(ctx)
+        val countLbl = TextView(ctx).apply {
+            text = "Songs to keep offline: $curCount (~${curCount * 4} MB)"
+            textSize = AppConfig.sp(ctx, 11.5f)
+            typeface = tf
+            setTextColor(p.textSecondary)
+            setPadding(0, AppConfig.dp(ctx, 8, false), 0, AppConfig.dp(ctx, 4, false))
+        }
+        val countSlider = android.widget.SeekBar(ctx).apply {
+            max = 18 // 10 to 100 in steps of 5
+            progress = ((curCount - 10) / 5).coerceIn(0, 18)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, prog: Int, fromUser: Boolean) {
+                    val v = 10 + prog * 5
+                    countLbl.text = "Songs to keep offline: $v (~${v * 4} MB)"
+                    if (fromUser) AppConfig.setOfflineMixSongCount(ctx, v)
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {}
+            })
+        }
+        mixCard.addView(countLbl)
+        mixCard.addView(countSlider, LinearLayout.LayoutParams(-1, -2))
+        offlineMixBox.addView(mixCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+
+        // Playlist Checkboxes Card
+        val plCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.surfaceBg(ctx, p, 14)
+            val pad = AppConfig.dp(ctx, 10, false)
+            setPadding(pad, pad, pad, pad)
+        }
+        val plTitle = TextView(ctx).apply {
+            text = "Select Sources & Playlists to Download"
+            textSize = AppConfig.sp(ctx, 12.5f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+            setPadding(0, 0, 0, AppConfig.dp(ctx, 6, false))
+        }
+        plCard.addView(plTitle)
+
+        fun addCheckRow(id: String, label: String) {
+            val cb = android.widget.CheckBox(ctx).apply {
+                text = label
+                textSize = AppConfig.sp(ctx, 12f)
+                typeface = tf
+                setTextColor(p.textPrimary)
+                isChecked = selectedIds.contains(id)
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) selectedIds.add(id) else selectedIds.remove(id)
+                    AppConfig.setOfflineMixSelectedPlaylists(ctx, selectedIds)
+                }
+            }
+            plCard.addView(cb, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        val recentCount = AppConfig.getMediaHistory(ctx, isMusic = true).size
+        val forYouCount = tabCache[MediaSourceType.YT_MUSIC].orEmpty().size
+        addCheckRow("__RECENT__", "Recently Played ($recentCount tracks)")
+        addCheckRow("__FOR_YOU__", "For You Mix ($forYouCount tracks)")
+        val ytPlaylists = playlistCache[MediaSourceType.YT_MUSIC].orEmpty()
+        ytPlaylists.forEach { pl ->
+            addCheckRow(pl.browseId, pl.title)
+        }
+        offlineMixBox.addView(plCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 10, false) })
+
+        // Inline Progress + Action Button
+        val statusTv = TextView(ctx).apply {
+            text = "Ready to download selected playlists & recent songs."
+            textSize = AppConfig.sp(ctx, 11.5f)
+            typeface = tf
+            setTextColor(p.textSecondary)
+            setPadding(0, 0, 0, AppConfig.dp(ctx, 6, false))
+        }
+        val progBar = android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            visibility = View.GONE
+            max = 100
+            progress = 0
+        }
+        val btnStartDl = Button(ctx).apply {
+            text = "Download Selected Now"
+            isAllCaps = false
+            textSize = AppConfig.sp(ctx, 12.5f)
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.primary, 12)
+            setTextColor(p.onPrimary)
+            setOnClickListener {
+                val limit = AppConfig.getOfflineMixSongCount(ctx)
+                val chosen = AppConfig.getOfflineMixSelectedPlaylists(ctx)
+                if (chosen.isEmpty()) {
+                    statusTv.text = "Select at least one playlist or source above."
+                    return@setOnClickListener
+                }
+                isEnabled = false
+                progBar.visibility = View.VISIBLE
+                progBar.progress = 0
+                statusTv.text = "Collecting tracks from selected sources..."
+                offlineMixDownloadJob?.cancel()
+                offlineMixDownloadJob = lifecycleScope.launch {
+                    val pool = mutableListOf<MediaEntry>()
+                    if (chosen.contains("__RECENT__")) pool.addAll(AppConfig.getMediaHistory(ctx, isMusic = true))
+                    if (chosen.contains("__FOR_YOU__")) pool.addAll(tabCache[MediaSourceType.YT_MUSIC].orEmpty())
+                    for (pl in ytPlaylists) {
+                        if (chosen.contains(pl.browseId)) {
+                            try {
+                                pool.addAll(YtExtractor.fetchPlaylistItems(ctx, pl.browseId, isMusic = true))
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    val candidates = pool
+                        .distinctBy { OfflineMusicManager.keyFor(it) }
+                        .filter { OfflineMusicManager.keyFor(it).isNotBlank() && !OfflineMusicManager.isDownloaded(ctx, OfflineMusicManager.keyFor(it)) }
+                        .take(limit)
+                    if (!isAdded) return@launch
+                    if (candidates.isEmpty()) {
+                        statusTv.text = "All selected tracks are already saved offline!"
+                        progBar.visibility = View.GONE
+                        isEnabled = true
+                        return@launch
+                    }
                     var ok = 0
                     for ((idx, song) in candidates.withIndex()) {
                         if (!isAdded) break
-                        showTransientStatus("Downloading ${idx + 1}/${candidates.size}: ${song.title}...")
+                        progBar.progress = (((idx + 1) * 100) / candidates.size).coerceIn(1, 100)
+                        statusTv.text = "Downloading ${idx + 1}/${candidates.size}: ${song.title}"
                         val resolved = try { YtExtractor.getPlayableStream(ctx, song.url, audioOnly = true, maxHeight = 360) } catch (_: Exception) { null }
                         val url = (resolved?.audioUrl ?: resolved?.videoUrl).orEmpty()
                         if (url.isNotBlank() && OfflineMusicManager.downloadEntry(ctx, song, url)) {
@@ -5246,13 +5462,19 @@ class MediaHubFragment : Fragment() {
                         }
                     }
                     if (isAdded) {
-                        showTransientStatus("Saved $ok/${candidates.size} songs for offline playback!")
+                        val updatedInfo = OfflineMusicManager.getStorageInfo(ctx)
+                        storageTv.text = "Saved: ${updatedInfo.count} songs (${OfflineMusicManager.formatBytes(updatedInfo.usedBytes)}) • Free: ${OfflineMusicManager.formatBytes(updatedInfo.freeBytes)}"
+                        statusTv.text = "Done! Saved $ok/${candidates.size} songs offline."
+                        progBar.visibility = View.GONE
+                        isEnabled = true
                         renderPlaylistChips(MediaSourceType.YT_MUSIC)
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
+        offlineMixBox.addView(statusTv)
+        offlineMixBox.addView(progBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+        offlineMixBox.addView(btnStartDl, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 40, false)))
     }
 
     fun handleBackPressIfNeeded(): Boolean {

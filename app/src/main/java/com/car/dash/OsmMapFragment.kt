@@ -156,6 +156,13 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var btnViewMode: Button
     private lateinit var btnPinCam: ImageButton
     private lateinit var btnThemeToggle: ImageButton
+    private lateinit var btnVoiceMode: ImageButton
+    private lateinit var btnMapFullscreen: ImageButton
+    private var isPickingOfflineArea: Boolean = false
+    private var navTripStartMeters: Double = 0.0
+    private var navTripStartMs: Long = 0L
+    private var navTripMaxKmh: Int = 0
+    private var tripSummaryOverlay: FrameLayout? = null
     private lateinit var speedCamBanner: TextView
     private lateinit var avgSpeedZonePill: TextView
     private lateinit var telemetryBar: LinearLayout
@@ -540,7 +547,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (userExploringMap && !isOverviewMode) {
+                        if (userExploringMap && !isOverviewMode && !isPickingOfflineArea && !isPickingOriginPin) {
                             autoRelockHandler.removeCallbacks(clearExploreRunnable)
                             autoRelockHandler.postDelayed(clearExploreRunnable, 3500L)
                         }
@@ -590,6 +597,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     setOnClickListener {
                         isPickingOriginPin = false
                         pinPickerOverlay.isVisible = false
+                        webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(false);", null)
                     }
                 }
                 addView(lbl, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
@@ -998,6 +1006,27 @@ class OsmMapFragment : Fragment(), LocationListener {
             Toast.makeText(ctx, if (nextMode == ThemeMode.LIGHT) "Day Theme" else "Night Theme", Toast.LENGTH_SHORT).show()
         }
 
+        btnVoiceMode = makeIconBtn(ctx, R.drawable.ic_voice_full, "Voice Guidance Mode") {
+            val cur = AppConfig.getVoiceGuidanceMode(ctx)
+            val next = when (cur) {
+                VoiceGuidanceMode.FULL -> VoiceGuidanceMode.ALERTS_ONLY
+                VoiceGuidanceMode.ALERTS_ONLY -> VoiceGuidanceMode.MUTED
+                VoiceGuidanceMode.MUTED -> VoiceGuidanceMode.FULL
+            }
+            AppConfig.setVoiceGuidanceMode(ctx, next)
+            if (next == VoiceGuidanceMode.MUTED) {
+                tts?.stop()
+                releaseTtsAudioFocus()
+            }
+            updateVoiceModeButton()
+            Toast.makeText(ctx, "Voice: ${next.label}", Toast.LENGTH_SHORT).show()
+        }
+
+        btnMapFullscreen = makeIconBtn(ctx, R.drawable.ic_fullscreen, "Toggle Map Fullscreen") {
+            val full = (activity as? MainActivity)?.toggleMapFullscreen() ?: false
+            btnMapFullscreen.setImageResource(if (full) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+        }
+
         speedCamBanner = TextView(ctx).apply {
             visibility = View.GONE
             maxLines = 1
@@ -1100,6 +1129,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
+        mapRightRail.addView(btnVoiceMode, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
+        mapRightRail.addView(btnMapFullscreen, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
 
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         topOverlayRef = topOverlay
@@ -1303,6 +1334,11 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun rebuildAddStopCategoryChips() {
         if (!isAdded) return
         val ctx = requireContext()
+        isPickingOfflineArea = true
+        userExploringMap = true
+        autoRelockHandler.removeCallbacks(clearExploreRunnable)
+        webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(true);", null)
+
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
         addStopCatRow.removeAllViews()
@@ -1585,7 +1621,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val now = System.currentTimeMillis()
             if (now - lastOverspeedVoiceMs > 30_000L) {
                 lastOverspeedVoiceMs = now
-                speakNav("Speed limit $activeLimit")
+                speakAlert("Speed limit $activeLimit")
             }
         } else {
             speedCard.background = AppConfig.floatingSurfaceBg(ctx, p, 18)
@@ -1684,8 +1720,21 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun showRecentPlacesDropdown() {
         val ctx = requireContext()
         val recent = AppConfig.getRecentPlaces(ctx)
-        renderPlaceSuggestions(
-            recent.map { r ->
+        val items = mutableListOf<PlaceSuggestion>()
+        AppConfig.getParkedLocation(ctx)?.let { (plat, plon, pts) ->
+            val timeStr = if (pts > 0L) java.text.SimpleDateFormat("h:mm a", Locale.US).format(java.util.Date(pts)) else "Saved"
+            items.add(
+                PlaceSuggestion(
+                    name = "Parked Car",
+                    subtitle = "Auto-saved pin • $timeStr",
+                    lat = plat,
+                    lon = plon,
+                    distKm = haversineKm(currentLat, currentLon, plat, plon)
+                )
+            )
+        }
+        recent.forEach { r ->
+            items.add(
                 PlaceSuggestion(
                     name = r.name,
                     subtitle = if (r.subtitle.isNotBlank()) "Recent • ${r.subtitle}" else "Recent place",
@@ -1693,9 +1742,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                     lon = r.lon,
                     distKm = haversineKm(currentLat, currentLon, r.lat, r.lon)
                 )
-            },
-            includeQuickShortcuts = true
-        )
+            )
+        }
+        renderPlaceSuggestions(items, includeQuickShortcuts = true)
     }
 
     private fun schedulePlaceSuggestions(query: String) {
@@ -3290,6 +3339,55 @@ class OsmMapFragment : Fragment(), LocationListener {
                   } catch (e) {}
                 }
 
+                let areaSelectLock = false;
+                function bringCustomLayersToTop() {
+                  try {
+                    if (map.getLayer('vektor-route-casing')) map.moveLayer('vektor-route-casing');
+                    if (map.getLayer('vektor-route-line')) map.moveLayer('vektor-route-line');
+                    if (map.getLayer('vektor-speedcams-circle')) map.moveLayer('vektor-speedcams-circle');
+                    if (map.getLayer('vektor-speedcams-label')) map.moveLayer('vektor-speedcams-label');
+                    if (map.getLayer('vektor-car-3d')) map.moveLayer('vektor-car-3d');
+                  } catch (e) {}
+                }
+
+                window.setAreaSelectionMode = function(active) {
+                  areaSelectLock = !!active;
+                  if (areaSelectLock) {
+                    userExploring = true;
+                    if (relockTimer) clearTimeout(relockTimer);
+                    try { map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }); } catch (e) {}
+                    try { map.setMaxPitch(0); } catch (e) {}
+                    try { map.touchPitch && map.touchPitch.disable(); } catch (e) {}
+                    try {
+                      map.easeTo({
+                        pitch: 0,
+                        bearing: 0,
+                        zoom: Math.min(map.getZoom ? map.getZoom() : 12.5, 13.0),
+                        duration: 380
+                      });
+                    } catch (e) {}
+                  } else {
+                    userExploring = false;
+                    try { map.setMaxPitch(perfMode2D ? 0 : 60); } catch (e) {}
+                    try {
+                      if (perfMode2D) map.touchPitch && map.touchPitch.disable();
+                      else map.touchPitch && map.touchPitch.enable();
+                    } catch (e) {}
+                    if (!isOverviewLock) {
+                      try {
+                        map.easeTo({
+                          center: [lastLon, lastLat],
+                          bearing: lastBearing,
+                          zoom: presetZoom,
+                          pitch: perfMode2D ? 0 : presetPitch,
+                          padding: getChasePadding(perfMode2D ? 0 : presetPitch),
+                          duration: 500
+                        });
+                      } catch (e) {}
+                    }
+                  }
+                };
+
                 function attachCustomLayers() {
                   let layers = [];
                   try { layers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : []; } catch (e) { layers = []; }
@@ -3348,10 +3446,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                         layout: { 'line-join': 'round', 'line-cap': 'round' },
                         paint: {
                           'line-color': currentDarkStyle ? '#0f172a' : '#ffffff',
-                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 5.2, 13, 8.8, 17, 12.2],
-                          'line-opacity': 0.92
+                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 6.4, 13, 10.2, 17, 13.8],
+                          'line-opacity': 0.95
                         }
-                      }, labelInsertBeforeId);
+                      });
                     }
                     if (!map.getLayer('vektor-route-line')) {
                       map.addLayer({
@@ -3361,9 +3459,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                         layout: { 'line-join': 'round', 'line-cap': 'round' },
                         paint: {
                           'line-color': ['coalesce', ['get', 'color'], '#1A73E8'],
-                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 3.2, 13, 6.0, 17, 8.4]
+                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4.2, 13, 7.2, 17, 9.8]
                         }
-                      }, labelInsertBeforeId);
+                      });
                     }
                   } catch (e) {}
 
@@ -3415,7 +3513,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   if (!map.getLayer('vektor-car-3d')) {
                     map.addLayer(car3DLayer);
                   }
-                  try { map.moveLayer('vektor-car-3d'); } catch (e) {}
+                  bringCustomLayersToTop();
 
                   if (destCoord && !destMarker) {
                     destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat(destCoord).addTo(map);
@@ -3476,7 +3574,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 };
 
                 function scheduleRelock() {
-                  if (isOverviewLock) return;
+                  if (isOverviewLock || areaSelectLock) return;
                   if (relockTimer) clearTimeout(relockTimer);
                   relockTimer = setTimeout(() => {
                     if (isOverviewLock) return;
@@ -3497,7 +3595,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   map.on(ev, (e) => { if (e && e.originalEvent) { userExploring = true; if (relockTimer) clearTimeout(relockTimer); } });
                 });
                 ['dragend', 'rotateend', 'pitchend', 'zoomend'].forEach(ev => {
-                  map.on(ev, (e) => { if (e && e.originalEvent && !isOverviewLock) scheduleRelock(); });
+                  map.on(ev, (e) => { if (e && e.originalEvent && !isOverviewLock && !areaSelectLock) scheduleRelock(); });
                 });
                 map.on('click', (e) => {
                   try {
@@ -3549,9 +3647,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   pendingRouteGeoJson = geojsonObj || { type: 'FeatureCollection', features: [] };
                   const src = map.getSource('vektor-route');
                   if (src) src.setData(pendingRouteGeoJson);
-                  if (map.getLayer('vektor-car-3d')) {
-                    try { map.moveLayer('vektor-car-3d'); } catch (e) {}
-                  }
+                  bringCustomLayersToTop();
                   map.triggerRepaint();
                 };
                 window.clearTrafficRoute = function() {
@@ -4191,6 +4287,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 offlineDownloadJob?.cancel()
                 rootView.removeView(ov)
                 offlineAreaOverlay = null
+                isPickingOfflineArea = false
+                userExploringMap = false
+                webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(false);", null)
             }
         }
         fun fetchBounds(onReady: (Double, Double, Double, Double) -> Unit) {
@@ -4252,6 +4351,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun confirmOriginPinFromMap() {
         isPickingOriginPin = false
         if (::pinPickerOverlay.isInitialized) pinPickerOverlay.isVisible = false
+        webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(false);", null)
         webMapView?.evaluateJavascript("window.getMapCenterCoords ? window.getMapCenterCoords() : '';") { raw ->
             val cleaned = raw?.trim()?.trim('"').orEmpty()
             val parts = cleaned.split(",")
@@ -4310,6 +4410,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 setOnClickListener {
                     dlg.dismiss()
                     isPickingOriginPin = true
+                    userExploringMap = true
+                    autoRelockHandler.removeCallbacks(clearExploreRunnable)
+                    webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(true);", null)
                     if (::pinPickerOverlay.isInitialized) pinPickerOverlay.isVisible = true
                     previewCard.isVisible = false
                 }
@@ -4806,6 +4909,9 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun startActiveNavigation() {
         val route = pendingRoute ?: return
         isNavigating = true
+        navTripStartMeters = tripDistanceMeters
+        navTripStartMs = System.currentTimeMillis()
+        navTripMaxKmh = currentSpeedKmh
         isOverviewMode = false
         btnRouteOverview.text = "Overview"
         activeStepIdx = 0
@@ -4888,6 +4994,12 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun stopNavigation() {
+        val endedDest = pendingRoute?.destName
+        val droveKm = ((tripDistanceMeters - navTripStartMeters).coerceAtLeast(0.0)) / 1000.0
+        val durMin = if (navTripStartMs > 0L) ((System.currentTimeMillis() - navTripStartMs) / 60_000L).toInt().coerceAtLeast(1) else 0
+        if (isAdded) {
+            AppConfig.saveParkedLocation(requireContext(), currentLat, currentLon, endedDest ?: "Parked Car")
+        }
         isNavigating = false
         isOverviewMode = false
         btnRouteOverview.text = "Overview"
@@ -4899,6 +5011,77 @@ class OsmMapFragment : Fragment(), LocationListener {
         tts?.stop()
         releaseTtsAudioFocus()
         clearRouteAndPreview()
+        if (droveKm >= 0.2 && endedDest != null) {
+            showTripSummaryCard(endedDest, droveKm, durMin, navTripMaxKmh)
+        }
+    }
+
+    private fun showTripSummaryCard(destName: String, distKm: Double, durMin: Int, maxKmh: Int) {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val rootView = view as? ViewGroup ?: return
+        tripSummaryOverlay?.let { rootView.removeView(it) }
+
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val tf = AppConfig.getTypeface(ctx)
+        val cngUsedKg = distKm / 24.0
+        val avgKmh = if (durMin > 0) ((distKm / (durMin / 60.0)).roundToInt()).coerceAtMost(maxKmh.coerceAtLeast(1)) else 0
+
+        val ov = FrameLayout(ctx).apply { isClickable = false }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.floatingSurfaceBg(ctx, p, 18)
+            val pad = AppConfig.dp(ctx, 14, false)
+            setPadding(pad, pad, pad, pad)
+            isClickable = true
+        }
+        val title = TextView(ctx).apply {
+            text = "Trip Summary • $destName"
+            textSize = AppConfig.sp(ctx, 14f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val stats = TextView(ctx).apply {
+            text = String.format(
+                Locale.US,
+                "%.1f km  •  %d min  •  Avg %d / Max %d km/h  •  ~%.2f kg CNG",
+                distKm, durMin, avgKmh, maxKmh, cngUsedKg
+            )
+            textSize = AppConfig.sp(ctx, 12f)
+            typeface = tf
+            setTextColor(p.textSecondary)
+            setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 6, false))
+        }
+        val parkNote = TextView(ctx).apply {
+            text = "Parked GPS pin auto-saved for quick return"
+            textSize = AppConfig.sp(ctx, 11.5f)
+            typeface = tfBold
+            setTextColor(p.primary)
+            setPadding(0, 0, 0, AppConfig.dp(ctx, 10, false))
+        }
+        val btnDismiss = Button(ctx).apply {
+            text = "Done"
+            isAllCaps = false
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.primary, 12)
+            setTextColor(p.onPrimary)
+            setOnClickListener {
+                rootView.removeView(ov)
+                tripSummaryOverlay = null
+            }
+        }
+        card.addView(title)
+        card.addView(stats)
+        card.addView(parkNote)
+        card.addView(btnDismiss, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 38, false)))
+        ov.addView(card, FrameLayout.LayoutParams(AppConfig.dp(ctx, 360, false), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = AppConfig.dp(ctx, 56, false)
+        })
+        tripSummaryOverlay = ov
+        rootView.addView(ov, ViewGroup.LayoutParams(-1, -1))
     }
 
     private fun clearRouteAndPreview() {
@@ -4947,11 +5130,17 @@ class OsmMapFragment : Fragment(), LocationListener {
             routeTrafficRefreshJob?.cancel()
             lastBroadcastEtaMin = 0
             (activity as? MainActivity)?.updateNavigationEta(0, "")
-            speakNav("You have arrived at ${route.destName}")
+            speakAlert("You have arrived at ${route.destName}")
+            if (isAdded) {
+                AppConfig.saveParkedLocation(requireContext(), currentLat, currentLon, route.destName)
+            }
+            val droveKm = ((tripDistanceMeters - navTripStartMeters).coerceAtLeast(0.0)) / 1000.0
+            val durMin = if (navTripStartMs > 0L) ((System.currentTimeMillis() - navTripStartMs) / 60_000L).toInt().coerceAtLeast(1) else 1
             isNavigating = false
             btnAddStopNav.isVisible = false
             addStopPanel.isVisible = false
             viaStopBar.isVisible = false
+            showTripSummaryCard(route.destName, droveKm.coerceAtLeast(0.1), durMin, navTripMaxKmh)
             return
         }
 
@@ -4963,7 +5152,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (minOffRouteM > 65.0) {
                 lastRerouteMs = now
                 navBannerText.text = "Rerouting..."
-                speakNav("Rerouting")
+                speakAlert("Rerouting")
                 previewRouteToPoint(route.destPoint, route.destName, route.destSubtitle, autoResumeNav = true)
                 return
             }
@@ -4982,9 +5171,14 @@ class OsmMapFragment : Fragment(), LocationListener {
             val distLabel = if (distM >= 1000) String.format(Locale.US, "%.1f km", distM / 1000.0) else "$distM m"
             navBannerText.text = "$distLabel • ${nextStep.instruction}"
 
+            if (currentSpeedKmh > navTripMaxKmh) navTripMaxKmh = currentSpeedKmh
             val remKm = distToDestM / 1000.0
             val estMin = ((remKm / (currentSpeedKmh.coerceAtLeast(25).toDouble())) * 60.0).roundToInt().coerceAtLeast(1)
-            navSubText.text = "${route.destName} • ${String.format(Locale.US, "%.1f", remKm)} km • $estMin min left"
+            val etaClock = java.text.SimpleDateFormat("h:mm a", Locale.US).format(java.util.Date(System.currentTimeMillis() + estMin * 60_000L))
+            val thenSuffix = if (activeStepIdx + 1 <= route.steps.lastIndex && distM <= 450) {
+                " • Then: ${route.steps[activeStepIdx + 1].instruction}"
+            } else ""
+            navSubText.text = "ETA $etaClock • ${String.format(Locale.US, "%.1f", remKm)} km • $estMin min$thenSuffix"
             if (abs(estMin - lastBroadcastEtaMin) >= 1) {
                 lastBroadcastEtaMin = estMin
                 (activity as? MainActivity)?.updateNavigationEta(estMin, route.destName)
@@ -5017,13 +5211,40 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun speakNav(text: String) {
-        if (!isAdded || !ttsReady || !AppConfig.isVoiceNavEnabled(requireContext())) return
+        if (!isAdded || !ttsReady) return
+        if (AppConfig.getVoiceGuidanceMode(requireContext()) != VoiceGuidanceMode.FULL) return
         speakWithDucking(text, "nav_${System.currentTimeMillis()}")
+    }
+
+    private fun speakAlert(text: String) {
+        if (!isAdded || !ttsReady) return
+        if (AppConfig.getVoiceGuidanceMode(requireContext()) == VoiceGuidanceMode.MUTED) return
+        speakWithDucking(text, "alert_${System.currentTimeMillis()}")
     }
 
     private fun speakSpeedCamWarning(text: String) {
         if (!isAdded || !ttsReady || !AppConfig.isSpeedCamVoiceEnabled(requireContext())) return
+        if (AppConfig.getVoiceGuidanceMode(requireContext()) == VoiceGuidanceMode.MUTED) return
         speakWithDucking(text, "cam_${System.currentTimeMillis()}")
+    }
+
+    private fun updateVoiceModeButton() {
+        if (!isAdded || !::btnVoiceMode.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val mode = AppConfig.getVoiceGuidanceMode(ctx)
+        val iconRes = when (mode) {
+            VoiceGuidanceMode.FULL -> R.drawable.ic_voice_full
+            VoiceGuidanceMode.ALERTS_ONLY -> R.drawable.ic_voice_alerts
+            VoiceGuidanceMode.MUTED -> R.drawable.ic_voice_muted
+        }
+        btnVoiceMode.setImageResource(iconRes)
+        btnVoiceMode.background = if (mode == VoiceGuidanceMode.MUTED) {
+            AppConfig.floatingSurfaceBg(ctx, p, 12)
+        } else {
+            AppConfig.roundedBg(ctx, if (mode == VoiceGuidanceMode.FULL) p.primary else p.surfaceContainer, 12, if (mode == VoiceGuidanceMode.ALERTS_ONLY) p.primary else 0)
+        }
+        btnVoiceMode.setColorFilter(if (mode == VoiceGuidanceMode.FULL) p.onPrimary else p.textPrimary)
     }
 
     private fun speakWithDucking(text: String, uttId: String) {
@@ -6447,6 +6668,13 @@ class OsmMapFragment : Fragment(), LocationListener {
             btnThemeToggle.setImageResource(if (dark) R.drawable.ic_theme_moon else R.drawable.ic_theme_sun)
             btnThemeToggle.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
             btnThemeToggle.setColorFilter(p.textPrimary)
+        }
+        updateVoiceModeButton()
+        if (::btnMapFullscreen.isInitialized) {
+            val isFull = (activity as? MainActivity)?.isMapFullscreen() ?: false
+            btnMapFullscreen.setImageResource(if (isFull) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
+            btnMapFullscreen.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
+            btnMapFullscreen.setColorFilter(p.textPrimary)
         }
         val pushRouteAfterTheme = if (lastTrafficRouteGeoJson.isNotBlank()) {
             "window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);"

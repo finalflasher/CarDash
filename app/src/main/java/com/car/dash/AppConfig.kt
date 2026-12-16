@@ -44,6 +44,16 @@ enum class HeadlightBeamMode(val id: Int, val label: String) {
     }
 }
 
+enum class VoiceGuidanceMode(val id: Int, val label: String) {
+    FULL(0, "Full Voice"),
+    ALERTS_ONLY(1, "Alerts Only"),
+    MUTED(2, "Muted");
+
+    companion object {
+        fun fromId(id: Int): VoiceGuidanceMode = entries.firstOrNull { it.id == id } ?: FULL
+    }
+}
+
 enum class ColorPalette(val id: Int, val label: String, val swatchHex: Int) {
     COBALT_BLUE(0, "Cobalt Blue", 0xFF3B82F6.toInt()),
     EMERALD_MINT(1, "Emerald Mint", 0xFF10B981.toInt()),
@@ -104,7 +114,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "5.3.0"
+    const val APP_VERSION = "5.4.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -227,8 +237,49 @@ object AppConfig {
     fun isTrafficLayerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_traffic_layer", true)
     fun setTrafficLayerEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_traffic_layer", enabled).apply()
 
-    fun isVoiceNavEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("voice_nav_tts", true)
-    fun setVoiceNavEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("voice_nav_tts", enabled).apply()
+    fun getVoiceGuidanceMode(ctx: Context): VoiceGuidanceMode {
+        val raw = prefs(ctx).getInt("voice_guidance_mode", -1)
+        if (raw >= 0) return VoiceGuidanceMode.fromId(raw)
+        return if (prefs(ctx).getBoolean("voice_nav_tts", true)) VoiceGuidanceMode.FULL else VoiceGuidanceMode.MUTED
+    }
+
+    fun setVoiceGuidanceMode(ctx: Context, mode: VoiceGuidanceMode) {
+        prefs(ctx).edit()
+            .putInt("voice_guidance_mode", mode.id)
+            .putBoolean("voice_nav_tts", mode != VoiceGuidanceMode.MUTED)
+            .apply()
+    }
+
+    fun isVoiceNavEnabled(ctx: Context): Boolean = getVoiceGuidanceMode(ctx) == VoiceGuidanceMode.FULL
+    fun setVoiceNavEnabled(ctx: Context, enabled: Boolean) =
+        setVoiceGuidanceMode(ctx, if (enabled) VoiceGuidanceMode.FULL else VoiceGuidanceMode.MUTED)
+
+    fun saveParkedLocation(ctx: Context, lat: Double, lon: Double, label: String = "Parked Car") {
+        prefs(ctx).edit()
+            .putString("parked_lat", lat.toString())
+            .putString("parked_lon", lon.toString())
+            .putString("parked_label", label)
+            .putLong("parked_ts", System.currentTimeMillis())
+            .apply()
+    }
+
+    fun getParkedLocation(ctx: Context): Triple<Double, Double, Long>? {
+        val lat = prefs(ctx).getString("parked_lat", null)?.toDoubleOrNull() ?: return null
+        val lon = prefs(ctx).getString("parked_lon", null)?.toDoubleOrNull() ?: return null
+        val ts = prefs(ctx).getLong("parked_ts", 0L)
+        return Triple(lat, lon, ts)
+    }
+
+    fun isOfflineMixAutoEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("offline_mix_auto", true)
+    fun setOfflineMixAutoEnabled(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("offline_mix_auto", on).apply()
+
+    fun getOfflineMixSongCount(ctx: Context): Int = prefs(ctx).getInt("offline_mix_song_count", 25).coerceIn(10, 100)
+    fun setOfflineMixSongCount(ctx: Context, count: Int) = prefs(ctx).edit().putInt("offline_mix_song_count", count.coerceIn(10, 100)).apply()
+
+    fun getOfflineMixSelectedPlaylists(ctx: Context): Set<String> =
+        prefs(ctx).getStringSet("offline_mix_playlists", setOf("__RECENT__", "__FOR_YOU__")) ?: setOf("__RECENT__", "__FOR_YOU__")
+    fun setOfflineMixSelectedPlaylists(ctx: Context, ids: Set<String>) =
+        prefs(ctx).edit().putStringSet("offline_mix_playlists", ids).apply()
 
     // AI-Generated Music Blocker (Default ON — filters Suno, Udio, AI Covers & synthetic music slop)
     fun isBlockAiMusicEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("block_ai_music", true)

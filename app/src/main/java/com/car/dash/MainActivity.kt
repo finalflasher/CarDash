@@ -744,6 +744,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun isMapFullscreen(): Boolean = (activeDockModeId == R.id.btnMapOnly)
+
+    fun toggleMapFullscreen(): Boolean {
+        val targetId = if (activeDockModeId == R.id.btnMapOnly) R.id.btnSplit else R.id.btnMapOnly
+        findViewById<View>(targetId)?.performClick()
+        return activeDockModeId == R.id.btnMapOnly
+    }
+
     fun applyGlobalAppearance() {
         val p = AppConfig.getPalette(this)
         rootFrame.setBackgroundColor(p.bgRoot)
