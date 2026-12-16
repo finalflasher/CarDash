@@ -13,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
+import android.widget.FrameLayout
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -661,104 +662,145 @@ object CarAvatarRenderer {
 
 }
 
-class Car3DPreviewView(ctx: Context) : View(ctx) {
+class Car3DPreviewView(ctx: Context) : FrameLayout(ctx) {
 
     private var style: CarAvatarStyle = AppConfig.getCarAvatarStyle(ctx)
     private var paintColor: CarPaintColor = AppConfig.getCarPaintColor(ctx)
-    private var yawDeg: Float = 212f
-    private var lastFrameNs: Long = 0L
-    private var isDragging: Boolean = false
-    private var lastTouchX: Float = 0f
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2.5f
+    private val glPreview: GlCar3DView = GlCar3DView(ctx).apply {
+        setZOrderOnTop(true)
     }
+    private val canvasPreview: CanvasCarPreviewView = CanvasCarPreviewView(ctx)
 
     init {
         CarAvatarRenderer.init(ctx)
+        addView(canvasPreview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(glPreview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        syncVisibility()
     }
 
     fun updateVehicle(newStyle: CarAvatarStyle, newColor: CarPaintColor) {
         style = newStyle
         paintColor = newColor
-        invalidate()
+        canvasPreview.updateVehicle(newStyle, newColor)
+        syncVisibility()
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                isDragging = true
-                lastTouchX = event.x
-                parent?.requestDisallowInterceptTouchEvent(true)
-                return true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = event.x - lastTouchX
-                lastTouchX = event.x
-                yawDeg = (yawDeg - dx * 0.65f + 360f) % 360f
-                invalidate()
-                return true
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                isDragging = false
-                parent?.requestDisallowInterceptTouchEvent(false)
-                return true
-            }
+    private fun syncVisibility() {
+        val useGlb = (style == CarAvatarStyle.HYUNDAI_I20)
+        glPreview.visibility = if (useGlb) View.VISIBLE else View.GONE
+        canvasPreview.visibility = if (useGlb) View.GONE else View.VISIBLE
+        if (useGlb) {
+            glPreview.syncState(
+                beamLevel = AppConfig.getEffectiveHeadlightBeam(context),
+                braking = false,
+                paintHex = if (paintColor.isStock) 0xFFCBD5E1.toInt() else paintColor.hex,
+                accentHex = paintColor.accentHex,
+                currentSpeedKmh = 0f
+            )
+            glPreview.onResume()
+        } else {
+            glPreview.onPause()
+            canvasPreview.invalidate()
         }
-        return super.onTouchEvent(event)
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 1f || h <= 1f) return
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (style == CarAvatarStyle.HYUNDAI_I20) glPreview.onResume()
+    }
 
-        val nowNs = System.nanoTime()
-        val dt = if (lastFrameNs == 0L) 0.016f else ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
-        lastFrameNs = nowNs
-        if (!isDragging) {
-            yawDeg = (yawDeg + dt * 26f) % 360f
+    override fun onDetachedFromWindow() {
+        glPreview.onPause()
+        super.onDetachedFromWindow()
+    }
+
+    override fun invalidate() {
+        super.invalidate()
+        canvasPreview.invalidate()
+    }
+
+    private class CanvasCarPreviewView(ctx: Context) : View(ctx) {
+        private var style: CarAvatarStyle = AppConfig.getCarAvatarStyle(ctx)
+        private var paintColor: CarPaintColor = AppConfig.getCarPaintColor(ctx)
+        private var yawDeg: Float = 212f
+        private var lastFrameNs: Long = 0L
+        private var isDragging: Boolean = false
+        private var lastTouchX: Float = 0f
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
         }
 
-        val cx = w * 0.5f
-        val cy = h * 0.58f
-        val r = min(w, h) * 0.46f
-        val accent = paintColor.accentHex
-        bgPaint.shader = RadialGradient(
-            cx, cy + h * 0.14f, r * 1.15f,
-            Color.argb(65, Color.red(accent), Color.green(accent), Color.blue(accent)),
-            Color.TRANSPARENT, Shader.TileMode.CLAMP
-        )
-        canvas.drawOval(RectF(cx - r * 1.2f, cy + h * 0.04f, cx + r * 1.2f, cy + h * 0.36f), bgPaint)
-        bgPaint.shader = null
+        fun updateVehicle(newStyle: CarAvatarStyle, newColor: CarPaintColor) {
+            style = newStyle
+            paintColor = newColor
+            invalidate()
+        }
 
-        ringPaint.color = Color.argb(75, Color.red(accent), Color.green(accent), Color.blue(accent))
-        canvas.drawOval(RectF(cx - r * 0.92f, cy + h * 0.09f, cx + r * 0.92f, cy + h * 0.31f), ringPaint)
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    isDragging = true
+                    lastTouchX = event.x
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - lastTouchX
+                    lastTouchX = event.x
+                    yawDeg = (yawDeg - dx * 0.65f + 360f) % 360f
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
 
-        // Telephoto showroom turntable camera (focalMult = 6.20f) so car looks natural & crisp!
-        CarAvatarRenderer.drawMesh3D(
-            canvas = canvas,
-            mesh = CarAvatarRenderer.getMesh(context, style),
-            paintColor = paintColor,
-            centerX = cx,
-            centerY = cy,
-            scalePx = min(w, h) * 0.43f,
-            camPos = CarAvatarRenderer.Vec3(0f, 6.2f, -13.6f),
-            camTarget = CarAvatarRenderer.Vec3(0f, 0.55f, 0f),
-            yawDeg = yawDeg,
-            pitchDeg = 0f,
-            rollDeg = 0f,
-            isNight = AppConfig.isNightNow(context) || AppConfig.getEffectiveHeadlightBeam(context) > 0,
-            isBraking = false,
-            drawHeadlightBeams = AppConfig.getEffectiveHeadlightBeam(context) > 0,
-            focalMult = 6.20f,
-            headlightBeamLevel = AppConfig.getEffectiveHeadlightBeam(context)
-        )
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 1f || h <= 1f) return
 
-        if (isAttachedToWindow && visibility == VISIBLE) {
+            val nowNs = System.nanoTime()
+            val dt = if (lastFrameNs == 0L) 0.016f else ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+            lastFrameNs = nowNs
+            if (!isDragging) {
+                yawDeg = (yawDeg + dt * 26f) % 360f
+            }
+
+            val cx = w * 0.5f
+            val cy = h * 0.58f
+            val r = min(w, h) * 0.46f
+            val accent = paintColor.accentHex
+            bgPaint.shader = RadialGradient(
+                cx, cy + h * 0.14f, r * 1.15f,
+                Color.argb(65, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+            canvas.drawOval(RectF(cx - r * 1.2f, cy + h * 0.04f, cx + r * 1.2f, cy + h * 0.36f), bgPaint)
+            ringPaint.color = Color.argb(120, Color.red(accent), Color.green(accent), Color.blue(accent))
+            canvas.drawOval(RectF(cx - r * 1.05f, cy + h * 0.08f, cx + r * 1.05f, cy + h * 0.33f), ringPaint)
+
+            CarAvatarRenderer.drawCar(
+                canvas = canvas,
+                cx = cx,
+                cy = cy,
+                sizePx = min(w, h) * 0.80f,
+                yawDeg = yawDeg,
+                style = style,
+                paintColor = paintColor,
+                isNight = true,
+                headlightsOn = AppConfig.getEffectiveHeadlightBeam(context) > 0,
+                tiltMode = true
+            )
             postInvalidateOnAnimation()
         }
     }

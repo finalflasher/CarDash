@@ -79,29 +79,16 @@ class SpeedometerClusterOverlay(
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
 
-        // Top subtle model tag over center stage
-        val modelTag = TextView(ctx).apply {
-            text = "ELITE i20  •  SWIPE 360°"
-            textSize = 10f
-            setTextColor(0x9994A3B8.toInt())
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            letterSpacing = 0.14f
-            gravity = Gravity.CENTER
-        }
-        carStageContainer.addView(
-            modelTag,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(8)
-            }
-        )
+        // Wide borderless center 3D stage (no clipping window, no SWIPE 360° label)
+        addView(carStageContainer, LayoutParams(dp(460), dp(420), Gravity.CENTER))
 
-        // Bottom car status & trip summary inside center stage
+        // Bottom car status & trip summary positioned cleanly BELOW the 3D car stage (above bottom telemetry deck)
         val carBottomStack = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
         carStatusChip = TextView(ctx).apply {
-            text = "HEADLIGHTS OFF"
+            text = "DRL STANDBY"
             textSize = 10.5f
             setTextColor(0xFF94A3B8.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -118,18 +105,16 @@ class SpeedometerClusterOverlay(
             textSize = 11f
             setTextColor(0xFF8B9AB0.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(5), 0, 0)
         }
         carBottomStack.addView(carStatusChip, LinearLayout.LayoutParams(-2, -2))
         carBottomStack.addView(carTripLabel, LinearLayout.LayoutParams(-2, -2))
-        carStageContainer.addView(
+        addView(
             carBottomStack,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(74)
             }
         )
-
-        addView(carStageContainer, LayoutParams(dp(320), dp(320), Gravity.CENTER))
 
         // 3. Sleek Top Header Bar
         val topBar = LinearLayout(ctx).apply {
@@ -265,14 +250,14 @@ class SpeedometerClusterOverlay(
     private fun layoutCenterStage(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
         val uiScale = AppConfig.getCockpitUiScale(ctx).coerceIn(0.75f, 1.25f)
-        val stageW = (w * 0.34f * uiScale).toInt().coerceIn(dp(220), (w * 0.42f).toInt())
-        val stageH = (h * 0.56f * uiScale).toInt().coerceIn(dp(180), (h * 0.64f).toInt())
+        val stageW = (w * 0.43f * uiScale).toInt().coerceIn(dp(280), (w * 0.47f).toInt())
+        val stageH = (h * 0.64f * uiScale).toInt().coerceIn(dp(240), (h * 0.70f).toInt())
         val lp = carStageContainer.layoutParams as LayoutParams
         lp.width = stageW
         lp.height = stageH
         lp.gravity = Gravity.CENTER
-        lp.topMargin = dp(8)
-        lp.bottomMargin = dp(24)
+        lp.topMargin = 0
+        lp.bottomMargin = dp(48)
         carStageContainer.layoutParams = lp
     }
 
@@ -500,7 +485,8 @@ class SpeedometerClusterOverlay(
             beamLevel = beam,
             braking = gForceVal < -0.25f,
             paintHex = if (paint.isStock) 0xFFCBD5E1.toInt() else paint.hex,
-            accentHex = getAccentColor()
+            accentHex = getAccentColor(),
+            currentSpeedKmh = targetSpeed
         )
         when {
             beam >= 2 -> {

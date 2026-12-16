@@ -122,7 +122,9 @@ private data class ActiveRouteData(
     val totalDistKm: Double,
     val totalDurMin: Int,
     val steps: List<NavStep>,
-    val summaryRoad: String = ""
+    val summaryRoad: String = "",
+    val tollCount: Int = 0,
+    val estTollInr: Int = 0
 )
 
 class OsmMapFragment : Fragment(), LocationListener {
@@ -925,8 +927,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         routeOptionsScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             visibility = View.GONE
-            addView(routeOptionsRow, ViewGroup.LayoutParams(-2, -2))
+            addView(routeOptionsRow, ViewGroup.LayoutParams(-1, -2))
         }
         // previewTitle is inside endpointsCol above
         previewLoadingRow = LinearLayout(ctx).apply {
@@ -2661,7 +2664,6 @@ class OsmMapFragment : Fragment(), LocationListener {
                       const binOff = 20 + jsonLen + 8;
                       const bvs = gltf.bufferViews;
                       const accs = gltf.accessors;
-                      const prim = gltf.meshes[0].primitives[0];
                       const readF = (ai, nc) => {
                         const acc = accs[ai], bv = bvs[acc.bufferView];
                         const off = binOff + (bv.byteOffset || 0) + (acc.byteOffset || 0);
@@ -2684,31 +2686,61 @@ class OsmMapFragment : Fragment(), LocationListener {
                         }
                         return out;
                       };
-                      const pos = readF(prim.attributes.POSITION, 3);
-                      const norm = prim.attributes.NORMAL !== undefined ? readF(prim.attributes.NORMAL, 3) : new Float32Array(pos.length);
-                      const uv = prim.attributes.TEXCOORD_0 !== undefined ? readF(prim.attributes.TEXCOORD_0, 2) : new Float32Array((pos.length / 3) * 2);
-                      const idx = readIdx(prim.indices);
-                      let minX = 1e9, maxX = -1e9, minY = 1e9, minZ = 1e9, maxZ = -1e9;
-                      for (let i = 0; i < pos.length; i += 3) {
-                        if (pos[i] < minX) minX = pos[i]; if (pos[i] > maxX) maxX = pos[i];
-                        if (pos[i+1] < minY) minY = pos[i+1];
-                        if (pos[i+2] < minZ) minZ = pos[i+2]; if (pos[i+2] > maxZ) maxZ = pos[i+2];
+                      const parts = [];
+                      const addMesh = (mi, wx, wy, wz) => {
+                        const m = gltf.meshes[mi];
+                        if (!m || !m.primitives) return;
+                        for (const prim of m.primitives) {
+                          const pos = readF(prim.attributes.POSITION, 3);
+                          const norm = prim.attributes.NORMAL !== undefined ? readF(prim.attributes.NORMAL, 3) : new Float32Array(pos.length);
+                          const uv = prim.attributes.TEXCOORD_0 !== undefined ? readF(prim.attributes.TEXCOORD_0, 2) : new Float32Array((pos.length / 3) * 2);
+                          const idx = prim.indices !== undefined ? readIdx(prim.indices) : Uint32Array.from({length: pos.length / 3}, (_, k) => k);
+                          parts.push({ pos, norm, uv, idx, wx, wy, wz });
+                        }
+                      };
+                      const walkNode = (ni, px, py, pz) => {
+                        const n = gltf.nodes && gltf.nodes[ni];
+                        if (!n) return;
+                        const t = n.translation || [0, 0, 0];
+                        const wx = px + t[0], wy = py + t[1], wz = pz + t[2];
+                        if (n.mesh !== undefined) addMesh(n.mesh, wx, wy, wz);
+                        if (n.children) for (const c of n.children) walkNode(c, wx, wy, wz);
+                      };
+                      if (gltf.scenes && gltf.scenes[0] && gltf.scenes[0].nodes && gltf.nodes) {
+                        for (const rn of gltf.scenes[0].nodes) walkNode(rn, 0, 0, 0);
+                      } else if (gltf.meshes) {
+                        for (let mi = 0; mi < gltf.meshes.length; mi++) addMesh(mi, 0, 0, 0);
+                      }
+                      if (!parts.length) return;
+                      let minX = 1e9, maxX = -1e9, minY = 1e9, minZ = 1e9, maxZ = -1e9, totalIdx = 0;
+                      for (const pt of parts) {
+                        totalIdx += pt.idx.length;
+                        for (let i = 0; i < pt.pos.length; i += 3) {
+                          const x = pt.pos[i] + pt.wx, y = pt.pos[i+1] + pt.wy, z = pt.pos[i+2] + pt.wz;
+                          if (x < minX) minX = x; if (x > maxX) maxX = x;
+                          if (y < minY) minY = y;
+                          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+                        }
                       }
                       const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
                       const sc = 3.90 / Math.max(0.01, maxZ - minZ);
-                      const arr = new Float32Array(idx.length * 8);
-                      for (let k = 0; k < idx.length; k++) {
-                        const vi = idx[k], o = k * 8;
-                        arr[o]   = (pos[vi*3]   - cx) * sc;
-                        arr[o+1] = (pos[vi*3+1] - minY) * sc;
-                        arr[o+2] = (pos[vi*3+2] - cz) * sc;
-                        const nx = norm[vi*3], ny = norm[vi*3+1], nz = norm[vi*3+2];
-                        const nl = Math.hypot(nx, ny, nz) || 1;
-                        arr[o+3] = nx / nl; arr[o+4] = ny / nl; arr[o+5] = nz / nl;
-                        arr[o+6] = uv[vi*2]; arr[o+7] = uv[vi*2+1];
+                      const arr = new Float32Array(totalIdx * 8);
+                      let o = 0;
+                      for (const pt of parts) {
+                        for (let k = 0; k < pt.idx.length; k++) {
+                          const vi = pt.idx[k];
+                          arr[o]   = (pt.pos[vi*3]   + pt.wx - cx) * sc;
+                          arr[o+1] = (pt.pos[vi*3+1] + pt.wy - minY) * sc;
+                          arr[o+2] = (pt.pos[vi*3+2] + pt.wz - cz) * sc;
+                          const nx = pt.norm[vi*3], ny = pt.norm[vi*3+1], nz = pt.norm[vi*3+2];
+                          const nl = Math.hypot(nx, ny, nz) || 1;
+                          arr[o+3] = nx / nl; arr[o+4] = ny / nl; arr[o+5] = nz / nl;
+                          arr[o+6] = pt.uv[vi*2]; arr[o+7] = pt.uv[vi*2+1];
+                          o += 8;
+                        }
                       }
                       glbVertData = arr;
-                      glbVertCount = idx.length;
+                      glbVertCount = totalIdx;
                       glbDirty = true;
                       if (gltf.images && gltf.images.length > 0 && gltf.images[0].bufferView !== undefined) {
                         const ibv = bvs[gltf.images[0].bufferView];
@@ -3516,7 +3548,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                   stopMarkers = [];
                   map.triggerRepaint();
                 };
-                window.showRouteOverview = function(minLon, minLat, maxLon, maxLat, bottomPadPx) {
+                window.showRouteOverview = function(minLon, minLat, maxLon, maxLat, bottomPadPx, topPadPx) {
                   isOverviewLock = true;
                   userExploring = true;
                   applyTrafficOpacity(true);
@@ -3524,15 +3556,17 @@ class OsmMapFragment : Fragment(), LocationListener {
                   try {
                     const spanLon = Math.max(Math.abs(maxLon - minLon), 0.004);
                     const spanLat = Math.max(Math.abs(maxLat - minLat), 0.004);
-                    const padLon = spanLon * 0.10;
-                    const padLat = spanLat * 0.10;
-                    const maxAllowB = Math.max(180, Math.round((window.innerHeight || 720) * 0.56));
+                    const padLon = spanLon * 0.08;
+                    const padLat = spanLat * 0.08;
+                    const vh = window.innerHeight || 720;
+                    const tPad = (typeof topPadPx === 'number' && topPadPx > 40) ? Math.min(topPadPx, Math.round(vh * 0.28)) : 84;
+                    const maxAllowB = Math.max(180, vh - tPad - 110);
                     const bPad = (typeof bottomPadPx === 'number' && bottomPadPx > 60)
                       ? Math.min(bottomPadPx, maxAllowB)
-                      : Math.min(320, maxAllowB);
+                      : Math.min(340, maxAllowB);
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
-                      { padding: { top: 94, bottom: bPad, left: 52, right: 64 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
+                      { padding: { top: tPad, bottom: bPad, left: 46, right: 60 }, pitch: 0, bearing: 0, maxZoom: 16, duration: 650 }
                     );
                   } catch (e) {
                     map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 600 });
@@ -3918,19 +3952,31 @@ class OsmMapFragment : Fragment(), LocationListener {
         refreshActiveRouteTrafficOverlay(active)
     }
 
+    private fun cleanRouteSubtitle(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw.split("•", ",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("Recent", ignoreCase = true) }
+            .distinct()
+            .take(2)
+            .joinToString(" • ")
+    }
+
     private fun rebuildRouteOptionChips() {
         if (!isAdded || !::routeOptionsRow.isInitialized) return
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val tfReg = AppConfig.getTypeface(ctx, extraBold = false)
         routeOptionsRow.removeAllViews()
 
         if (previewRoutes.size <= 1) {
             routeOptionsScroll.isVisible = false
             return
         }
-        val fastestMin = previewRoutes.minOf { it.totalDurMin }
-        previewRoutes.forEachIndexed { idx, r ->
+        val shown = previewRoutes.take(3)
+        val fastestMin = shown.minOf { it.totalDurMin }
+        shown.forEachIndexed { idx, r ->
             val selected = (idx == selectedRouteIndex)
             val deltaMin = r.totalDurMin - fastestMin
             val tag = when {
@@ -3938,23 +3984,62 @@ class OsmMapFragment : Fragment(), LocationListener {
                 deltaMin > 0 -> "+${deltaMin}m"
                 else -> "Alt ${idx + 1}"
             }
-            val via = if (r.summaryRoad.isNotBlank()) " • ${r.summaryRoad.take(18)}" else ""
-            val chip = Button(ctx).apply {
-                text = "${r.totalDurMin} min (${String.format(Locale.US, "%.1f", r.totalDistKm)} km) • $tag$via"
-                isAllCaps = false
-                minWidth = 0
-                minimumWidth = 0
-                minHeight = 0
-                minimumHeight = 0
-                textSize = AppConfig.sp(ctx, 11.5f)
-                typeface = tfBold
+            val tollLabel = when {
+                r.tollCount > 0 && r.estTollInr > 0 -> "Toll ~₹${r.estTollInr}"
+                r.tollCount > 0 -> "${r.tollCount} Toll${if (r.tollCount > 1) "s" else ""}"
+                else -> "No Tolls"
+            }
+            val box = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
                 background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 14, if (selected) 0 else p.outline)
-                setTextColor(if (selected) p.onPrimary else p.textPrimary)
-                setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+                setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false))
+                isClickable = true
+                isFocusable = true
                 setOnClickListener { selectPreviewRoute(idx) }
             }
-            routeOptionsRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
-                if (idx > 0) marginStart = AppConfig.dp(ctx, 6, false)
+            val topLine = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val tvTime = TextView(ctx).apply {
+                text = "${r.totalDurMin} min"
+                textSize = AppConfig.sp(ctx, 13f)
+                typeface = tfBold
+                setTextColor(if (selected) p.onPrimary else p.textPrimary)
+            }
+            val tvTag = TextView(ctx).apply {
+                text = " • $tag"
+                textSize = AppConfig.sp(ctx, 10.5f)
+                typeface = tfBold
+                setTextColor(if (selected) p.onPrimary else p.primary)
+            }
+            topLine.addView(tvTime)
+            topLine.addView(tvTag)
+
+            val tvDistToll = TextView(ctx).apply {
+                text = "${String.format(Locale.US, "%.1f", r.totalDistKm)} km  •  $tollLabel"
+                textSize = AppConfig.sp(ctx, 10.8f)
+                typeface = tfBold
+                setTextColor(
+                    if (selected) p.onPrimary
+                    else if (r.tollCount > 0) 0xFFFF9F0A.toInt() else 0xFF30D158.toInt()
+                )
+            }
+            val viaClean = r.summaryRoad.ifBlank { "Standard route" }
+            val tvVia = TextView(ctx).apply {
+                text = "via $viaClean"
+                textSize = AppConfig.sp(ctx, 10f)
+                typeface = tfReg
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(if (selected) 0xE6FFFFFF.toInt() else p.textSecondary)
+            }
+            box.addView(topLine)
+            box.addView(tvDistToll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 2, false) })
+            box.addView(tvVia, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 2, false) })
+
+            routeOptionsRow.addView(box, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                if (idx > 0) marginStart = AppConfig.dp(ctx, 8, false)
             })
         }
         routeOptionsScroll.isVisible = true
@@ -3966,9 +4051,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         val route = previewRoutes[selectedRouteIndex]
         pendingRoute = route
         previewTitle.text = route.destName
+        val tollInfo = when {
+            route.tollCount > 0 && route.estTollInr > 0 -> " • Toll ~₹${route.estTollInr}"
+            route.tollCount > 0 -> " • ${route.tollCount} Toll"
+            else -> " • No Tolls"
+        }
         val via = if (route.summaryRoad.isNotBlank()) " • via ${route.summaryRoad}" else ""
-        val subPart = if (route.destSubtitle.isNotBlank()) " • ${route.destSubtitle}" else ""
-        previewMeta.text = "${route.totalDurMin} min (${String.format(Locale.US, "%.1f", route.totalDistKm)} km)$via$subPart"
+        val cleanSub = cleanRouteSubtitle(route.destSubtitle)
+        val subPart = if (cleanSub.isNotBlank()) " • $cleanSub" else ""
+        previewMeta.text = "${route.totalDurMin} min (${String.format(Locale.US, "%.1f", route.totalDistKm)} km)$tollInfo$via$subPart"
         rebuildRouteOptionChips()
         renderActiveRouteOnMap()
         lastBroadcastEtaMin = route.totalDurMin
@@ -4343,11 +4434,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                     previewCard.post {
                         if (!isAdded) return@post
                         val dens = resources.displayMetrics.density.coerceAtLeast(1f)
-                        val cardH = previewCard.height.takeIf { it > 80 } ?: AppConfig.dp(requireContext(), 230, false)
-                        val bottomPadCss = ((cardH / dens) + 46f).toInt().coerceIn(220, 440)
+                        val stackH = if (::bottomStackRef.isInitialized && bottomStackRef.height > 80) bottomStackRef.height
+                            else (previewCard.height.takeIf { it > 80 } ?: AppConfig.dp(requireContext(), 260, false)) + AppConfig.dp(requireContext(), 44, false)
+                        val topH = if (::searchBar.isInitialized && searchBar.bottom > 20) searchBar.bottom
+                            else AppConfig.dp(requireContext(), 64, false)
+                        val bottomPadCss = ((stackH / dens) + 26f).toInt().coerceIn(220, 520)
+                        val topPadCss = ((topH / dens) + 20f).toInt().coerceIn(72, 160)
                         webMapView?.evaluateJavascript(
                             "window.setDestPin && window.setDestPin(${destPt.latitude}, ${destPt.longitude});" +
-                                "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}, $bottomPadCss);",
+                                "window.showRouteOverview && window.showRouteOverview(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]}, $bottomPadCss, $topPadCss);",
                             null
                         )
                     }
@@ -4434,6 +4529,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                         if (pts.size < 2) continue
                         val steps = ArrayList<NavStep>()
                         var summaryRoad = ""
+                        var tollSegments = 0
+                        var tollDistM = 0.0
+                        var prevStepWasToll = false
                         val legs = rObj.optJSONArray("legs")
                         if (legs != null && legs.length() > 0) {
                             for (legIdx in 0 until legs.length()) {
@@ -4445,16 +4543,45 @@ class OsmMapFragment : Fragment(), LocationListener {
                                     val man = st.optJSONObject("maneuver") ?: continue
                                     val loc = man.optJSONArray("location") ?: continue
                                     val pt = MapPt(loc.getDouble(1), loc.getDouble(0))
+                                    val stName = st.optString("name", "").trim()
+                                    val stDist = st.optDouble("distance", 0.0)
+                                    var stepHasToll = stName.contains("toll", ignoreCase = true) ||
+                                        stName.contains("expressway", ignoreCase = true) ||
+                                        stName.contains("peripheral", ignoreCase = true)
+                                    if (!stepHasToll) {
+                                        val inters = st.optJSONArray("intersections")
+                                        if (inters != null) {
+                                            for (ii in 0 until inters.length()) {
+                                                val cls = inters.getJSONObject(ii).optJSONArray("classes") ?: continue
+                                                for (ci in 0 until cls.length()) {
+                                                    if (cls.optString(ci).equals("toll", ignoreCase = true)) {
+                                                        stepHasToll = true
+                                                        break
+                                                    }
+                                                }
+                                                if (stepHasToll) break
+                                            }
+                                        }
+                                    }
+                                    if (stepHasToll) {
+                                        tollDistM += stDist
+                                        if (!prevStepWasToll) tollSegments++
+                                    }
+                                    prevStepWasToll = stepHasToll
                                     val (uiText, speech) = formatManeuver(
                                         man.optString("type", "continue"),
                                         man.optString("modifier", ""),
-                                        st.optString("name", "").trim()
+                                        stName
                                     )
-                                    steps.add(NavStep(uiText, speech, pt, st.optDouble("distance", 0.0)))
+                                    steps.add(NavStep(uiText, speech, pt, stDist))
                                 }
                             }
                         }
-                        merged.add(ActiveRouteData(destName, destSubtitle, destPt, pts, distKm, durMin, steps, summaryRoad))
+                        val estToll = if (tollSegments > 0) {
+                            val rawInr = ((tollDistM / 1000.0) * 1.85).roundToInt().coerceAtLeast(tollSegments * 45)
+                            ((rawInr + 2) / 5) * 5
+                        } else 0
+                        merged.add(ActiveRouteData(destName, destSubtitle, destPt, pts, distKm, durMin, steps, summaryRoad, tollSegments, estToll))
                     }
                 }
             }

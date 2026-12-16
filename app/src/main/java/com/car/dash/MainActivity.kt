@@ -268,6 +268,7 @@ class MainActivity : AppCompatActivity() {
         edgePill.setOnClickListener { showDock() }
 
         fun openSplitView() {
+            if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnSplit
             panelA.isVisible = true
             panelB.isVisible = true
@@ -288,6 +289,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnMapOnly).setOnClickListener {
+            if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnMapOnly
             panelA.isVisible = true
             panelB.isVisible = false
@@ -301,6 +303,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.btnMediaOnly).setOnClickListener {
+            if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnMediaOnly
             panelA.isVisible = false
             panelB.isVisible = true
@@ -429,6 +432,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshMiniPlayerVisibility() {
+        if (clusterOverlay != null) {
+            miniPlayerPill.isVisible = false
+            return
+        }
         val mapOnlyMode = panelA.isVisible && !panelB.isVisible
         miniPlayerPill.isVisible = mapOnlyMode && lastMiniHasMedia
     }
@@ -2423,8 +2430,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var prevDockModeBeforeCockpit: Int = R.id.btnSplit
+
     private fun openSpeedometerCluster() {
         if (clusterOverlay != null) return
+        if (activeDockModeId != R.id.btnSpeedometer) {
+            prevDockModeBeforeCockpit = activeDockModeId
+        }
         if (obdManager == null) {
             obdManager = ObdTelemetryManager { _ -> }
         }
@@ -2435,10 +2447,13 @@ class MainActivity : AppCompatActivity() {
             onCockpitInteract = { if (AppConfig.isDockAutoHide(this)) animateDock(false) }
         )
         clusterOverlay = ov
+        activeDockModeId = R.id.btnSpeedometer
         val mainRow = findViewById<LinearLayout>(R.id.mainRow)
         val splitRootV = findViewById<View>(R.id.splitRoot)
         splitRootV.visibility = View.GONE
         mainRow.addView(ov, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        refreshDockButtonStyles()
+        refreshMiniPlayerVisibility()
         if (AppConfig.isDockAutoHide(this)) {
             handler.removeCallbacks(hideDockRunnable)
             animateDock(false)
@@ -2453,6 +2468,11 @@ class MainActivity : AppCompatActivity() {
         clusterOverlay?.let { mainRow.removeView(it) }
         clusterOverlay = null
         findViewById<View>(R.id.splitRoot)?.visibility = View.VISIBLE
+        if (activeDockModeId == R.id.btnSpeedometer) {
+            activeDockModeId = prevDockModeBeforeCockpit
+        }
+        refreshDockButtonStyles()
+        refreshMiniPlayerVisibility()
     }
 
     @SuppressLint("MissingPermission")
