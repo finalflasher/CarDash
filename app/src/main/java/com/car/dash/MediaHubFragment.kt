@@ -5073,14 +5073,28 @@ class MediaHubFragment : Fragment() {
                 when (entry.sourceType) {
                     MediaSourceType.KINO -> playKinoFast(entry, forcedSeekMs)
                     MediaSourceType.YT_MUSIC -> {
-                        val localF = OfflineMusicManager.getLocalFile(requireContext(), OfflineMusicManager.keyFor(entry))
+                        val ctxNow = requireContext()
+                        val localF = OfflineMusicManager.getLocalFile(ctxNow, OfflineMusicManager.keyFor(entry))
                         if (localF != null) {
                             withContext(Dispatchers.Main) {
-                                player.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(localF)))
+                                if (!isAdded) return@withContext
+                                playerPanelExpanded = true
+                                updatePlayerPanelVisibility(animate = true)
+                                btnAudioTrack.isVisible = false
+                                btnVersionSwitch.isVisible = false
+                                player.trackSelectionParameters = player.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                                    .build()
+                                val localDsf = androidx.media3.datasource.DefaultDataSource.Factory(ctxNow)
+                                val localSrc = ProgressiveMediaSource.Factory(localDsf)
+                                    .createMediaSource(MediaItem.fromUri(android.net.Uri.fromFile(localF)))
+                                player.setMediaSource(localSrc)
                                 player.prepare()
+                                if (forcedSeekMs != null && forcedSeekMs > 0L) player.seekTo(forcedSeekMs)
                                 player.playWhenReady = true
                                 setTrackLoadingState(false, entry)
-                                showTransientStatus("Playing Offline: ${entry.title}")
+                                showTransientStatus("Offline Audio • ${OfflineMusicManager.formatBytes(localF.length())}")
                             }
                         } else {
                             playYouTubeOrMusicNative(entry, audioOnly = true, forcedSeekMs = forcedSeekMs)
@@ -5455,9 +5469,10 @@ class MediaHubFragment : Fragment() {
                         if (!isAdded) break
                         progBar.progress = (((idx + 1) * 100) / candidates.size).coerceIn(1, 100)
                         statusTv.text = "Downloading ${idx + 1}/${candidates.size}: ${song.title}"
-                        val resolved = try { YtExtractor.getPlayableStream(ctx, song.url, audioOnly = true, maxHeight = 360) } catch (_: Exception) { null }
-                        val url = (resolved?.audioUrl ?: resolved?.videoUrl).orEmpty()
-                        if (url.isNotBlank() && OfflineMusicManager.downloadEntry(ctx, song, url)) {
+                        val resolved = try { YtExtractor.getStrictAudioDownloadStream(ctx, song.url) } catch (_: Exception) { null }
+                        val url = resolved?.videoUrl.orEmpty()
+                        val ua = resolved?.userAgent.orEmpty()
+                        if (url.isNotBlank() && OfflineMusicManager.downloadEntry(ctx, song, url, ua)) {
                             ok++
                         }
                     }

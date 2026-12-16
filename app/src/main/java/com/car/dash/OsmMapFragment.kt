@@ -163,6 +163,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var navTripStartMs: Long = 0L
     private var navTripMaxKmh: Int = 0
     private var tripSummaryOverlay: FrameLayout? = null
+    private lateinit var overviewAltRoutesBar: LinearLayout
+    private var overviewAltRefreshJob: Job? = null
     private lateinit var speedCamBanner: TextView
     private lateinit var avgSpeedZonePill: TextView
     private lateinit var telemetryBar: LinearLayout
@@ -1176,6 +1178,15 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val telemetryScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
+            overviewAltRoutesBar = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                visibility = View.GONE
+                elevation = AppConfig.dp(ctx, 8, false).toFloat()
+            }
+            addView(overviewAltRoutesBar, LinearLayout.LayoutParams(-1, -2).apply {
+                marginEnd = AppConfig.dp(ctx, 56, false)
+                bottomMargin = AppConfig.dp(ctx, 8, false)
+            })
             addView(telemetryBar, ViewGroup.LayoutParams(-2, -2))
         }
 
@@ -4912,6 +4923,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         navTripStartMeters = tripDistanceMeters
         navTripStartMs = System.currentTimeMillis()
         navTripMaxKmh = currentSpeedKmh
+        overviewAltRefreshJob?.cancel()
+        if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
         isOverviewMode = false
         btnRouteOverview.text = "Overview"
         activeStepIdx = 0
@@ -4953,6 +4966,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         val botOcc = if (::previewCard.isInitialized && previewCard.isVisible && ::bottomStackRef.isInitialized && bottomStackRef.height > 80) {
             (mapH - bottomStackRef.top.toFloat()).coerceAtLeast(bottomStackRef.height.toFloat())
+        } else if (::overviewAltRoutesBar.isInitialized && overviewAltRoutesBar.isVisible) {
+            val h = if (::bottomStackRef.isInitialized && bottomStackRef.height > 80)
+                (mapH - bottomStackRef.top.toFloat()).coerceAtLeast(bottomStackRef.height.toFloat())
+            else AppConfig.dp(requireContext(), 138, false).toFloat()
+            h
         } else if (::telemetryBar.isInitialized && telemetryBar.isVisible) {
             AppConfig.dp(requireContext(), 54, false).toFloat()
         } else {
@@ -4967,6 +4985,96 @@ class OsmMapFragment : Fragment(), LocationListener {
         )
     }
 
+    private fun renderOverviewAltRouteCards() {
+        if (!isAdded || !::overviewAltRoutesBar.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        val tf = AppConfig.getTypeface(ctx)
+        overviewAltRoutesBar.removeAllViews()
+        if (!isNavigating || !isOverviewMode || previewRoutes.isEmpty()) {
+            overviewAltRoutesBar.isVisible = false
+            return
+        }
+        overviewAltRoutesBar.isVisible = true
+        val bestDur = previewRoutes.minOfOrNull { it.totalDurMin } ?: previewRoutes.first().totalDurMin
+        val routesToShow = previewRoutes.take(3)
+        routesToShow.forEachIndexed { idx, rt ->
+            val sel = (idx == selectedRouteIndex)
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = if (sel) AppConfig.roundedBg(ctx, p.primary, 14) else AppConfig.floatingSurfaceBg(ctx, p, 14)
+                val padH = AppConfig.dp(ctx, 11, false)
+                val padV = AppConfig.dp(ctx, 8, false)
+                setPadding(padH, padV, padH, padV)
+                setOnClickListener {
+                    if (selectedRouteIndex == idx) return@setOnClickListener
+                    selectedRouteIndex = idx
+                    pendingRoute = rt
+                    activeStepIdx = 0
+                    lastSpokenKey = ""
+                    renderActiveRouteOnMap()
+                    renderOverviewAltRouteCards()
+                    if (rt.steps.isNotEmpty()) {
+                        navBannerText.text = rt.steps[0].instruction
+                    }
+                    val etaClock = java.text.SimpleDateFormat("h:mm a", Locale.US)
+                        .format(java.util.Date(System.currentTimeMillis() + rt.totalDurMin * 60_000L))
+                    navSubText.text = "ETA $etaClock • ${String.format(Locale.US, "%.1f", rt.totalDistKm)} km • ${rt.totalDurMin} min"
+                    lastBroadcastEtaMin = rt.totalDurMin
+                    (activity as? MainActivity)?.updateNavigationEta(rt.totalDurMin, rt.destName)
+                    Toast.makeText(
+                        ctx,
+                        "Route switched (${rt.totalDurMin} min${if (rt.summaryRoad.isNotBlank()) " • via ${rt.summaryRoad}" else ""})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            val deltaStr = when {
+                rt.totalDurMin <= bestDur -> "Fastest"
+                else -> "+${rt.totalDurMin - bestDur}m"
+            }
+            val topTv = TextView(ctx).apply {
+                text = "${rt.totalDurMin} min • $deltaStr"
+                textSize = AppConfig.sp(ctx, 13f)
+                typeface = tfBold
+                setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val tollStr = when {
+                rt.tollCount > 0 && rt.estTollInr > 0 -> "Toll ~₹${rt.estTollInr}"
+                rt.tollCount > 0 -> "${rt.tollCount} Toll"
+                else -> "No Tolls"
+            }
+            val midTv = TextView(ctx).apply {
+                text = "${String.format(Locale.US, "%.1f", rt.totalDistKm)} km • $tollStr"
+                textSize = AppConfig.sp(ctx, 11f)
+                typeface = tfBold
+                setTextColor(if (sel) p.onPrimary else if (rt.tollCount > 0) 0xFFF59E0B.toInt() else p.textSecondary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val viaTv = TextView(ctx).apply {
+                text = if (rt.summaryRoad.isNotBlank()) "via ${rt.summaryRoad}" else "Route ${idx + 1}"
+                textSize = AppConfig.sp(ctx, 10.5f)
+                typeface = tf
+                setTextColor(if (sel) 0xFFE2E8F0.toInt() else p.textSecondary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            card.addView(topTv)
+            card.addView(midTv)
+            card.addView(viaTv)
+            overviewAltRoutesBar.addView(
+                card,
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (idx < routesToShow.lastIndex) marginEnd = AppConfig.dp(ctx, 8, false)
+                }
+            )
+        }
+    }
+
     private fun toggleRouteOverview() {
         val route = pendingRoute ?: return
         if (!isNavigating) return
@@ -4974,17 +5082,42 @@ class OsmMapFragment : Fragment(), LocationListener {
             isOverviewMode = true
             btnRouteOverview.text = "Resume"
             addStopPanel.isVisible = false
-            val pts = route.points + MapPt(currentLat, currentLon) + route.destPoint
-            val b = computeBounds(pts)
+            renderOverviewAltRouteCards()
+            val allPts = (if (previewRoutes.isNotEmpty()) previewRoutes.flatMap { it.points } else route.points) +
+                MapPt(currentLat, currentLon) + route.destPoint
+            val b = computeBounds(allPts)
             if (lastTrafficRouteGeoJson.isNotBlank()) {
                 webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);", null)
             }
-            dispatchDynamicRouteOverview(b, route.destPoint)
+            overviewAltRoutesBar.post {
+                if (isAdded && isOverviewMode) dispatchDynamicRouteOverview(b, route.destPoint)
+            }
+            // Refresh alternative routes live from current GPS location!
+            overviewAltRefreshJob?.cancel()
+            overviewAltRefreshJob = lifecycleScope.launch {
+                val originNow = MapPt(currentLat, currentLon)
+                val stopsNow = activeStops.map { it.point }
+                val fresh = fetchOsrmRoutesWithSteps(originNow, stopsNow, route.destPoint, route.destName, route.destSubtitle)
+                if (!isAdded || !isNavigating || !isOverviewMode || fresh.isEmpty()) return@launch
+                previewRoutes = fresh
+                selectedRouteIndex = 0
+                pendingRoute = fresh[0]
+                activeStepIdx = 0
+                renderActiveRouteOnMap()
+                renderOverviewAltRouteCards()
+                val freshPts = fresh.flatMap { it.points } + originNow + route.destPoint
+                val freshB = computeBounds(freshPts)
+                overviewAltRoutesBar.post {
+                    if (isAdded && isOverviewMode) dispatchDynamicRouteOverview(freshB, route.destPoint)
+                }
+            }
         } else {
+            overviewAltRefreshJob?.cancel()
             isOverviewMode = false
             userExploringMap = false
             autoRelockHandler.removeCallbacks(clearExploreRunnable)
             btnRouteOverview.text = "Overview"
+            if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
             val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
             webMapView?.evaluateJavascript(
                 "window.resumeChaseCamera && window.resumeChaseCamera($zoom, $pitch, $currentLat, $currentLon, $currentBearing);",
@@ -5001,6 +5134,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             AppConfig.saveParkedLocation(requireContext(), currentLat, currentLon, endedDest ?: "Parked Car")
         }
         isNavigating = false
+        overviewAltRefreshJob?.cancel()
+        if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
         isOverviewMode = false
         btnRouteOverview.text = "Overview"
         navBannerCard.isVisible = false
@@ -5098,6 +5233,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         viaStopBar.isVisible = false
         activeStops.clear()
         isNavigating = false
+        overviewAltRefreshJob?.cancel()
+        if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
         isOverviewMode = false
         btnRouteOverview.text = "Overview"
         routeTrafficJob?.cancel()

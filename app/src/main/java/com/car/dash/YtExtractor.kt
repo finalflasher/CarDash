@@ -1543,6 +1543,51 @@ object YtExtractor {
         return TurboNetwork.raceFirstNonNull(*blocks.toTypedArray())
     }
 
+    /**
+     * Strictly resolves a pure AUDIO-ONLY downloadable stream (audio/mp4 m4a or audio/webm opus).
+     * NEVER returns a muxed video stream (itag 18/22) or HLS (.m3u8) playlist.
+     */
+    suspend fun getStrictAudioDownloadStream(
+        ctx: Context,
+        ytUrl: String
+    ): YtPlayableStream? = withContext(Dispatchers.IO) {
+        val primary = getPlayableStream(ctx, ytUrl, audioOnly = true, maxHeight = 360)
+        if (primary != null && !primary.isHls && !primary.sourceLabel.contains("Muxed", ignoreCase = true)) {
+            val u = primary.videoUrl
+            if (u.isNotBlank() && !u.contains(".m3u8", ignoreCase = true) && !u.contains("mime=video", ignoreCase = true)) {
+                return@withContext primary
+            }
+        }
+        // Fallback: NewPipe pure audioStreams only (preferring audio/mp4 M4A or high-bitrate Opus)
+        try {
+            init(ctx)
+            val info = StreamInfo.getInfo(ServiceList.YouTube, ytUrl)
+            val itagRe = Regex("[?&]itag=(\\d+)")
+            val best = info.audioStreams
+                .filter { st ->
+                    val u = st.content.orEmpty()
+                    val m = st.format?.mimeType.orEmpty().lowercase(Locale.US)
+                    u.isNotBlank() && !u.contains(".m3u8", ignoreCase = true) && (m.startsWith("audio/") || u.contains("mime=audio", ignoreCase = true))
+                }
+                .maxByOrNull { st ->
+                    val bps = if (st.averageBitrate in 1..2000) st.averageBitrate * 1000 else st.averageBitrate
+                    val mime = st.format?.mimeType.orEmpty()
+                    val itag = itagRe.find(st.content.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    scoreAudioFormat(bps, mime, itag)
+                }
+                ?.content
+            if (!best.isNullOrBlank()) {
+                return@withContext YtPlayableStream(
+                    videoUrl = best,
+                    userAgent = inferUserAgentForUrl(best),
+                    isHls = false,
+                    sourceLabel = "NPE:StrictAudio"
+                )
+            }
+        } catch (_: Exception) {}
+        null
+    }
+
     suspend fun getPlayableStream(
         ctx: Context,
         ytUrl: String,
