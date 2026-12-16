@@ -128,7 +128,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "5.7.0"
+    const val APP_VERSION = "5.8.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -299,6 +299,17 @@ object AppConfig {
 
     fun isTrafficLayerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_traffic_layer", true)
     fun setTrafficLayerEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_traffic_layer", enabled).apply()
+
+    // Live Traffic Refresh Interval (10s .. 120s, default 10s)
+    fun getTrafficRefreshSec(ctx: Context): Int = prefs(ctx).getInt("traffic_refresh_sec", 10).coerceIn(10, 120)
+    fun setTrafficRefreshSec(ctx: Context, sec: Int) = prefs(ctx).edit().putInt("traffic_refresh_sec", sec.coerceIn(10, 120)).apply()
+
+    // Speed-Dynamic Chase Camera Auto Zoom-Out Intensity (0.0 .. 3.0 zoom levels, default 1.5) & Top Speed Range (50 .. 140 km/h, default 100)
+    fun getSpeedZoomIntensity(ctx: Context): Float = prefs(ctx).getFloat("speed_zoom_intensity", 1.5f).coerceIn(0f, 3.0f)
+    fun setSpeedZoomIntensity(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("speed_zoom_intensity", v.coerceIn(0f, 3.0f)).apply()
+
+    fun getSpeedZoomMaxKmh(ctx: Context): Int = prefs(ctx).getInt("speed_zoom_max_kmh", 100).coerceIn(50, 140)
+    fun setSpeedZoomMaxKmh(ctx: Context, kmh: Int) = prefs(ctx).edit().putInt("speed_zoom_max_kmh", kmh.coerceIn(50, 140)).apply()
 
     fun getVoiceGuidanceMode(ctx: Context): VoiceGuidanceMode {
         val raw = prefs(ctx).getInt("voice_guidance_mode", -1)

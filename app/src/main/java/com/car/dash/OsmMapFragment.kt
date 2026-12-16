@@ -165,8 +165,11 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var tripSummaryOverlay: FrameLayout? = null
     private lateinit var overviewAltRoutesBar: LinearLayout
     private var overviewAltRefreshJob: Job? = null
+    private lateinit var mapTimePill: android.widget.TextClock
     private lateinit var speedCamBanner: TextView
     private lateinit var avgSpeedZonePill: TextView
+    private lateinit var trafficDelayPill: TextView
+    private var lastTrafficSegments: List<Pair<List<MapPt>, Int>> = emptyList()
     private lateinit var telemetryBar: LinearLayout
     private lateinit var telemetrySep1: TextView
     private lateinit var telemetrySep2: TextView
@@ -1136,10 +1139,27 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         topOverlayRef = topOverlay
+        mapTimePill = android.widget.TextClock(ctx).apply {
+            format12Hour = "hh:mm"
+            format24Hour = "HH:mm"
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            elevation = AppConfig.dp(ctx, 4, false).toFloat()
+        }
+        trafficDelayPill = TextView(ctx).apply {
+            visibility = View.GONE
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            elevation = AppConfig.dp(ctx, 5, false).toFloat()
+        }
+
         val topRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        topRow.addView(mapTimePill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8) })
         topRow.addView(searchBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
         topRow.addView(speedCluster, LinearLayout.LayoutParams(-2, -2))
         topOverlay.addView(topRow)
@@ -1153,6 +1173,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             topMargin = AppConfig.dp(ctx, 5)
         })
         topOverlay.addView(avgSpeedZonePill, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = AppConfig.dp(ctx, 4)
+        })
+        topOverlay.addView(trafficDelayPill, LinearLayout.LayoutParams(-2, -2).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = AppConfig.dp(ctx, 4)
         })
@@ -1244,18 +1268,26 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     // ==================== CAMERA PRESETS & PERFORMANCE MODE (2D / 3D) ====================
 
+    fun setLeftDockHidden(hidden: Boolean) {
+        if (::mapTimePill.isInitialized) {
+            mapTimePill.isVisible = hidden
+        }
+    }
+
     private fun computeCameraParams(speedKmh: Int): Pair<Double, Float> {
         val ctx = context ?: return 19.8 to 0f
         val perf2D = AppConfig.isMapPerformanceMode(ctx)
         val preset = cameraPresets[activeCamPresetIdx.coerceIn(0, cameraPresets.lastIndex)]
-        val t = ((speedKmh - 15f) / 85f).coerceIn(0f, 1f)
+        val maxKmh = AppConfig.getSpeedZoomMaxKmh(ctx).toFloat().coerceAtLeast(35f)
+        val maxZoomOut = AppConfig.getSpeedZoomIntensity(ctx).toDouble()
+        val t = ((speedKmh - 15f) / (maxKmh - 15f)).coerceIn(0f, 1f)
         return if (perf2D) {
-            val zoom = (preset.zoom2D - t * 1.1).coerceIn(14.5, 20.4)
+            val zoom = (preset.zoom2D - t * (maxZoomOut * 0.85)).coerceIn(13.0, 20.4)
             zoom to 0f
         } else {
             val pitch = preset.pitch3D.coerceIn(0f, 60f)
-            val pullback = if (pitch <= 1f) t * 1.0 else t * 1.5
-            val zoom = (preset.zoom3D - pullback).coerceIn(15.0, 21.4)
+            val pullback = if (pitch <= 1f) t * (maxZoomOut * 0.85) else t * maxZoomOut
+            val zoom = (preset.zoom3D - pullback).coerceIn(13.2, 21.4)
             zoom to pitch
         }
     }
@@ -4060,15 +4092,122 @@ class OsmMapFragment : Fragment(), LocationListener {
         routeTrafficJob = lifecycleScope.launch {
             val segments = sampleRouteTrafficColors(route.points)
             if (!isAdded || pendingRoute !== route) return@launch
+            lastTrafficSegments = segments
             pushRouteToMap(segments)
+            updateTrafficDelayPill(MapPt(currentLat, currentLon))
         }
+    }
+
+    private fun updateTrafficDelayPill(curPt: MapPt) {
+        if (!isAdded || !::trafficDelayPill.isInitialized) return
+        if (!isNavigating || lastTrafficSegments.isEmpty()) {
+            trafficDelayPill.isVisible = false
+            return
+        }
+        val blue = 0xFF1A73E8.toInt()
+        val yellow = 0xFFFACC15.toInt()
+        val orange = 0xFFF97316.toInt()
+        val red = 0xFFDC2626.toInt()
+
+        // Locate closest segment & point index to car's current GPS position
+        var bestSeg = 0
+        var bestPt = 0
+        var bestDistKm = Double.MAX_VALUE
+        lastTrafficSegments.forEachIndexed { sIdx, (pts, _) ->
+            pts.forEachIndexed { pIdx, pt ->
+                val d = haversineKm(curPt.latitude, curPt.longitude, pt.latitude, pt.longitude)
+                if (d < bestDistKm) {
+                    bestDistKm = d
+                    bestSeg = sIdx
+                    bestPt = pIdx
+                }
+            }
+        }
+        if (bestDistKm > 0.6) {
+            trafficDelayPill.isVisible = false
+            return
+        }
+
+        fun segLenKm(pts: List<MapPt>, startIdx: Int): Double {
+            var km = 0.0
+            for (i in startIdx until pts.lastIndex) {
+                km += haversineKm(pts[i].latitude, pts[i].longitude, pts[i + 1].latitude, pts[i + 1].longitude)
+            }
+            return km
+        }
+
+        // Scan forward from current position to find current or upcoming traffic jam (<= 1.5 km ahead)
+        var distBeforeJamKm = 0.0
+        var jamStartSeg = -1
+        for (sIdx in bestSeg until lastTrafficSegments.size) {
+            val (pts, col) = lastTrafficSegments[sIdx]
+            val startP = if (sIdx == bestSeg) bestPt else 0
+            if (col != blue) {
+                jamStartSeg = sIdx
+                break
+            }
+            distBeforeJamKm += segLenKm(pts, startP)
+            if (distBeforeJamKm > 1.5) break
+        }
+        if (jamStartSeg < 0) {
+            trafficDelayPill.isVisible = false
+            return
+        }
+
+        // Sum contiguous jammed stretch (Yellow / Orange / Red) and estimate clear time
+        var jamKm = 0.0
+        var jamMinutes = 0.0
+        var worstCol = yellow
+        val insideJam = (jamStartSeg == bestSeg && distBeforeJamKm < 0.08)
+        for (sIdx in jamStartSeg until lastTrafficSegments.size) {
+            val (pts, col) = lastTrafficSegments[sIdx]
+            if (col == blue) break
+            val startP = if (sIdx == bestSeg) bestPt else 0
+            val dKm = segLenKm(pts, startP)
+            jamKm += dKm
+            val bandSpeedKmh = when (col) {
+                red -> { worstCol = red; 6.0 }
+                orange -> { if (worstCol != red) worstCol = orange; 12.0 }
+                else -> 22.0
+            }
+            val effSpeed = if (insideJam && currentSpeedKmh in 2..28) {
+                (bandSpeedKmh * 0.60) + (currentSpeedKmh.toDouble() * 0.40)
+            } else bandSpeedKmh
+            jamMinutes += (dKm / effSpeed.coerceAtLeast(3.0)) * 60.0
+        }
+
+        if (jamKm < 0.08) {
+            trafficDelayPill.isVisible = false
+            return
+        }
+        val estMin = jamMinutes.roundToInt().coerceAtLeast(1)
+        val distStr = if (jamKm >= 1.0) String.format(Locale.US, "%.1f km", jamKm) else "${(jamKm * 1000).roundToInt()} m"
+        val sevLabel = when (worstCol) {
+            red -> "Heavy Jam"
+            orange -> "Slow Traffic"
+            else -> "Traffic"
+        }
+        val pillBg = when (worstCol) {
+            red -> 0xE6B91C1C.toInt()
+            orange -> 0xE6C2410C.toInt()
+            else -> 0xE6A16207.toInt()
+        }
+        trafficDelayPill.text = if (insideJam) {
+            "$sevLabel • ~${estMin} min to clear ($distStr)"
+        } else {
+            val aheadStr = if (distBeforeJamKm >= 1.0) String.format(Locale.US, "%.1f km", distBeforeJamKm) else "${((distBeforeJamKm * 1000) / 50.0).roundToInt() * 50} m"
+            "$sevLabel in $aheadStr • ~${estMin} min ($distStr)"
+        }
+        trafficDelayPill.background = AppConfig.roundedBg(requireContext(), pillBg, 14, 0x33FFFFFF)
+        trafficDelayPill.isVisible = true
     }
 
     private fun startRouteTrafficAutoRefresh() {
         routeTrafficRefreshJob?.cancel()
         routeTrafficRefreshJob = lifecycleScope.launch {
             while (isActive && isNavigating) {
-                delay(60_000L)
+                val sec = context?.let { AppConfig.getTrafficRefreshSec(it) } ?: 10
+                delay(sec * 1000L)
                 val r = pendingRoute ?: break
                 refreshActiveRouteTrafficOverlay(r)
             }
@@ -5242,6 +5381,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         routeTrafficJob?.cancel()
         routeTrafficRefreshJob?.cancel()
         lastTrafficRouteGeoJson = ""
+        lastTrafficSegments = emptyList()
+        if (::trafficDelayPill.isInitialized) trafficDelayPill.isVisible = false
         lastBroadcastEtaMin = 0
         (activity as? MainActivity)?.updateNavigationEta(0, "")
         webMapView?.evaluateJavascript("window.clearTrafficRoute && window.clearTrafficRoute();", null)
@@ -5262,6 +5403,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
 
+        updateTrafficDelayPill(curPt)
         val distToDestM = haversineKm(curPt.latitude, curPt.longitude, route.destPoint.latitude, route.destPoint.longitude) * 1000.0
         if (activeStops.isEmpty() && distToDestM < 45.0) {
             navBannerText.text = "Arrived at ${route.destName}"
@@ -6824,6 +6966,18 @@ class OsmMapFragment : Fragment(), LocationListener {
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
+        if (::mapTimePill.isInitialized) {
+            mapTimePill.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+            mapTimePill.setTextColor(p.textPrimary)
+            mapTimePill.textSize = AppConfig.sp(ctx, 14.5f)
+            mapTimePill.typeface = tfBold
+            mapTimePill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 8))
+        }
+        if (::trafficDelayPill.isInitialized) {
+            trafficDelayPill.textSize = AppConfig.sp(ctx, 11.5f)
+            trafficDelayPill.typeface = tfBold
+            trafficDelayPill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5))
+        }
         searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
         searchBar.setPadding(padH, padV, padH, padV)
 

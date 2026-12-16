@@ -81,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settingsPanelHost: FrameLayout
     private var settingsOpenedFromMapOnly: Boolean = false
     private var activeSettingsKinoInput: EditText? = null
+    private var isRefreshingSettingsUi: Boolean = false
     private lateinit var divider: View
     private lateinit var leftDock: View
     private lateinit var dockContent: LinearLayout
@@ -491,6 +492,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun animateDock(open: Boolean) {
         dockOpen = open
+        (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.setLeftDockHidden(!open)
         dockAnimator?.cancel()
 
         val targetWidth = if (open) AppConfig.dp(this, 72) else 0
@@ -820,6 +822,14 @@ class MainActivity : AppCompatActivity() {
             syncCarDynamicStateToMap()
         }
         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
+        if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible && !isRefreshingSettingsUi) {
+            isRefreshingSettingsUi = true
+            try {
+                showSettingsDialog(lastSettingsCategory)
+            } finally {
+                isRefreshingSettingsUi = false
+            }
+        }
         VektorIcons.refreshTree(rootFrame, this)
         AppConfig.applyLiveTextScale(rootFrame, this)
         AppConfig.applyLiveTextScale(activeSettingsDialogView, this)
@@ -1384,6 +1394,77 @@ class MainActivity : AppCompatActivity() {
                 })
             })
 
+            val trafficZoomCard = addCard(rightPane, "Live Traffic & Speed Auto Zoom-Out")
+
+            val initRefSec = AppConfig.getTrafficRefreshSec(ctx)
+            val trafficRefTv = TextView(ctx).apply {
+                text = "Traffic Refresh Interval: ${initRefSec}s"
+                textSize = AppConfig.sp(ctx, 12.5f)
+                setTextColor(p.textPrimary)
+                typeface = tfBold
+                setPadding(0, 4, 0, 2)
+            }
+            trafficZoomCard.addView(trafficRefTv)
+            trafficZoomCard.addView(SeekBar(ctx).apply {
+                max = 22 // 10s .. 120s in 5s steps
+                progress = ((initRefSec - 10) / 5).coerceIn(0, 22)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, prog: Int, fromUser: Boolean) {
+                        val sec = (10 + prog * 5).coerceIn(10, 120)
+                        AppConfig.setTrafficRefreshSec(ctx, sec)
+                        trafficRefTv.text = "Traffic Refresh Interval: ${sec}s"
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            })
+
+            val initZoomInt = AppConfig.getSpeedZoomIntensity(ctx)
+            val zoomIntTv = TextView(ctx).apply {
+                text = if (initZoomInt <= 0.05f) "Speed Auto Zoom-Out: OFF" else "Speed Auto Zoom-Out: ${String.format(java.util.Locale.US, "%.1f", initZoomInt)}x max"
+                textSize = AppConfig.sp(ctx, 12.5f)
+                setTextColor(p.textPrimary)
+                typeface = tfBold
+                setPadding(0, AppConfig.dp(ctx, 8, false), 0, 2)
+            }
+            trafficZoomCard.addView(zoomIntTv)
+            trafficZoomCard.addView(SeekBar(ctx).apply {
+                max = 30 // 0.0 .. 3.0 in 0.1 steps
+                progress = (initZoomInt * 10f).toInt().coerceIn(0, 30)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, prog: Int, fromUser: Boolean) {
+                        val v = (prog / 10f).coerceIn(0f, 3.0f)
+                        AppConfig.setSpeedZoomIntensity(ctx, v)
+                        zoomIntTv.text = if (v <= 0.05f) "Speed Auto Zoom-Out: OFF" else "Speed Auto Zoom-Out: ${String.format(java.util.Locale.US, "%.1f", v)}x max"
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            })
+
+            val initMaxKmh = AppConfig.getSpeedZoomMaxKmh(ctx)
+            val zoomRangeTv = TextView(ctx).apply {
+                text = "Max Zoom-Out Speed Range: 15 – ${initMaxKmh} km/h"
+                textSize = AppConfig.sp(ctx, 12.5f)
+                setTextColor(p.textPrimary)
+                typeface = tfBold
+                setPadding(0, AppConfig.dp(ctx, 8, false), 0, 2)
+            }
+            trafficZoomCard.addView(zoomRangeTv)
+            trafficZoomCard.addView(SeekBar(ctx).apply {
+                max = 9 // 50 .. 140 km/h in 10 km/h steps
+                progress = ((initMaxKmh - 50) / 10).coerceIn(0, 9)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, prog: Int, fromUser: Boolean) {
+                        val kmh = (50 + prog * 10).coerceIn(50, 140)
+                        AppConfig.setSpeedZoomMaxKmh(ctx, kmh)
+                        zoomRangeTv.text = "Max Zoom-Out Speed Range: 15 – ${kmh} km/h"
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            })
+
             val gpsCard = addCard(rightPane, "iPhone NMEA GPS Bridge")
             gpsCard.addView(TextView(ctx).apply {
                 text = "iPhone GPS2IP NMEA bridge (port 11123) overrides headunit GPS when enabled."
@@ -1413,7 +1494,6 @@ class MainActivity : AppCompatActivity() {
                     setOnClickListener {
                         AppConfig.setThemeMode(ctx, mode)
                         applyGlobalAppearance()
-                        showSettingsDialog(0)
                     }
                 }
                 modeRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
@@ -1449,7 +1529,6 @@ class MainActivity : AppCompatActivity() {
                         setOnClickListener {
                             AppConfig.setUiStyle(ctx, st)
                             applyGlobalAppearance()
-                            showSettingsDialog(0)
                         }
                     }
                     tile.addView(TextView(ctx).apply {
@@ -1499,7 +1578,6 @@ class MainActivity : AppCompatActivity() {
                         setOnClickListener {
                             AppConfig.setIconFamily(ctx, fam)
                             applyGlobalAppearance()
-                            showSettingsDialog(0)
                         }
                     }
                     val prevIcon = ImageView(ctx).apply {
@@ -1557,7 +1635,6 @@ class MainActivity : AppCompatActivity() {
                         setOnClickListener {
                             AppConfig.setColorPalette(ctx, pal)
                             applyGlobalAppearance()
-                            showSettingsDialog(0)
                         }
                     }
                     val dotSz = AppConfig.dp(ctx, 14, false)
