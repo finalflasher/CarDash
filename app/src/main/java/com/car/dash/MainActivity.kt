@@ -1739,7 +1739,7 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.isCarPlaySimpleMap(ctx)
             ) { on ->
                 AppConfig.setCarPlaySimpleMap(ctx, on)
-                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyTheme()
+                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyAppearance()
             }
             addSimpleToggle(
                 "Simplified Media Panel",
