@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.3.0"
+    const val APP_VERSION = "6.4.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -854,7 +854,7 @@ object AppConfig {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(color)
-            cornerRadius = dp(ctx, effR, applyUiScale = false).toFloat()
+            cornerRadius = if (radiusDp >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
             val effStroke = when {
                 strokeColor != 0 -> strokeColor
                 style == UiStyle.IOS_LIQUID_GLASS -> 0x26FFFFFF
@@ -890,10 +890,10 @@ object AppConfig {
         }
     }
 
-    // Floating control material adapted to active UI Style
-    fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 20): Drawable {
+    // Ultra-fast zero-blur Hacky Liquid Frosted Glass (3-stop specular sheen + crisp glass hairline rim, 0ms GPU cost!)
+    fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 999): Drawable {
         val style = getUiStyle(ctx)
-        val effR = effectiveRadiusDp(ctx, radiusDp)
+        val effR = if (radiusDp >= 500) 999 else effectiveRadiusDp(ctx, radiusDp)
         val strokePx = dp(ctx, 1, false).coerceAtLeast(1)
         if (style == UiStyle.WINDOWS_METRO) {
             return GradientDrawable().apply {
@@ -903,16 +903,15 @@ object AppConfig {
                 setStroke(strokePx, p.outline)
             }
         }
-        val (topCol, botCol, rimCol) = when (style) {
-            UiStyle.IOS_LIQUID_GLASS -> if (p.isDark) Triple(0xB8243248.toInt(), 0xA8131B2A.toInt(), 0x52FFFFFF) else Triple(0xDEFFFFFF.toInt(), 0xC6E6EFFA.toInt(), 0x70FFFFFF)
-            UiStyle.MATERIAL_YOU -> if (p.isDark) Triple(blendColors(0xEE1A202C.toInt(), p.primary, 0.12f), blendColors(0xE6141923.toInt(), p.primary, 0.10f), p.outline)
-                else Triple(blendColors(0xF8FFFFFF.toInt(), p.primary, 0.05f), blendColors(0xF0EEF3FA.toInt(), p.primary, 0.08f), p.outline)
-            UiStyle.OEM_SPORT -> if (p.isDark) Triple(0xEE161C28.toInt(), 0xE60D1119.toInt(), p.outline) else Triple(0xF8FFFFFF.toInt(), 0xF0E8EEF6.toInt(), p.outline)
-            else -> if (p.isDark) Triple(0xE6181B22.toInt(), 0xDC11141A.toInt(), 0x24FFFFFF) else Triple(0xF5FFFFFF.toInt(), 0xECF4F7FB.toInt(), 0x1A0F172A)
+        val colors = if (p.isDark) {
+            intArrayOf(0xC82D3D56.toInt(), 0xB2141E30.toInt(), 0xC41A2639.toInt())
+        } else {
+            intArrayOf(0xE8FFFFFF.toInt(), 0xCEEBF2FC.toInt(), 0xDEF4F8FF.toInt())
         }
-        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topCol, botCol)).apply {
+        val rimCol = if (p.isDark) 0x56FFFFFF else 0x82FFFFFF.toInt()
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(ctx, effR, applyUiScale = false).toFloat()
+            cornerRadius = if (effR >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
             setStroke(strokePx, rimCol)
         }
     }

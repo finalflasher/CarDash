@@ -243,6 +243,16 @@ class MediaHubFragment : Fragment() {
     private lateinit var btnMusicPrev: ImageButton
     private lateinit var btnMusicPlayPause: ImageButton
     private lateinit var btnMusicNext: ImageButton
+    private lateinit var btnMusicShuffle: TextView
+    private lateinit var btnMusicLyrics: TextView
+    private lateinit var lyricsPanelScroll: ScrollView
+    private lateinit var lyricsPanelBox: LinearLayout
+    private var isMusicShuffleEnabled: Boolean = false
+    private var isLyricsPanelOpen: Boolean = false
+    private var lyricsFetchJob: Job? = null
+    private var currentLyricsResult: LyricsResult? = null
+    private var lastHighlightedLyricIdx: Int = -1
+    private var activeGuestGenreKey: String? = null
 
     // Collapsible Compact Mini-Player Bar (Music & YouTube swipe-up mode: Thumbnail left + Controls & Seek right)
     private lateinit var compactPlayerCard: LinearLayout
@@ -581,6 +591,7 @@ class MediaHubFragment : Fragment() {
                             musicSeek.progress = posSec
                             musicTimeCur.text = lastSeekCurStr
                             musicTimeTotal.text = lastSeekTotStr
+                            if (isLyricsPanelOpen) syncLyricsHighlight(posMs)
                         }
                         if (iconChanged) VektorIcons.set(btnMusicPlayPause, iconRes)
                     } else if (musicSeek.progress != 0 || musicTimeCur.text != "0:00") {
@@ -1243,17 +1254,70 @@ class MediaHubFragment : Fragment() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
+        btnMusicShuffle = TextView(ctx).apply {
+            text = "🔀"
+            gravity = Gravity.CENTER
+            textSize = AppConfig.sp(ctx, 15f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                isMusicShuffleEnabled = !isMusicShuffleEnabled
+                refreshShuffleLyricsBtnStyles()
+                if (isMusicShuffleEnabled && currentPlayingList.size > 2) {
+                    val active = currentPlayingEntry
+                    val rest = currentPlayingList.filter { it.url != active?.url }.shuffled()
+                    currentPlayingList = if (active != null) listOf(active) + rest else rest
+                    currentPlayingIndex = 0
+                    showTransientStatus("Shuffle ON • Queue Mixed")
+                } else {
+                    showTransientStatus(if (isMusicShuffleEnabled) "Shuffle ON" else "Shuffle OFF")
+                }
+            }
+        }
         btnMusicPrev = makeMusicIcon(ctx, R.drawable.ic_prev) { swcPrev() }
         btnMusicPlayPause = makeMusicIcon(ctx, R.drawable.ic_media) { swcPlayPause() }
         btnMusicNext = makeMusicIcon(ctx, R.drawable.ic_next) { swcNext() }
-        val mBtnSz = AppConfig.dp(ctx, 44)
-        btnRow.addView(btnMusicPrev, LinearLayout.LayoutParams(mBtnSz, mBtnSz).apply { marginEnd = AppConfig.dp(ctx, 22) })
-        btnRow.addView(btnMusicPlayPause, LinearLayout.LayoutParams(AppConfig.dp(ctx, 56), AppConfig.dp(ctx, 56)).apply { marginEnd = AppConfig.dp(ctx, 22) })
-        btnRow.addView(btnMusicNext, LinearLayout.LayoutParams(mBtnSz, mBtnSz))
+        btnMusicLyrics = TextView(ctx).apply {
+            text = "Lyrics"
+            gravity = Gravity.CENTER
+            textSize = AppConfig.sp(ctx, 11f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                isLyricsPanelOpen = !isLyricsPanelOpen
+                refreshShuffleLyricsBtnStyles()
+                if (::lyricsPanelScroll.isInitialized) {
+                    lyricsPanelScroll.isVisible = isLyricsPanelOpen
+                    musicArt.isVisible = !isLyricsPanelOpen
+                }
+                if (isLyricsPanelOpen) fetchAndRenderLyricsForCurrentTrack()
+            }
+        }
+        val mBtnSz = AppConfig.dp(ctx, 40)
+        val mGap = AppConfig.dp(ctx, 12)
+        btnRow.addView(btnMusicShuffle, LinearLayout.LayoutParams(mBtnSz, mBtnSz).apply { marginEnd = mGap })
+        btnRow.addView(btnMusicPrev, LinearLayout.LayoutParams(mBtnSz, mBtnSz).apply { marginEnd = mGap })
+        btnRow.addView(btnMusicPlayPause, LinearLayout.LayoutParams(AppConfig.dp(ctx, 50), AppConfig.dp(ctx, 50)).apply { marginEnd = mGap })
+        btnRow.addView(btnMusicNext, LinearLayout.LayoutParams(mBtnSz, mBtnSz).apply { marginEnd = mGap })
+        btnRow.addView(btnMusicLyrics, LinearLayout.LayoutParams(AppConfig.dp(ctx, 54), mBtnSz))
+
+        lyricsPanelBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 10, false))
+        }
+        lyricsPanelScroll = ScrollView(ctx).apply {
+            visibility = View.GONE
+            isVerticalScrollBarEnabled = false
+            addView(lyricsPanelBox, ViewGroup.LayoutParams(-1, -2))
+        }
 
         val musicTopHeader = FrameLayout(ctx)
-        val artSz = AppConfig.dp(ctx, 108)
+        val artSz = AppConfig.dp(ctx, 96)
         musicTopHeader.addView(musicArt, FrameLayout.LayoutParams(artSz, artSz, Gravity.CENTER_HORIZONTAL))
+        musicTopHeader.addView(lyricsPanelScroll, FrameLayout.LayoutParams(-1, AppConfig.dp(ctx, 128, false), Gravity.CENTER_HORIZONTAL).apply {
+            marginEnd = AppConfig.dp(ctx, 34, false)
+        })
         btnCollapseMusic = ImageButton(ctx).apply {
             VektorIcons.set(this, R.drawable.ic_close)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -1263,7 +1327,7 @@ class MediaHubFragment : Fragment() {
             btnCollapseMusic,
             FrameLayout.LayoutParams(AppConfig.dp(ctx, 32, false), AppConfig.dp(ctx, 32, false), Gravity.TOP or Gravity.END)
         )
-        musicControlCard.addView(musicTopHeader, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+        musicControlCard.addView(musicTopHeader, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         musicControlCard.addView(musicTitle, LinearLayout.LayoutParams(-1, -2))
         musicControlCard.addView(musicArtist, LinearLayout.LayoutParams(-1, -2))
         musicControlCard.addView(seekRow, LinearLayout.LayoutParams(-1, -2).apply {
@@ -2730,19 +2794,19 @@ class MediaHubFragment : Fragment() {
         }
 
         if (::tabBarRef.isInitialized) {
-            tabBarRef.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
+            tabBarRef.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             val tabPad = AppConfig.dp(ctx, 3, false)
             tabBarRef.setPadding(tabPad, tabPad, tabPad, tabPad)
         }
 
         listOf(btnMusic, btnYt, btnKino).forEach { b ->
-            b.textSize = AppConfig.sp(ctx, 13f)
+            b.textSize = AppConfig.sp(ctx, 11.5f)
             b.typeface = tfBold
-            b.minHeight = btnH
-            b.minimumHeight = btnH
-            b.setPadding(btnPadH, btnPadV, btnPadH, btnPadV)
+            b.minHeight = AppConfig.dp(ctx, 30, false)
+            b.minimumHeight = AppConfig.dp(ctx, 30, false)
+            b.setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 2, false))
         }
-        searchBar.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
+        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         searchIconBtn.background = ColorDrawable(Color.TRANSPARENT)
         searchIconBtn.setColorFilter(p.textSecondary)
         micBtn.background = ColorDrawable(Color.TRANSPARENT)
@@ -2781,12 +2845,13 @@ class MediaHubFragment : Fragment() {
         musicTimeCur.textSize = AppConfig.sp(ctx, 11.5f)
         musicTimeTotal.setTextColor(p.textSecondary)
         musicTimeTotal.textSize = AppConfig.sp(ctx, 11.5f)
-        btnMusicPrev.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 22)
+        btnMusicPrev.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
         btnMusicPrev.setColorFilter(p.textPrimary)
-        btnMusicPlayPause.background = AppConfig.roundedBg(ctx, p.primary, 28)
+        btnMusicPlayPause.background = AppConfig.roundedBg(ctx, p.primary, 999)
         btnMusicPlayPause.setColorFilter(p.onPrimary)
-        btnMusicNext.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 22)
+        btnMusicNext.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
         btnMusicNext.setColorFilter(p.textPrimary)
+        refreshShuffleLyricsBtnStyles()
 
         statusText.setTextColor(p.textSecondary)
         statusText.textSize = AppConfig.sp(ctx, 12.5f)
@@ -2869,7 +2934,7 @@ class MediaHubFragment : Fragment() {
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         fun style(btn: Button, active: Boolean) {
-            btn.background = if (active) AppConfig.roundedBg(ctx, p.primary, 10) else ColorDrawable(Color.TRANSPARENT)
+            btn.background = if (active) AppConfig.roundedBg(ctx, p.primary, 999) else ColorDrawable(Color.TRANSPARENT)
             btn.setTextColor(if (active) p.onPrimary else p.textSecondary)
         }
         style(btnMusic, currentTab == MediaSourceType.YT_MUSIC)
@@ -2921,7 +2986,7 @@ class MediaHubFragment : Fragment() {
                 minimumHeight = 0
                 textSize = AppConfig.sp(ctx, 11.5f)
                 typeface = tfBold
-                background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 14, if (!selected) p.outline else 0)
+                background = AppConfig.roundedBg(ctx, if (selected) p.primary else p.surfaceContainer, 999, if (!selected) p.outline else 0)
                 setTextColor(if (selected) p.onPrimary else p.textPrimary)
                 setPadding(AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 11, false), AppConfig.dp(ctx, 5, false))
                 setOnClickListener { onClick() }
@@ -3016,11 +3081,52 @@ class MediaHubFragment : Fragment() {
             playlistChipsRow.addView(plTabBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
         }
 
-        playlists.take(14).forEach { pl ->
-            val btn = makeChip(pl.title.take(24), activePlaylistBrowseId == pl.browseId) {
-                openAccountPlaylist(tab, pl)
+        if (isMusic && !AppConfig.hasYouTubeCookieAuth(ctx)) {
+            val guestGenres = listOf(
+                "Top Bollywood" to "top bollywood hit songs 2025 2026 audio",
+                "Romantic" to "best bollywood romantic hindi songs arijit singh",
+                "Punjabi Hits" to "latest punjabi hit songs driving mix",
+                "90s Retro" to "90s bollywood evergreen hit hindi songs",
+                "Lo-Fi Drive" to "hindi lofi slow reverb night drive songs",
+                "Party Mix" to "bollywood party dance hits songs",
+                "Sufi & Chill" to "best sufi hindi acoustic chill songs",
+                "Haryanvi" to "top haryanvi hit songs car bass"
+            )
+            guestGenres.forEach { (gLabel, gQuery) ->
+                val isSel = (activeGuestGenreKey == gLabel)
+                val gBtn = makeChip(gLabel, isSel) {
+                    activeGuestGenreKey = gLabel
+                    activePlaylistBrowseId = null
+                    musicShowHistoryChip = false
+                    musicShowPlaylistsPanel = false
+                    musicShowOfflineMixPanel = false
+                    activePlaylistHeaderRow.isVisible = false
+                    updateMusicModeView()
+                    showTransientStatus("Loading $gLabel Mix...")
+                    lifecycleScope.launch {
+                        val found = YtExtractor.search(ctx, gQuery, isMusic = true)
+                        if (!isAdded || currentTab != MediaSourceType.YT_MUSIC || activeGuestGenreKey != gLabel) return@launch
+                        val clean = if (isMusicShuffleEnabled) found.shuffled() else found
+                        if (clean.isNotEmpty()) {
+                            tabCache[MediaSourceType.YT_MUSIC] = clean
+                            currentPlayingList = clean
+                            listAdapter.submit(clean)
+                            showTransientStatus(null)
+                        } else {
+                            showTransientStatus("No tracks found for $gLabel")
+                        }
+                    }
+                }
+                playlistChipsRow.addView(gBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
             }
-            playlistChipsRow.addView(btn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        } else {
+            playlists.take(14).forEach { pl ->
+                val btn = makeChip(pl.title.take(24), activePlaylistBrowseId == pl.browseId) {
+                    activeGuestGenreKey = null
+                    openAccountPlaylist(tab, pl)
+                }
+                playlistChipsRow.addView(btn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+            }
         }
         playlistChipsScroll.isVisible = true
     }
@@ -5079,6 +5185,9 @@ class MediaHubFragment : Fragment() {
             previewMusicEntry = entry
             loadSquareAlbumArt(entry.thumbUrl)
             populateUpNextMusicQueue(entry)
+            currentLyricsResult = null
+            lastHighlightedLyricIdx = -1
+            if (isLyricsPanelOpen) fetchAndRenderLyricsForCurrentTrack()
         }
         setTrackLoadingState(true, entry)
         if (entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) {
@@ -5110,9 +5219,9 @@ class MediaHubFragment : Fragment() {
                                 val localDsf = androidx.media3.datasource.DefaultDataSource.Factory(ctxNow)
                                 val localSrc = ProgressiveMediaSource.Factory(localDsf)
                                     .createMediaSource(MediaItem.fromUri(android.net.Uri.fromFile(localF)))
-                                player.setMediaSource(localSrc)
+                                player.setMediaSource(localSrc, true)
+                                player.seekTo(if (forcedSeekMs != null && forcedSeekMs > 0L) forcedSeekMs else 0L)
                                 player.prepare()
-                                if (forcedSeekMs != null && forcedSeekMs > 0L) player.seekTo(forcedSeekMs)
                                 player.playWhenReady = true
                                 setTrackLoadingState(false, entry)
                                 showTransientStatus("Offline Audio • ${OfflineMusicManager.formatBytes(localF.length())}")
@@ -5249,10 +5358,14 @@ class MediaHubFragment : Fragment() {
 
             currentPlayingUrl = entry.url
             if (!audioOnly) applyAdaptiveVideoResolutionCap(allowVariantReload = false)
-            player.setMediaSource(mediaSource)
+            player.setMediaSource(mediaSource, true)
+            val resumeMs = when {
+                forcedSeekMs != null -> forcedSeekMs
+                audioOnly -> 0L
+                else -> getEntryResumePosition(ctx, entry)
+            }
+            player.seekTo(if (resumeMs > 3000L) resumeMs else 0L)
             player.prepare()
-            val resumeMs = forcedSeekMs ?: getEntryResumePosition(ctx, entry)
-            if (resumeMs > 3000L) player.seekTo(resumeMs)
             player.play()
             setTrackLoadingState(false)
             scheduleNextTrackPrefetch(audioOnly)
@@ -5286,8 +5399,122 @@ class MediaHubFragment : Fragment() {
 
     fun swcNext() {
         if (currentPlayingList.isEmpty()) return
-        currentPlayingIndex = (currentPlayingIndex + 1) % currentPlayingList.size
+        currentPlayingIndex = if (isMusicShuffleEnabled && currentPlayingList.size > 2) {
+            var nextIdx = currentPlayingIndex
+            repeat(4) {
+                val cand = kotlin.random.Random.nextInt(currentPlayingList.size)
+                if (cand != currentPlayingIndex) nextIdx = cand
+            }
+            nextIdx
+        } else {
+            (currentPlayingIndex + 1) % currentPlayingList.size
+        }
         playEntry(currentPlayingList[currentPlayingIndex])
+    }
+
+    private fun refreshShuffleLyricsBtnStyles() {
+        if (!isAdded || !::btnMusicShuffle.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        btnMusicShuffle.background = AppConfig.roundedBg(ctx, if (isMusicShuffleEnabled) p.primary else p.surfaceContainer, 999, if (!isMusicShuffleEnabled) p.outline else 0)
+        btnMusicShuffle.setTextColor(if (isMusicShuffleEnabled) p.onPrimary else p.textPrimary)
+        btnMusicLyrics.typeface = tfBold
+        btnMusicLyrics.background = AppConfig.roundedBg(ctx, if (isLyricsPanelOpen) p.primary else p.surfaceContainer, 999, if (!isLyricsPanelOpen) p.outline else 0)
+        btnMusicLyrics.setTextColor(if (isLyricsPanelOpen) p.onPrimary else p.textPrimary)
+    }
+
+    private fun fetchAndRenderLyricsForCurrentTrack() {
+        if (!isAdded || !::lyricsPanelBox.isInitialized) return
+        val entry = currentPlayingEntry ?: previewMusicEntry
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        lyricsFetchJob?.cancel()
+        lyricsPanelBox.removeAllViews()
+        if (entry == null) {
+            lyricsPanelBox.addView(TextView(ctx).apply {
+                text = "Play a song to view lyrics"
+                gravity = Gravity.CENTER
+                setTextColor(p.textSecondary)
+                textSize = AppConfig.sp(ctx, 12.5f)
+            })
+            return
+        }
+        lyricsPanelBox.addView(TextView(ctx).apply {
+            text = "Finding lyrics for ${entry.title}..."
+            gravity = Gravity.CENTER
+            setTextColor(p.textSecondary)
+            textSize = AppConfig.sp(ctx, 12f)
+        })
+        lyricsFetchJob = lifecycleScope.launch {
+            val res = LyricsManager.fetchLyrics(ctx, entry.title, entry.subtitle, entry.url)
+            if (!isAdded || (currentPlayingEntry?.url != entry.url && previewMusicEntry?.url != entry.url)) return@launch
+            currentLyricsResult = res
+            lastHighlightedLyricIdx = -1
+            lyricsPanelBox.removeAllViews()
+            if (res == null) {
+                lyricsPanelBox.addView(TextView(ctx).apply {
+                    text = "Lyrics unavailable for this track"
+                    gravity = Gravity.CENTER
+                    setTextColor(p.textSecondary)
+                    textSize = AppConfig.sp(ctx, 12.5f)
+                })
+                return@launch
+            }
+            if (res.synced.isNotEmpty()) {
+                res.synced.forEachIndexed { idx, line ->
+                    lyricsPanelBox.addView(TextView(ctx).apply {
+                        tag = idx
+                        text = line.text
+                        gravity = Gravity.CENTER
+                        textSize = AppConfig.sp(ctx, 13f)
+                        typeface = tfBold
+                        setTextColor(p.textSecondary)
+                        setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 4, false))
+                        setOnClickListener {
+                            if (::player.isInitialized) player.seekTo(line.timeMs)
+                        }
+                    })
+                }
+                if (::player.isInitialized) syncLyricsHighlight(player.currentPosition)
+            } else {
+                lyricsPanelBox.addView(TextView(ctx).apply {
+                    text = res.plain
+                    gravity = Gravity.CENTER
+                    textSize = AppConfig.sp(ctx, 12.5f)
+                    setTextColor(p.textPrimary)
+                    setLineSpacing(AppConfig.dp(ctx, 4, false).toFloat(), 1f)
+                })
+            }
+        }
+    }
+
+    private fun syncLyricsHighlight(posMs: Long) {
+        val res = currentLyricsResult ?: return
+        if (res.synced.isEmpty() || !::lyricsPanelBox.isInitialized) return
+        var activeIdx = -1
+        for (i in res.synced.indices) {
+            if (res.synced[i].timeMs <= posMs + 350L) activeIdx = i else break
+        }
+        if (activeIdx == lastHighlightedLyricIdx || activeIdx < 0) return
+        val ctx = context ?: return
+        val p = AppConfig.getPalette(ctx)
+        if (lastHighlightedLyricIdx in 0 until lyricsPanelBox.childCount) {
+            (lyricsPanelBox.getChildAt(lastHighlightedLyricIdx) as? TextView)?.apply {
+                setTextColor(p.textSecondary)
+                alpha = 0.62f
+                textSize = AppConfig.sp(ctx, 12.5f)
+            }
+        }
+        lastHighlightedLyricIdx = activeIdx
+        (lyricsPanelBox.getChildAt(activeIdx) as? TextView)?.apply {
+            setTextColor(p.textPrimary)
+            alpha = 1f
+            textSize = AppConfig.sp(ctx, 14.5f)
+            val scrollYTarget = (top - lyricsPanelScroll.height / 3).coerceAtLeast(0)
+            lyricsPanelScroll.smoothScrollTo(0, scrollYTarget)
+        }
     }
 
     private fun renderOfflineMixPanel() {
@@ -5809,21 +6036,21 @@ class MediaHubFragment : Fragment() {
             if (holder.boundThemeHash != themeHash) {
                 holder.boundThemeHash = themeHash
                 val padH = AppConfig.dp(ctx, 10)
-                val padV = AppConfig.dp(ctx, 8)
-                holder.itemView.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, p.outline)
+                val padV = AppConfig.dp(ctx, 5)
+                holder.itemView.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
                 holder.itemView.setPadding(padH, padV, padH, padV)
-                holder.thumb.background = AppConfig.roundedBg(ctx, p.surface, 10)
-                holder.title.textSize = AppConfig.sp(ctx, 14f)
+                holder.thumb.background = AppConfig.roundedBg(ctx, p.surface, 999)
+                holder.title.textSize = AppConfig.sp(ctx, 13f)
                 holder.title.setTextColor(p.textPrimary)
                 holder.title.typeface = tfBold
-                holder.sub.textSize = AppConfig.sp(ctx, 11.5f)
+                holder.sub.textSize = AppConfig.sp(ctx, 10.5f)
                 holder.sub.setTextColor(p.textSecondary)
                 holder.sub.typeface = tfReg
             }
 
             val isMusic = item.sourceType == MediaSourceType.YT_MUSIC
-            val thumbW = AppConfig.dp(ctx, if (isMusic) 56 else 100, false)
-            val thumbH = AppConfig.dp(ctx, 56, false)
+            val thumbW = AppConfig.dp(ctx, if (isMusic) 42 else 82, false)
+            val thumbH = AppConfig.dp(ctx, if (isMusic) 42 else 46, false)
             (holder.thumb.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 if (lp.width != thumbW || lp.height != thumbH) {
                     lp.width = thumbW

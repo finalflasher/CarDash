@@ -785,8 +785,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnEditorActionListener { v, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                     hideKeyboard(v)
-                    searchSuggestionsBox.isVisible = false
-                    searchAndPreview(text.toString())
+                    val q = text?.toString().orEmpty().trim()
+                    if (q.isEmpty()) showRecentPlacesDropdown() else schedulePlaceSuggestions(q)
                     true
                 } else false
             }
@@ -814,8 +814,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         val btnGo = makeIconBtn(ctx, R.drawable.ic_search, "Search") {
             hideKeyboard(searchInput)
-            searchSuggestionsBox.isVisible = false
-            searchAndPreview(searchInput.text.toString())
+            val q = searchInput.text?.toString().orEmpty().trim()
+            if (q.isEmpty()) showRecentPlacesDropdown() else schedulePlaceSuggestions(q)
         }
         searchBar.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         searchBar.addView(btnClearSearch, LinearLayout.LayoutParams(AppConfig.dp(ctx, 32), AppConfig.dp(ctx, 32)).apply { marginStart = AppConfig.dp(ctx, 2) })
@@ -828,10 +828,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             elevation = 0f
         }
 
-        // Speedometer Card + Classic Red-Ring Live Road Speed Limit Sign (auto-hidden when stationary)
+        // Compact Horizontal Capsule Speedometer Pill (same height as search bar, auto-hidden when stationary)
         speedCard = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
             elevation = 0f
         }
@@ -843,15 +843,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                 setColor(0xFFF59E0B.toInt())
             }
         }
-        val unitRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
         val dotSz = AppConfig.dp(ctx, 6, false)
-        unitRow.addView(gpsStatusDot, LinearLayout.LayoutParams(dotSz, dotSz).apply { marginEnd = AppConfig.dp(ctx, 4, false) })
-        unitRow.addView(unitText)
-        speedCard.addView(speedText)
-        speedCard.addView(unitRow)
+        speedCard.addView(gpsStatusDot, LinearLayout.LayoutParams(dotSz, dotSz).apply { marginEnd = AppConfig.dp(ctx, 5, false) })
+        speedCard.addView(speedText, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 4, false) })
+        speedCard.addView(unitText, LinearLayout.LayoutParams(-2, -2))
 
         speedLimitSign = TextView(ctx).apply {
             text = "60"
@@ -1423,8 +1418,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRoot.addView(
             topOverlay,
             FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
-                val m = AppConfig.dp(ctx, 10, false)
-                setMargins(m, m, m, m)
+                val mh = AppConfig.dp(ctx, 10, false)
+                val mt = AppConfig.dp(ctx, 5, false)
+                setMargins(mh, mt, mh, mh)
             }
         )
         mapRoot.addView(
@@ -1858,7 +1854,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (isOver) {
             if (lastOverspeedVisual != true) {
                 lastOverspeedVisual = true
-                speedCard.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 18)
+                speedCard.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 999)
                 speedText.setTextColor(Color.WHITE)
                 unitText.setTextColor(0xFFFEE2E2.toInt())
             }
@@ -1869,7 +1865,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         } else if (lastOverspeedVisual != false) {
             lastOverspeedVisual = false
-            speedCard.background = AppConfig.floatingSurfaceBg(ctx, p, 18)
+            speedCard.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             speedText.setTextColor(p.textPrimary)
             unitText.setTextColor(p.textSecondary)
         }
@@ -3565,7 +3561,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     m[0] = cs;  m[1] = sn;  m[2] = 0;   m[3] = 0;
                     m[4] = 0;   m[5] = 0;   m[6] = s;   m[7] = 0;
                     m[8] = sn;  m[9] = -cs; m[10] = 0;  m[11] = 0;
-                    m[12] = merc.x; m[13] = merc.y; m[14] = merc.z; m[15] = 1;
+                    m[12] = merc.x; m[13] = merc.y; m[14] = merc.z + (carOnElevatedHighway ? merc.meterInMercatorCoordinateUnits() * 1.4 : 0); m[15] = 1;
                     const out = mat4Mul64(projMat, m);
                     const mvp32 = this._mvp32;
                     for (let k = 0; k < 16; k++) mvp32[k] = out[k];
@@ -3824,6 +3820,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                     if (map.getLayer('vektor-route-glow')) map.moveLayer('vektor-route-glow');
                     if (map.getLayer('vektor-route-casing')) map.moveLayer('vektor-route-casing');
                     if (map.getLayer('vektor-route-line')) map.moveLayer('vektor-route-line');
+                    if (map.getLayer('vektor-nearby-places')) map.moveLayer('vektor-nearby-places');
+                    if (map.getLayer('vektor-nearby-pois')) map.moveLayer('vektor-nearby-pois');
                     if (map.getLayer('vektor-speedcams-circle')) map.moveLayer('vektor-speedcams-circle');
                     if (map.getLayer('vektor-speedcams-label')) map.moveLayer('vektor-speedcams-label');
                     if (map.getLayer('vektor-car-3d')) map.moveLayer('vektor-car-3d');
@@ -4024,6 +4022,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
                     // Add crisp nearby neighborhoods/sectors & POIs directly from existing vector source (0 extra network calls!)
                     if (vecSrcId) {
+                      const safeFont = (Array.isArray(baseFont) && baseFont.length > 0 && typeof baseFont[0] === 'string')
+                        ? baseFont
+                        : ['Noto Sans Regular'];
                       if (!map.getLayer('vektor-nearby-places')) {
                         try {
                           map.addLayer({
@@ -4031,23 +4032,23 @@ class OsmMapFragment : Fragment(), LocationListener {
                             type: 'symbol',
                             source: vecSrcId,
                             'source-layer': 'place',
-                            minzoom: 11,
-                            filter: ['in', ['get', 'class'], ['literal', ['suburb', 'neighbourhood', 'quarter', 'town', 'village', 'hamlet', 'isolated_dwelling']]],
+                            minzoom: 9,
+                            filter: ['has', 'name'],
                             layout: {
                               'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']],
-                              'text-font': baseFont || ['Noto Sans Regular'],
-                              'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11, 15, 13.5, 18, 15],
-                              'text-max-width': 9,
-                              'text-padding': 8,
+                              'text-font': safeFont,
+                              'text-size': ['interpolate', ['linear'], ['zoom'], 9, 11.5, 14, 14, 18, 15.5],
+                              'text-max-width': 10,
+                              'text-padding': 4,
                               'text-rotation-alignment': 'viewport',
                               'text-pitch-alignment': 'viewport',
                               'text-allow-overlap': false,
                               'symbol-sort-key': ['coalesce', ['get', 'rank'], 20]
                             },
                             paint: {
-                              'text-color': currentDarkStyle ? '#f8fafc' : '#1e293b',
+                              'text-color': currentDarkStyle ? '#f8fafc' : '#0f172a',
                               'text-halo-color': haloCol,
-                              'text-halo-width': 2.0
+                              'text-halo-width': 2.2
                             }
                           });
                         } catch (e) {}
@@ -4059,23 +4060,23 @@ class OsmMapFragment : Fragment(), LocationListener {
                             type: 'symbol',
                             source: vecSrcId,
                             'source-layer': 'poi',
-                            minzoom: 13.5,
+                            minzoom: 12.5,
                             filter: ['has', 'name'],
                             layout: {
                               'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']],
-                              'text-font': baseFont || ['Noto Sans Regular'],
-                              'text-size': ['interpolate', ['linear'], ['zoom'], 13.5, 10.5, 16, 12.2, 18, 13.5],
-                              'text-max-width': 8,
-                              'text-padding': 6,
+                              'text-font': safeFont,
+                              'text-size': ['interpolate', ['linear'], ['zoom'], 12.5, 11, 15.5, 12.5, 18, 14],
+                              'text-max-width': 9,
+                              'text-padding': 3,
                               'text-rotation-alignment': 'viewport',
                               'text-pitch-alignment': 'viewport',
                               'text-allow-overlap': false,
-                              'symbol-sort-key': ['coalesce', ['get', 'rank'], 100]
+                              'symbol-sort-key': ['coalesce', ['get', 'rank'], 90]
                             },
                             paint: {
-                              'text-color': currentDarkStyle ? '#cbd5e1' : '#334155',
+                              'text-color': currentDarkStyle ? '#e2e8f0' : '#1e293b',
                               'text-halo-color': haloCol,
-                              'text-halo-width': 1.6
+                              'text-halo-width': 1.8
                             }
                           });
                         } catch (e) {}
@@ -4347,6 +4348,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                   map.triggerRepaint();
                 };
                 let lastSpeedKmh = 0;
+                let carOnElevatedHighway = false;
+                let lastElevCheckMs = 0;
                 let roadAlignedOnce = false;
                 let lastRoadSnapAtMs = 0;
 
@@ -4373,6 +4376,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                       if (!f || !f.geometry) continue;
                       const sl = f.sourceLayer || (f.layer && f.layer['source-layer']) || '';
                       if (sl !== 'transportation' && !(f.layer && f.layer.id && f.layer.id.indexOf('road') >= 0)) continue;
+                      const rCls = (f.properties && f.properties.class) ? String(f.properties.class) : '';
+                      const rBrun = (f.properties && f.properties.brunnel) ? String(f.properties.brunnel) : '';
+                      // When cruising >= 35 km/h, ignore service/residential roads underneath flyovers!
+                      if (lastSpeedKmh >= 35 && (rCls === 'service' || rCls === 'minor' || rCls === 'residential') && rBrun !== 'bridge') continue;
                       const lines = f.geometry.type === 'LineString'
                         ? [f.geometry.coordinates]
                         : (f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : []);
@@ -4441,6 +4448,23 @@ class OsmMapFragment : Fragment(), LocationListener {
                     startSmoothGlide(lat, lon, lastBearing, targetZ, Math.round(fixDt * 1.05));
                   }
 
+                  if (nowFix - lastElevCheckMs > 1800) {
+                    lastElevCheckMs = nowFix;
+                    try {
+                      const pxy = map.project([lon, lat]);
+                      const hFeats = map.queryRenderedFeatures([[pxy.x - 18, pxy.y - 18], [pxy.x + 18, pxy.y + 18]]);
+                      let onElev = false;
+                      for (let hi = 0; hi < hFeats.length; hi++) {
+                        const hp = hFeats[hi] && hFeats[hi].properties;
+                        if (!hp) continue;
+                        if (hp.brunnel === 'bridge' || (lastSpeedKmh >= 42 && (hp.class === 'motorway' || hp.class === 'trunk'))) {
+                          onElev = true;
+                          break;
+                        }
+                      }
+                      carOnElevatedHighway = onElev;
+                    } catch (e) {}
+                  }
                   if (lastSpeedKmh < 4 && !roadAlignedOnce) {
                     setTimeout(function() { tryAutoAlignToRoad(false); }, 650);
                   }
@@ -7677,7 +7701,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val padV = AppConfig.dp(ctx, 5)
 
         if (::mapTimePill.isInitialized) {
-            mapTimePill.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+            mapTimePill.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             mapTimePill.setTextColor(p.textPrimary)
             mapTimePill.textSize = AppConfig.sp(ctx, 14.5f)
             mapTimePill.typeface = tfBold
@@ -7688,10 +7712,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             trafficDelayPill.typeface = tfBold
             trafficDelayPill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5))
         }
-        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         searchBar.setPadding(padH, padV, padH, padV)
 
-        speedCard.setPadding(AppConfig.dp(ctx, 12), padV, AppConfig.dp(ctx, 12), padV)
+        speedCard.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false))
 
         speedLimitSign.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -7703,7 +7727,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         updateSpeedometerAndSign(currentSpeedKmh)
 
         applyNavBannerPosition()
-        navBannerCard.background = AppConfig.roundedBg(ctx, 0xF0115E38.toInt(), 12, 0x22FFFFFF)
+        navBannerCard.background = AppConfig.roundedBg(ctx, 0xE6115E38.toInt(), 999, 0x44FFFFFF)
         val navPadH = AppConfig.dp(ctx, 11)
         val navPadV = AppConfig.dp(ctx, 6)
         navBannerCard.setPadding(navPadH, navPadV, AppConfig.dp(ctx, 8), navPadV)
@@ -7717,11 +7741,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         navSubText.maxWidth = navMaxTextW
         val navBtnPadH = AppConfig.dp(ctx, 9)
         val navBtnPadV = AppConfig.dp(ctx, 5)
-        btnRouteOverview.background = AppConfig.roundedBg(ctx, 0xCC0F172A.toInt(), 12, 0x33FFFFFF)
+        btnRouteOverview.background = AppConfig.roundedBg(ctx, 0xCC0F172A.toInt(), 999, 0x44FFFFFF)
         btnRouteOverview.setPadding(navBtnPadH, navBtnPadV, navBtnPadH, navBtnPadV)
         btnRouteOverview.textSize = AppConfig.sp(ctx, 11f)
         btnRouteOverview.typeface = tfBold
-        btnStopNav.background = AppConfig.roundedBg(ctx, 0xE6DC2626.toInt(), 12)
+        btnStopNav.background = AppConfig.roundedBg(ctx, 0xE6DC2626.toInt(), 999)
         btnStopNav.setPadding(navBtnPadH, navBtnPadV, navBtnPadH, navBtnPadV)
         btnStopNav.textSize = AppConfig.sp(ctx, 11f)
         btnStopNav.typeface = tfBold
@@ -7756,7 +7780,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewTitle.typeface = tfBold
         previewMeta.setTextColor(p.textSecondary)
         previewMeta.textSize = AppConfig.sp(ctx, 12.5f)
-        btnStartNav.background = AppConfig.roundedBg(ctx, 0xFF16A34A.toInt(), 14)
+        btnStartNav.background = AppConfig.roundedBg(ctx, 0xFF16A34A.toInt(), 999)
         btnStartNav.typeface = tfBold
         btnClosePreview.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
         btnClosePreview.setTextColor(p.textPrimary)
@@ -7766,7 +7790,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         searchInput.textSize = AppConfig.sp(ctx, 14f)
         searchInput.typeface = tf
 
-        speedText.textSize = AppConfig.sp(ctx, 24f)
+        speedText.textSize = AppConfig.sp(ctx, 17f)
         speedText.typeface = tfBold
         unitText.textSize = AppConfig.sp(ctx, 10.5f)
         unitText.typeface = tf
