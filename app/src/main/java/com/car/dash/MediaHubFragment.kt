@@ -591,7 +591,7 @@ class MediaHubFragment : Fragment() {
                             musicSeek.progress = posSec
                             musicTimeCur.text = lastSeekCurStr
                             musicTimeTotal.text = lastSeekTotStr
-                            if (isLyricsPanelOpen) syncLyricsHighlight(posMs)
+                            if (isLyricsPanelOpen) syncLyricsHighlight(posSec * 1000L)
                         }
                         if (iconChanged) VektorIcons.set(btnMusicPlayPause, iconRes)
                     } else if (musicSeek.progress != 0 || musicTimeCur.text != "0:00") {
