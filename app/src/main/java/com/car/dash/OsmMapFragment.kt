@@ -687,7 +687,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRoot.addView(webMapView, FrameLayout.LayoutParams(-1, -1))
         weatherOverlay = MapWeatherOverlayView(ctx).apply {
             visibility = View.GONE
-            elevation = AppConfig.dp(ctx, 1, false).toFloat()
+            elevation = 0f
         }
         mapRoot.addView(weatherOverlay, FrameLayout.LayoutParams(-1, -1))
 
@@ -1167,8 +1167,17 @@ class OsmMapFragment : Fragment(), LocationListener {
             Toast.makeText(ctx, lbl, Toast.LENGTH_SHORT).show()
         }
 
-        btnWeather = makeIconBtn(ctx, R.drawable.ic_weather, "Live Weather & 7-Day Forecast") {
-            showWeatherForecastDialog()
+        btnWeather = makeIconBtn(ctx, R.drawable.ic_weather, "Tap: Weather FX • Hold: Forecast") {
+            val nextOn = !AppConfig.isWeatherEffectsEnabled(ctx)
+            AppConfig.setWeatherEffectsEnabled(ctx, nextOn)
+            updateWeatherOverlayState()
+            updateWeatherButtonUi()
+            Toast.makeText(ctx, if (nextOn) "Weather Effects: ON (Hold for Forecast)" else "Weather Effects: OFF (Hold for Forecast)", Toast.LENGTH_SHORT).show()
+        }.apply {
+            setOnLongClickListener {
+                showWeatherForecastDialog()
+                true
+            }
         }
         btnVoiceMode = makeIconBtn(ctx, R.drawable.ic_voice_full, "Voice Guidance Mode") {
             val cur = AppConfig.getVoiceGuidanceMode(ctx)
@@ -1432,8 +1441,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         )
         mapRoot.addView(
             mapRightRail,
-            FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+            FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.TOP).apply {
                 marginEnd = AppConfig.dp(ctx, 10, false)
+                topMargin = AppConfig.dp(ctx, 118, false)
             }
         )
         mapRoot.addView(
@@ -5827,11 +5837,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                 rt.totalDurMin <= bestDur -> "Fastest"
                 else -> "+${rt.totalDurMin - bestDur}m"
             }
+            card.background = if (sel) AppConfig.tintedFrostedBg(ctx, 0xFF0A84FF.toInt(), 16) else AppConfig.floatingSurfaceBg(ctx, p, 16)
             val topTv = TextView(ctx).apply {
                 text = "${rt.totalDurMin} min • $deltaStr"
                 textSize = AppConfig.sp(ctx, 13f)
                 typeface = tfBold
-                setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                setTextColor(if (sel) Color.WHITE else p.textPrimary)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -5844,7 +5855,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 text = "${String.format(Locale.US, "%.1f", rt.totalDistKm)} km • $tollStr"
                 textSize = AppConfig.sp(ctx, 11f)
                 typeface = tfBold
-                setTextColor(if (sel) p.onPrimary else if (rt.tollCount > 0) 0xFFF59E0B.toInt() else p.textSecondary)
+                setTextColor(if (sel) 0xFFF1F5F9.toInt() else if (rt.tollCount > 0) 0xFFF59E0B.toInt() else p.textSecondary)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }

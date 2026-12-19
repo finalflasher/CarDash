@@ -267,6 +267,43 @@ object LyricsManager {
             }
         }
 
+        // Stage 5: Lyrist (Genius + Musixmatch JSON proxy — great coverage for Bollywood/Punjabi/Indie)
+        val lyristQueries = buildList {
+            if (artist.isNotBlank()) add("${URLEncoder.encode(title, "UTF-8").replace("+", "%20")}/${URLEncoder.encode(artist, "UTF-8").replace("+", "%20")}")
+            add(URLEncoder.encode(title, "UTF-8").replace("+", "%20"))
+        }
+        for (lq in lyristQueries) {
+            fetchUrlText("https://lyrist.vercel.app/api/$lq")?.let { body ->
+                try {
+                    val lyr = JSONObject(body).optString("lyrics").trim()
+                    if (lyr.length >= 40) {
+                        val res = LyricsResult(emptyList(), lyr, "Lyrist")
+                        writeCache(cFile, res)
+                        return@withContext res
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
+        // Stage 6: Aggressive Bollywood/YouTube stripped title fallback on LRCLIB
+        val coreTitle = title
+            .replace(Regex("""\b(full|video|audio|song|lyrical|lyrics|hd|4k|official|remix|slowed|reverb|cover|unplugged|lofi|female|male|version)\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (coreTitle.length >= 3 && coreTitle.lowercase() != title.lowercase()) {
+            val encCore = URLEncoder.encode(coreTitle, "UTF-8")
+            fetchUrlText("https://lrclib.net/api/search?q=$encCore")?.let { body ->
+                try {
+                    val arr = JSONArray(body)
+                    for (i in 0 until minOf(arr.length(), 4)) {
+                        val parsed = parseLrcLibItem(arr.optJSONObject(i) ?: continue) ?: continue
+                        writeCache(cFile, parsed)
+                        return@withContext parsed
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
         null
     }
 }

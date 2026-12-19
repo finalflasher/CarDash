@@ -1298,6 +1298,14 @@ class MediaHubFragment : Fragment() {
             if (::lyricsPanelScroll.isInitialized) {
                 lyricsPanelScroll.isVisible = isLyricsPanelOpen
                 musicArt.isVisible = !isLyricsPanelOpen
+                val targetH = if (isLyricsPanelOpen) {
+                    val avail = ((mediaRoot.height.takeIf { it > 200 } ?: AppConfig.dp(ctx, 560, false)) * 0.44f).toInt()
+                    avail.coerceIn(AppConfig.dp(ctx, 210, false), AppConfig.dp(ctx, 320, false))
+                } else AppConfig.dp(ctx, 128, false)
+                (lyricsPanelScroll.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                    lp.height = targetH
+                    lyricsPanelScroll.layoutParams = lp
+                }
             }
             if (isLyricsPanelOpen) fetchAndRenderLyricsForCurrentTrack()
         }
@@ -1355,6 +1363,22 @@ class MediaHubFragment : Fragment() {
             bottomMargin = AppConfig.dp(ctx, 6, false)
         })
         musicControlCard.addView(btnRow)
+        // Swipe UP on the audio player / buttons area to smoothly reveal & scroll up the song list
+        var playerSwipeStartY = 0f
+        val swipeUpThreshold = AppConfig.dp(ctx, 34, false).toFloat()
+        musicControlCard.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { playerSwipeStartY = ev.rawY; false }
+                MotionEvent.ACTION_UP -> {
+                    val dyUp = playerSwipeStartY - ev.rawY
+                    if (dyUp >= swipeUpThreshold && !isFeedCompactMode) {
+                        setFeedCompactMode(true, fromScroll = false)
+                        true
+                    } else false
+                }
+                else -> false
+            }
+        }
 
         statusText = TextView(ctx).apply {
             maxLines = 1

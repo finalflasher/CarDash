@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.7.0"
+    const val APP_VERSION = "6.8.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -869,20 +869,27 @@ object AppConfig {
         return built
     }
 
-    fun roundedBg(ctx: Context, color: Int, radiusDp: Int, strokeColor: Int = 0): GradientDrawable {
+    fun roundedBg(ctx: Context, color: Int, radiusDp: Int, strokeColor: Int = 0): Drawable {
         val style = getUiStyle(ctx)
-        val effR = effectiveRadiusDp(ctx, radiusDp)
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(color)
-            cornerRadius = if (radiusDp >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
-            // Apple-inspired borderless frosted buttons: suppress loud wireframe borders unless explicitly Windows Metro
-            val effStroke = when {
-                style == UiStyle.WINDOWS_METRO -> if (strokeColor != 0) strokeColor else 0x22FFFFFF
-                else -> 0
+        val effR = if (radiusDp >= 500) 999 else effectiveRadiusDp(ctx, radiusDp)
+        if (style == UiStyle.WINDOWS_METRO || color == Color.TRANSPARENT) {
+            return GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(color)
+                cornerRadius = if (radiusDp >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
+                val effStroke = if (style == UiStyle.WINDOWS_METRO) (if (strokeColor != 0) strokeColor else 0x22FFFFFF) else 0
+                if (effStroke != 0) setStroke(dp(ctx, 1, false).coerceAtLeast(1), effStroke)
             }
-            if (effStroke != 0) setStroke(dp(ctx, 1, false).coerceAtLeast(1), effStroke)
         }
+        val p = getPalette(ctx)
+        val a = (color ushr 24) and 0xFF
+        // Neutral surface/container colors -> standard solid baked frosted glass (with Day/Grey/Night + music tint)
+        if (color == p.surface || color == p.surfaceContainer || color == p.background) {
+            return floatingSurfaceBg(ctx, p, effR)
+        }
+        // Colored / primary / status buttons -> tinted solid baked frosted glass with soft corner specular sheen
+        val opaqueCol = if (a < 230) (0xFF shl 24) or (color and 0xFFFFFF) else color
+        return tintedFrostedBg(ctx, opaqueCol, effR)
     }
 
     fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 18): Drawable {
