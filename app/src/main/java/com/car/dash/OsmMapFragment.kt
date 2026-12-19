@@ -1170,7 +1170,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnWeather = makeIconBtn(ctx, R.drawable.ic_weather, "Tap: Weather FX • Hold: Forecast") {
             val nextOn = !AppConfig.isWeatherEffectsEnabled(ctx)
             AppConfig.setWeatherEffectsEnabled(ctx, nextOn)
-            refreshLiveWeatherIfNeeded()
+            syncWeatherOverlay()
             updateWeatherButtonUi()
             Toast.makeText(ctx, if (nextOn) "Weather Effects: ON (Hold for Forecast)" else "Weather Effects: OFF (Hold for Forecast)", Toast.LENGTH_SHORT).show()
         }.apply {
