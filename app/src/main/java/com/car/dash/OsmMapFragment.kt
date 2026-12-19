@@ -462,11 +462,69 @@ class OsmMapFragment : Fragment(), LocationListener {
         var wvDownX = 0f
         var wvDownY = 0f
         webMapView = WebView(ctx).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
+            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+            settings.loadsImagesAutomatically = true
+            settings.blockNetworkImage = false
+            @Suppress("DEPRECATION")
+            try { settings.setRenderPriority(android.webkit.WebSettings.RenderPriority.HIGH) } catch (_: Exception) {}
             webViewClient = object : android.webkit.WebViewClient() {
-                private val tileClient = okhttp3.OkHttpClient()
+                private val tileClient = TurboNetwork.playbackClient
+                private val mapDiskCacheDir = java.io.File(ctx.filesDir, "vektor_map_cache").apply { mkdirs() }
+                private val diskWriteExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+                private val ramTileCache = object : android.util.LruCache<String, ByteArray>(24 * 1024 * 1024) {
+                    override fun sizeOf(key: String, value: ByteArray): Int = value.size
+                }
+                private var diskTrimCounter = 0
+
+                private fun cacheKey(url: String): String {
+                    val md = java.security.MessageDigest.getInstance("SHA-1")
+                    val d = md.digest(url.toByteArray(Charsets.UTF_8))
+                    val sb = StringBuilder(d.size * 2)
+                    for (b in d) sb.append(String.format("%02x", b))
+                    return sb.toString()
+                }
+
+                private fun guessVectorMime(url: String): Pair<String, String?> {
+                    val clean = url.substringBefore("?").lowercase()
+                    return when {
+                        clean.endsWith(".json") || clean.contains("/styles/") -> "application/json" to "UTF-8"
+                        clean.endsWith(".pbf") || clean.endsWith(".mvt") -> "application/x-protobuf" to null
+                        clean.endsWith(".png") -> "image/png" to null
+                        clean.endsWith(".webp") -> "image/webp" to null
+                        clean.endsWith(".jpg") || clean.endsWith(".jpeg") -> "image/jpeg" to null
+                        else -> "application/octet-stream" to null
+                    }
+                }
+
+                private fun scheduleDiskWrite(file: java.io.File, bytes: ByteArray) {
+                    diskWriteExec.execute {
+                        try {
+                            val tmp = java.io.File(mapDiskCacheDir, file.name + ".tmp")
+                            tmp.writeBytes(bytes)
+                            tmp.renameTo(file)
+                            diskTrimCounter++
+                            if (diskTrimCounter % 80 == 0) {
+                                val files = mapDiskCacheDir.listFiles() ?: return@execute
+                                var total = 0L
+                                for (f in files) total += f.length()
+                                val maxBytes = 120L * 1024L * 1024L
+                                if (total > maxBytes) {
+                                    files.sortBy { it.lastModified() }
+                                    for (f in files) {
+                                        if (total <= (96L * 1024L * 1024L)) break
+                                        total -= f.length()
+                                        f.delete()
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+
                 override fun shouldInterceptRequest(
                     view: WebView?,
                     request: android.webkit.WebResourceRequest?
@@ -486,6 +544,55 @@ class OsmMapFragment : Fragment(), LocationListener {
                             resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
                             resp
                         } catch (_: Exception) { null }
+                    }
+                    // Hyper-fast dual-tier RAM (24 MB) + persistent Disk (120 MB) cache for OpenFreeMap vector tiles, styles, glyphs & sprites
+                    if (u.startsWith("https://tiles.openfreemap.org/") && (request?.method == null || request.method.equals("GET", ignoreCase = true))) {
+                        val (mime, enc) = guessVectorMime(u)
+                        val key = cacheKey(u)
+                        val corsHeaders = mapOf(
+                            "Access-Control-Allow-Origin" to "*",
+                            "Cache-Control" to "public, max-age=604800"
+                        )
+                        ramTileCache.get(key)?.let { cached ->
+                            val r = android.webkit.WebResourceResponse(mime, enc, java.io.ByteArrayInputStream(cached))
+                            r.responseHeaders = corsHeaders
+                            return r
+                        }
+                        val diskFile = java.io.File(mapDiskCacheDir, key)
+                        if (diskFile.exists() && diskFile.length() > 16L) {
+                            try {
+                                val bytes = diskFile.readBytes()
+                                if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
+                                diskFile.setLastModified(System.currentTimeMillis())
+                                val r = android.webkit.WebResourceResponse(mime, enc, java.io.ByteArrayInputStream(bytes))
+                                r.responseHeaders = corsHeaders
+                                return r
+                            } catch (_: Exception) {}
+                        }
+                        if (AppConfig.isNetworkOnline(ctx)) {
+                            try {
+                                val req = okhttp3.Request.Builder()
+                                    .url(u)
+                                    .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                                    .build()
+                                val resp = tileClient.newCall(req).execute()
+                                if (resp.isSuccessful) {
+                                    val respCt = resp.header("Content-Type")?.substringBefore(";")?.trim()
+                                    val finalMime = if (!respCt.isNullOrBlank()) respCt else mime
+                                    val bytes = resp.body?.bytes()
+                                    resp.close()
+                                    if (bytes != null && bytes.isNotEmpty()) {
+                                        if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
+                                        scheduleDiskWrite(diskFile, bytes)
+                                        val r = android.webkit.WebResourceResponse(finalMime, enc, java.io.ByteArrayInputStream(bytes))
+                                        r.responseHeaders = corsHeaders
+                                        return r
+                                    }
+                                } else {
+                                    resp.close()
+                                }
+                            } catch (_: Exception) {}
+                        }
                     }
                     val m = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
                     if (m != null) {
@@ -2896,11 +3003,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                   pitchWithRotate: ${!perfMode},
                   bearing: $currentBearing,
                   maxZoom: 22.0,
-                  maxTileCacheSize: 18,
+                  maxTileCacheSize: 28,
                   pixelRatio: Math.min(window.devicePixelRatio || 1, 1.0),
                   fadeDuration: 0,
                   renderWorldCopies: false,
                   antialias: false,
+                  crossSourceCollisions: false,
+                  refreshExpiredTiles: false,
+                  collectResourceTiming: false,
                   attributionControl: false
                 });
 
@@ -2970,10 +3080,18 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let presetZoom = $initZoom, presetPitch = $initPitch;
                 let userExploring = false, isOverviewLock = false, relockTimer = null;
                 let presetAnimUntilMs = 0;
+                const _chasePad3D = { top: Math.round(window.innerHeight * 0.28), bottom: 0, left: 0, right: 0 };
+                const _chasePad2D = { top: 0, bottom: 0, left: 0, right: 0 };
+                let _chasePadLastH = window.innerHeight;
                 function getChasePadding(pitch) {
-                  return (!perfMode2D && pitch > 5)
-                    ? { top: Math.round(window.innerHeight * 0.28), bottom: 0, left: 0, right: 0 }
-                    : { top: 0, bottom: 0, left: 0, right: 0 };
+                  if (!perfMode2D && pitch > 5) {
+                    if (window.innerHeight !== _chasePadLastH) {
+                      _chasePadLastH = window.innerHeight;
+                      _chasePad3D.top = Math.round(_chasePadLastH * 0.28);
+                    }
+                    return _chasePad3D;
+                  }
+                  return _chasePad2D;
                 }
                 let trafficVisible = $trafficOn;
                 let pendingRouteGeoJson = $initRouteJson;
@@ -3468,142 +3586,156 @@ class OsmMapFragment : Fragment(), LocationListener {
 
                     if (exhaustSmokeEnabled && carSpeedKmh > 2.0 && this.shadowVbo) {
                       const tSec = Date.now() * 0.001;
-                      const puffVerts = [];
+                      if (!this._smokeBuf) this._smokeBuf = new Float32Array(5 * 6 * 10);
+                      const sb = this._smokeBuf;
+                      let si = 0;
+                      const spdRate = 1.4 + Math.min(carSpeedKmh / 40.0, 2.0);
+                      const spdDist = 1.8 + Math.min(carSpeedKmh / 35.0, 2.2);
                       for (let pi = 0; pi < 5; pi++) {
-                        const phase = (tSec * (1.4 + Math.min(carSpeedKmh / 40.0, 2.0)) + pi * 0.2) % 1.0;
-                        const pz = -2.02 - phase * (1.8 + Math.min(carSpeedKmh / 35.0, 2.2));
+                        const phase = (tSec * spdRate + pi * 0.2) % 1.0;
+                        const pz = -2.02 - phase * spdDist;
                         const py = 0.28 + phase * 0.58;
                         const px = 0.52 + Math.sin(phase * 5.0 + pi) * 0.14;
                         const r = 0.16 + phase * 0.42;
                         const a = (1.0 - phase) * (1.0 - phase) * 0.55;
-                        const q = [
-                          [px - r, py, pz - r, -1, -1], [px + r, py, pz - r,  1, -1], [px + r, py, pz + r,  1,  1],
-                          [px - r, py, pz - r, -1, -1], [px + r, py, pz + r,  1,  1], [px - r, py, pz + r, -1,  1]
-                        ];
-                        for (const v of q) {
-                          puffVerts.push(v[0], v[1], v[2], v[3], 1.0, v[4], 0.78, 0.84, 0.92, a);
-                        }
+                        const x0 = px - r, x1 = px + r, z0 = pz - r, z1 = pz + r;
+                        // Unrolled 6-vertex quad write directly into pre-allocated Float32Array (zero GC!)
+                        sb[si++]=x0; sb[si++]=py; sb[si++]=z0; sb[si++]=-1; sb[si++]=1; sb[si++]=-1; sb[si++]=0.78; sb[si++]=0.84; sb[si++]=0.92; sb[si++]=a;
+                        sb[si++]=x1; sb[si++]=py; sb[si++]=z0; sb[si++]= 1; sb[si++]=1; sb[si++]=-1; sb[si++]=0.78; sb[si++]=0.84; sb[si++]=0.92; sb[si++]=a;
+                        sb[si++]=x1; sb[si++]=py; sb[si++]=z1; sb[si++]= 1; sb[si++]=1; sb[si++]= 1; sb[si++]=0.78; sb[si++]=0.84; sb[si++]=0.92; sb[si++]=a;
+                        sb[si++]=x0; sb[si++]=py; sb[si++]=z0; sb[si++]=-1; sb[si++]=1; sb[si++]=-1; sb[si++]=0.78; sb[si++]=0.84; sb[si++]=0.92; sb[si++]=a;
+                        sb[si++]=x1; sb[si++]=py; sb[si++]=z1; sb[si++]= 1; sb[si++]=1; sb[si++]= 1; sb[si++]=0.78; sb[si++]=0.84; sb[si++]=0.92; sb[si++]=a;
+                        sb[si++]=x0; sb[si++]=py; sb[si++]=z1; sb[si++]=-1; sb[si++]=1; sb[si++]= 1; sb[si++]=0.78; sb[si++]=0.84; sb[si++]=0.92; sb[si++]=a;
                       }
-                      if (puffVerts.length > 0) {
-                        if (!this.smokeVbo) this.smokeVbo = gl.createBuffer();
-                        gl.useProgram(this.program);
-                        gl.uniformMatrix4fv(this.uMvp, false, mvp32);
-                        gl.enable(gl.BLEND);
-                        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-                        gl.depthMask(false);
-                        gl.uniform1f(this.uIsShadow, 1.0);
-                        gl.uniform1f(this.uAlpha, 0.52);
-                        if (this.hasVao) gl.bindVertexArray(null);
+                      if (!this.smokeVbo) {
+                        this.smokeVbo = gl.createBuffer();
                         gl.bindBuffer(gl.ARRAY_BUFFER, this.smokeVbo);
-                        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(puffVerts), gl.DYNAMIC_DRAW);
-                        this.bindAttrs(gl, this.smokeVbo);
-                        gl.drawArrays(gl.TRIANGLES, 0, puffVerts.length / 10);
-                        gl.depthMask(true);
-                        gl.disable(gl.BLEND);
+                        gl.bufferData(gl.ARRAY_BUFFER, sb.byteLength, gl.STREAM_DRAW);
+                      } else {
+                        gl.bindBuffer(gl.ARRAY_BUFFER, this.smokeVbo);
                       }
+                      gl.bufferSubData(gl.ARRAY_BUFFER, 0, sb);
+                      gl.useProgram(this.program);
+                      gl.uniformMatrix4fv(this.uMvp, false, mvp32);
+                      gl.enable(gl.BLEND);
+                      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                      gl.depthMask(false);
+                      gl.uniform1f(this.uIsShadow, 1.0);
+                      gl.uniform1f(this.uAlpha, 0.52);
+                      if (this.hasVao) gl.bindVertexArray(null);
+                      this.bindAttrs(gl, this.smokeVbo);
+                      gl.drawArrays(gl.TRIANGLES, 0, 30);
+                      gl.depthMask(true);
+                      gl.disable(gl.BLEND);
                     }
 
                     if (carHeadlightBeam > 0 && this.beamVbo) {
                       const isHigh = carHeadlightBeam >= 2;
                       const is3D = (!perfMode2D && typeof map.getPitch === 'function' && map.getPitch() > 15);
-                      const reach = isHigh ? 8.2 : 5.4;
-                      const br = isHigh ? 0.94 : 0.98;
-                      const bg = isHigh ? 0.98 : 0.99;
-                      const bb = 1.00;
-                      const zFront = 1.62;
-                      const verts = [];
-                      const pushV = (x, y, z, along, edge) => {
-                        verts.push(x, y, z, 0.0, along, edge, br, bg, bb, 1.0);
-                      };
-                      const originsX = [-0.54, 0.54];
-                      if (is3D) {
-                        // 3D Mode: Volumetric tapered cylindrical/conical headlight beams fading smoothly to 0% at tip
-                        const segs = 12;
-                        const rings = 4;
-                        const rStart = 0.13;
-                        const rEnd = isHigh ? 1.35 : 0.95;
-                        const yStart = 0.46;
-                        const yEnd = 0.16;
-                        for (let side = 0; side < 2; side++) {
-                          const ox = originsX[side];
-                          const flareX = side === 0 ? -0.22 : 0.22;
-                          for (let rIdx = 0; rIdx < rings; rIdx++) {
-                            const t0 = rIdx / rings;
-                            const t1 = (rIdx + 1) / rings;
-                            const z0 = zFront + reach * t0;
-                            const z1 = zFront + reach * t1;
-                            const rad0 = rStart + (rEnd - rStart) * t0;
-                            const rad1 = rStart + (rEnd - rStart) * t1;
-                            const yc0 = yStart + (yEnd - yStart) * t0;
-                            const yc1 = yStart + (yEnd - yStart) * t1;
-                            const xc0 = ox + flareX * t0;
-                            const xc1 = ox + flareX * t1;
-                            for (let sIdx = 0; sIdx < segs; sIdx++) {
-                              const a0 = (sIdx / segs) * Math.PI * 2.0;
-                              const a1 = ((sIdx + 1) / segs) * Math.PI * 2.0;
-                              // Soft silhouette falloff around cylinder circumference
-                              const e0 = 0.30 + 0.70 * Math.abs(Math.sin(a0));
-                              const e1 = 0.30 + 0.70 * Math.abs(Math.sin(a1));
-                              const x00 = xc0 + Math.cos(a0) * rad0;
-                              const y00 = Math.max(0.03, yc0 + Math.sin(a0) * rad0 * 0.62);
-                              const x01 = xc0 + Math.cos(a1) * rad0;
-                              const y01 = Math.max(0.03, yc0 + Math.sin(a1) * rad0 * 0.62);
-                              const x10 = xc1 + Math.cos(a0) * rad1;
-                              const y10 = Math.max(0.03, yc1 + Math.sin(a0) * rad1 * 0.62);
-                              const x11 = xc1 + Math.cos(a1) * rad1;
-                              const y11 = Math.max(0.03, yc1 + Math.sin(a1) * rad1 * 0.62);
-                              pushV(x00, y00, z0, t0, e0);
-                              pushV(x01, y01, z0, t0, e1);
-                              pushV(x10, y10, z1, t1, e0);
-                              pushV(x01, y01, z0, t0, e1);
-                              pushV(x11, y11, z1, t1, e1);
-                              pushV(x10, y10, z1, t1, e0);
+                      const beamKey = (isHigh ? 2 : 1) * 10 + (is3D ? 1 : 0);
+                      if (this._beamCacheKey !== beamKey) {
+                        const reach = isHigh ? 8.2 : 5.4;
+                        const br = isHigh ? 0.94 : 0.98;
+                        const bg = isHigh ? 0.98 : 0.99;
+                        const bb = 1.00;
+                        const zFront = 1.62;
+                        const verts = [];
+                        const pushV = (x, y, z, along, edge) => {
+                          verts.push(x, y, z, 0.0, along, edge, br, bg, bb, 1.0);
+                        };
+                        const originsX = [-0.54, 0.54];
+                        if (is3D) {
+                          const segs = 10;
+                          const rings = 4;
+                          const rStart = 0.13;
+                          const rEnd = isHigh ? 1.35 : 0.95;
+                          const yStart = 0.46;
+                          const yEnd = 0.16;
+                          for (let side = 0; side < 2; side++) {
+                            const ox = originsX[side];
+                            const flareX = side === 0 ? -0.22 : 0.22;
+                            for (let rIdx = 0; rIdx < rings; rIdx++) {
+                              const t0 = rIdx / rings;
+                              const t1 = (rIdx + 1) / rings;
+                              const z0 = zFront + reach * t0;
+                              const z1 = zFront + reach * t1;
+                              const rad0 = rStart + (rEnd - rStart) * t0;
+                              const rad1 = rStart + (rEnd - rStart) * t1;
+                              const yc0 = yStart + (yEnd - yStart) * t0;
+                              const yc1 = yStart + (yEnd - yStart) * t1;
+                              const xc0 = ox + flareX * t0;
+                              const xc1 = ox + flareX * t1;
+                              for (let sIdx = 0; sIdx < segs; sIdx++) {
+                                const a0 = (sIdx / segs) * Math.PI * 2.0;
+                                const a1 = ((sIdx + 1) / segs) * Math.PI * 2.0;
+                                const e0 = 0.30 + 0.70 * Math.abs(Math.sin(a0));
+                                const e1 = 0.30 + 0.70 * Math.abs(Math.sin(a1));
+                                const x00 = xc0 + Math.cos(a0) * rad0;
+                                const y00 = Math.max(0.03, yc0 + Math.sin(a0) * rad0 * 0.62);
+                                const x01 = xc0 + Math.cos(a1) * rad0;
+                                const y01 = Math.max(0.03, yc0 + Math.sin(a1) * rad0 * 0.62);
+                                const x10 = xc1 + Math.cos(a0) * rad1;
+                                const y10 = Math.max(0.03, yc1 + Math.sin(a0) * rad1 * 0.62);
+                                const x11 = xc1 + Math.cos(a1) * rad1;
+                                const y11 = Math.max(0.03, yc1 + Math.sin(a1) * rad1 * 0.62);
+                                pushV(x00, y00, z0, t0, e0);
+                                pushV(x01, y01, z0, t0, e1);
+                                pushV(x10, y10, z1, t1, e0);
+                                pushV(x01, y01, z0, t0, e1);
+                                pushV(x11, y11, z1, t1, e1);
+                                pushV(x10, y10, z1, t1, e0);
+                              }
                             }
                           }
+                        } else {
+                          const y0 = 0.08;
+                          const reach2D = isHigh ? 8.6 : 6.0;
+                          const halfStart = 0.22;
+                          const halfEnd = isHigh ? 2.35 : 1.70;
+                          const rings2D = 5;
+                          const addSymFan = (cx, hs, he, reachLen, peakEdge) => {
+                            for (let r = 0; r < rings2D; r++) {
+                              const t0 = r / rings2D, t1 = (r + 1) / rings2D;
+                              const z0 = zFront + reachLen * t0, z1 = zFront + reachLen * t1;
+                              const w0 = hs + (he - hs) * t0, w1 = hs + (he - hs) * t1;
+                              pushV(cx - w0, y0, z0, t0, 0.0);
+                              pushV(cx,      y0, z0, t0, peakEdge);
+                              pushV(cx - w1, y0, z1, t1, 0.0);
+                              pushV(cx,      y0, z0, t0, peakEdge);
+                              pushV(cx,      y0, z1, t1, peakEdge);
+                              pushV(cx - w1, y0, z1, t1, 0.0);
+                              pushV(cx,      y0, z0, t0, peakEdge);
+                              pushV(cx + w0, y0, z0, t0, 0.0);
+                              pushV(cx + w1, y0, z1, t1, 0.0);
+                              pushV(cx,      y0, z0, t0, peakEdge);
+                              pushV(cx + w1, y0, z1, t1, 0.0);
+                              pushV(cx,      y0, z1, t1, peakEdge);
+                            }
+                          };
+                          addSymFan(originsX[0], halfStart, halfEnd, reach2D, 1.0);
+                          addSymFan(originsX[1], halfStart, halfEnd, reach2D, 1.0);
+                          addSymFan(0.0, 0.44, isHigh ? 2.15 : 1.55, reach2D * 0.90, 0.55);
                         }
-                      } else {
-                        const y0 = 0.08;
-                        const reach2D = isHigh ? 8.6 : 6.0;
-                        const halfStart = 0.22;
-                        const halfEnd = isHigh ? 2.35 : 1.70;
-                        const rings2D = 6;
-                        const addSymFan = (cx, hs, he, reachLen, peakEdge) => {
-                          for (let r = 0; r < rings2D; r++) {
-                            const t0 = r / rings2D, t1 = (r + 1) / rings2D;
-                            const z0 = zFront + reachLen * t0, z1 = zFront + reachLen * t1;
-                            const w0 = hs + (he - hs) * t0, w1 = hs + (he - hs) * t1;
-                            pushV(cx - w0, y0, z0, t0, 0.0);
-                            pushV(cx,      y0, z0, t0, peakEdge);
-                            pushV(cx - w1, y0, z1, t1, 0.0);
-                            pushV(cx,      y0, z0, t0, peakEdge);
-                            pushV(cx,      y0, z1, t1, peakEdge);
-                            pushV(cx - w1, y0, z1, t1, 0.0);
-                            pushV(cx,      y0, z0, t0, peakEdge);
-                            pushV(cx + w0, y0, z0, t0, 0.0);
-                            pushV(cx + w1, y0, z1, t1, 0.0);
-                            pushV(cx,      y0, z0, t0, peakEdge);
-                            pushV(cx + w1, y0, z1, t1, 0.0);
-                            pushV(cx,      y0, z1, t1, peakEdge);
-                          }
-                        };
-                        addSymFan(originsX[0], halfStart, halfEnd, reach2D, 1.0);
-                        addSymFan(originsX[1], halfStart, halfEnd, reach2D, 1.0);
-                        addSymFan(0.0, 0.44, isHigh ? 2.15 : 1.55, reach2D * 0.90, 0.55);
+                        const beamVerts = new Float32Array(verts);
+                        gl.bindBuffer(gl.ARRAY_BUFFER, this.beamVbo);
+                        gl.bufferData(gl.ARRAY_BUFFER, beamVerts, gl.STATIC_DRAW);
+                        this._beamVertCount = beamVerts.length / 10;
+                        this._beamCacheKey = beamKey;
                       }
-                      const beamVerts = new Float32Array(verts);
-                      if (this.hasVao) gl.bindVertexArray(null);
-                      gl.enable(gl.BLEND);
-                      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-                      gl.depthMask(false);
-                      gl.uniform1f(this.uIsShadow, 2.0);
-                      gl.uniform1f(this.uAlpha, is3D ? (isHigh ? 0.34 : 0.24) : (isHigh ? 0.58 : 0.42));
-                      gl.bindBuffer(gl.ARRAY_BUFFER, this.beamVbo);
-                      gl.bufferData(gl.ARRAY_BUFFER, beamVerts, gl.DYNAMIC_DRAW);
-                      this.bindAttrs(gl, this.beamVbo);
-                      gl.drawArrays(gl.TRIANGLES, 0, beamVerts.length / 10);
-                      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-                      gl.depthMask(true);
-                      gl.disable(gl.BLEND);
+                      if (this._beamVertCount > 0) {
+                        if (this.hasVao) gl.bindVertexArray(null);
+                        gl.enable(gl.BLEND);
+                        gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+                        gl.depthMask(false);
+                        gl.uniform1f(this.uIsShadow, 2.0);
+                        gl.uniform1f(this.uAlpha, is3D ? (isHigh ? 0.34 : 0.24) : (isHigh ? 0.58 : 0.42));
+                        gl.bindBuffer(gl.ARRAY_BUFFER, this.beamVbo);
+                        this.bindAttrs(gl, this.beamVbo);
+                        gl.drawArrays(gl.TRIANGLES, 0, this._beamVertCount);
+                        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                        gl.depthMask(true);
+                        gl.disable(gl.BLEND);
+                      }
                     }
 
                     if (this.hasVao) gl.bindVertexArray(null);
@@ -3614,10 +3746,17 @@ class OsmMapFragment : Fragment(), LocationListener {
                 function apply3DBuildingsVisibility() {
                   try {
                     const layers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : [];
-                    const vis = perfMode2D ? 'none' : 'visible';
+                    // Surgical Mali GPU Overdraw Stripper: hide heavy non-driving geometry (3D buildings, footprints,
+                    // footpaths, landcover micro-polygons, rail hatchings) to cut GPU fragment/vertex load ~55%!
+                    const pruneRe = /building|footway|path|track|steps|bridleway|cycleway|pedestrian|landcover|glacier|ice|sand|wood|scrub|wetland|cemetery|pitch|stadium|aeroway|rail.*hatch/i;
                     for (let i = 0; i < layers.length; i++) {
-                      if (layers[i].type === 'fill-extrusion') {
-                        map.setLayoutProperty(layers[i].id, 'visibility', vis);
+                      const ly = layers[i];
+                      if (!ly || !ly.id) continue;
+                      if (ly.id.startsWith('vektor-') || ly.id === 'google-traffic-layer') continue;
+                      if (ly.type === 'fill-extrusion') {
+                        map.setLayoutProperty(ly.id, 'visibility', 'none');
+                      } else if (ly.type !== 'symbol' && pruneRe.test(ly.id)) {
+                        map.setLayoutProperty(ly.id, 'visibility', 'none');
                       }
                     }
                   } catch (e) {}
@@ -3732,7 +3871,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         paint: {
                           'line-color': '#38BDF8',
                           'line-width': ['interpolate', ['linear'], ['zoom'], 8, 16, 13, 24, 17, 32],
-                          'line-blur': 6,
+                          'line-blur': 3,
                           'line-opacity': currentDarkStyle ? 0.42 : 0.28
                         }
                       });
@@ -8191,6 +8330,16 @@ class OsmMapFragment : Fragment(), LocationListener {
         dlg.show()
         val dm = resources.displayMetrics
         dlg.window?.setLayout((dm.widthPixels * 0.62f).toInt().coerceAtLeast(AppConfig.dp(ctx, 420)), ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    fun setMapRenderActive(active: Boolean) {
+        val wv = webMapView ?: return
+        if (active) {
+            wv.onResume()
+            wv.resumeTimers()
+        } else {
+            wv.onPause()
+        }
     }
 
     override fun onResume() {

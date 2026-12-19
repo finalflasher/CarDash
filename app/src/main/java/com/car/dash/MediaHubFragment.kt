@@ -1298,10 +1298,11 @@ class MediaHubFragment : Fragment() {
             layoutManager = LinearLayoutManager(ctx)
             adapter = listAdapter
             setHasFixedSize(true)
-            setItemViewCacheSize(12)
+            setItemViewCacheSize(24)
+            isNestedScrollingEnabled = false
             itemAnimator = null
-            recycledViewPool.setMaxRecycledViews(0, 16)
-            recycledViewPool.setMaxRecycledViews(1, 16)
+            recycledViewPool.setMaxRecycledViews(0, 32)
+            recycledViewPool.setMaxRecycledViews(1, 24)
         }
 
         driveFitBox = LinearLayout(ctx).apply {

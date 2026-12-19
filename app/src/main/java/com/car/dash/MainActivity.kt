@@ -233,7 +233,7 @@ class MainActivity : AppCompatActivity() {
             val splash = BootSplashOverlay(this)
             bootSplash = splash
             (rootFrame as? ViewGroup)?.addView(splash, FrameLayout.LayoutParams(-1, -1))
-            handler.postDelayed({ bootSplash?.dismissSmoothly() }, 300L)
+            handler.postDelayed({ bootSplash?.dismissSmoothly() }, 160L)
         }
 
         // Native No-OBD Topway TS9 Headunit Sensors (12V Voltage, ILL Headlights, ACC, Reverse Duck, Thermal, G-Force)
@@ -270,7 +270,7 @@ class MainActivity : AppCompatActivity() {
                 (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)
                     ?.updateHeadunitTelemetry(lastVoltVal, lastVoltLbl, lastCpuTemp, lastCpuHot, lastGForce, lastHardBrake)
             }
-        ).also { it.start() }
+        ).also { hs -> handler.postDelayed({ hs.start() }, 800L) }
 
         edgePill.setOnClickListener { showDock() }
 
@@ -281,6 +281,7 @@ class MainActivity : AppCompatActivity() {
             panelA.isVisible = true
             panelB.isVisible = true
             divider.isVisible = true
+            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.setMapRenderActive(true)
             applySplitState()
             refreshDockButtonStyles()
             refreshMiniPlayerVisibility()
@@ -303,6 +304,7 @@ class MainActivity : AppCompatActivity() {
             panelA.isVisible = true
             panelB.isVisible = false
             divider.isVisible = false
+            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.setMapRenderActive(true)
             (panelA.layoutParams as LinearLayout.LayoutParams).weight = 100f
             splitRoot.requestLayout()
             notifyMediaPanelSplitState()
@@ -318,6 +320,7 @@ class MainActivity : AppCompatActivity() {
             panelA.isVisible = false
             panelB.isVisible = true
             divider.isVisible = false
+            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.setMapRenderActive(false)
             (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f
             splitRoot.requestLayout()
             notifyMediaPanelSplitState()
