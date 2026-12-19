@@ -61,16 +61,40 @@ class HeadunitSensors(
     private var lastBrightnessValue: Int = -1
     private var illExplicitFromBroadcast: Boolean = false
     private var lastGNotifyMs: Long = 0L
+    private var lastEmittedG: Float = -1f
+    private var lastEmittedHardBrake: Boolean = false
+    private var lastEmittedVoltage: Float? = null
+    private var lastEmittedTempC: Int = -1
     private var gravityX = 0f
     private var gravityY = 0f
     private var gravityZ = 9.81f
     private var sensorManager: SensorManager? = null
 
+    private val pollExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "VektorSensors").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    }
+    private val deniedSysPaths = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+    @Volatile private var workingVoltagePath: String? = null
+    @Volatile private var workingThermalPath: String? = null
+    @Volatile private var sysPropsUnavailable: Boolean = false
+    private val sysPropGetMethod: java.lang.reflect.Method? by lazy {
+        try {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java, String::class.java)
+        } catch (_: Exception) {
+            sysPropsUnavailable = true
+            null
+        }
+    }
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (!started) return
-            pollVoltageAndThermal()
-            handler.postDelayed(this, 4_000L)
+            pollExecutor.execute {
+                if (!started) return@execute
+                val hasActiveSource = pollVoltageAndThermal()
+                val nextDelay = if (hasActiveSource) 10_000L else 30_000L
+                if (started) handler.postDelayed(this, nextDelay)
+            }
         }
     }
 
@@ -193,13 +217,12 @@ class HeadunitSensors(
             val accel = sm?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
                 ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             if (accel != null) {
-                sm?.registerListener(this, accel, SensorManager.SENSOR_DELAY_UI)
+                sm?.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL)
             }
         } catch (_: Exception) {
         }
 
-        pollVoltageAndThermal()
-        handler.postDelayed(pollRunnable, 4_000L)
+        handler.postDelayed(pollRunnable, 1_500L)
     }
 
     fun stop() {
@@ -249,19 +272,30 @@ class HeadunitSensors(
         }
     }
 
-    private fun pollVoltageAndThermal() {
-        // 1. Poll 12V Voltage from Topway system properties or sysfs
+    private fun pollVoltageAndThermal(): Boolean {
+        var anySource = false
+        // 1. Poll 12V Voltage from Topway system properties or readable sysfs (zero SELinux spam)
         val v = readSystemVoltage()
         if (v != null) {
-            emitVoltage(v)
+            anySource = true
+            val prev = lastEmittedVoltage
+            if (prev == null || abs(v - prev) >= 0.05f) {
+                lastEmittedVoltage = v
+                handler.post { if (started) emitVoltage(v) }
+            }
         }
 
         // 2. Poll CPU / Headunit Thermal
         val temp = readCpuTempC()
         if (temp in 15..125) {
+            anySource = true
             cpuTempC = temp
-            onThermalChanged(temp, temp >= 78)
+            if (temp != lastEmittedTempC) {
+                lastEmittedTempC = temp
+                handler.post { if (started) onThermalChanged(temp, temp >= 78) }
+            }
         }
+        return anySource
     }
 
     private fun emitVoltage(v: Float) {
@@ -274,71 +308,114 @@ class HeadunitSensors(
         onVoltageChanged(v, tag)
     }
 
+    private fun parseVoltageVal(raw: Float): Float? = when {
+        raw in 8.0f..18.0f -> raw
+        raw in 80f..180f -> raw / 10f
+        raw in 8000f..18000f -> raw / 1000f
+        raw in 8_000_000f..18_000_000f -> raw / 1_000_000f
+        else -> null
+    }
+
     private fun readSystemVoltage(): Float? {
-        // Check Topway / Android car system properties via reflection
-        val propKeys = listOf(
-            "persist.sys.voltage",
-            "sys.car.voltage",
-            "persist.tw.voltage",
-            "persist.ts.voltage",
-            "ro.car.voltage",
-            "sys.mcu.voltage"
-        )
-        try {
-            val spClass = Class.forName("android.os.SystemProperties")
-            val getMethod = spClass.getMethod("get", String::class.java, String::class.java)
-            for (key in propKeys) {
-                val raw = (getMethod.invoke(null, key, "") as? String)?.trim().orEmpty()
-                val parsed = raw.replace("V", "", ignoreCase = true).trim().toFloatOrNull()
-                if (parsed != null) {
-                    when {
-                        parsed in 8.0f..18.0f -> return parsed
-                        parsed in 80f..180f -> return parsed / 10f
-                        parsed in 8000f..18000f -> return parsed / 1000f
+        // Check Topway / Android car system properties via cached reflection
+        if (!sysPropsUnavailable) {
+            val getMethod = sysPropGetMethod
+            if (getMethod != null) {
+                val propKeys = arrayOf(
+                    "persist.sys.voltage",
+                    "sys.car.voltage",
+                    "persist.tw.voltage",
+                    "persist.ts.voltage",
+                    "ro.car.voltage",
+                    "sys.mcu.voltage"
+                )
+                try {
+                    for (key in propKeys) {
+                        val raw = (getMethod.invoke(null, key, "") as? String)?.trim().orEmpty()
+                        val parsed = raw.replace("V", "", ignoreCase = true).trim().toFloatOrNull()
+                        if (parsed != null) {
+                            parseVoltageVal(parsed)?.let { return it }
+                        }
                     }
+                } catch (_: Exception) {
+                    sysPropsUnavailable = true
                 }
             }
-        } catch (_: Exception) {
         }
 
-        // Check sysfs power_supply voltage paths
-        val sysPaths = listOf(
+        // Fast path if we already found a readable sysfs node
+        workingVoltagePath?.let { path ->
+            try {
+                val raw = File(path).readText().trim().toFloatOrNull()
+                if (raw != null) parseVoltageVal(raw)?.let { return it }
+            } catch (_: Exception) {
+                deniedSysPaths.add(path)
+                workingVoltagePath = null
+            }
+            return currentVoltage
+        }
+
+        // Probe sysfs paths ONCE; permanently blacklist missing/SELinux-denied paths
+        val sysPaths = arrayOf(
             "/sys/class/power_supply/battery/voltage_now",
             "/sys/class/power_supply/car_battery/voltage_now",
             "/sys/class/power_supply/ac/voltage_now",
             "/sys/devices/platform/mcu/voltage"
         )
         for (path in sysPaths) {
+            if (deniedSysPaths.contains(path)) continue
             try {
                 val f = File(path)
-                if (f.exists() && f.canRead()) {
-                    val raw = f.readText().trim().toFloatOrNull() ?: continue
-                    when {
-                        raw in 8.0f..18.0f -> return raw
-                        raw in 8000f..18000f -> return raw / 1000f
-                        raw in 8_000_000f..18_000_000f -> return raw / 1_000_000f
+                if (!f.exists() || !f.canRead()) {
+                    deniedSysPaths.add(path)
+                    continue
+                }
+                val raw = f.readText().trim().toFloatOrNull()
+                if (raw != null) {
+                    parseVoltageVal(raw)?.let {
+                        workingVoltagePath = path
+                        return it
                     }
                 }
             } catch (_: Exception) {
+                deniedSysPaths.add(path)
             }
         }
         return currentVoltage
     }
 
     private fun readCpuTempC(): Int {
-        val paths = listOf(
+        workingThermalPath?.let { path ->
+            try {
+                val raw = File(path).readText().trim().toIntOrNull()
+                if (raw != null) return if (raw > 1000) raw / 1000 else raw
+            } catch (_: Exception) {
+                deniedSysPaths.add(path)
+                workingThermalPath = null
+            }
+            return 0
+        }
+
+        val paths = arrayOf(
             "/sys/class/thermal/thermal_zone0/temp",
             "/sys/class/thermal/thermal_zone1/temp",
             "/sys/devices/virtual/thermal/thermal_zone0/temp"
         )
         for (p in paths) {
+            if (deniedSysPaths.contains(p)) continue
             try {
                 val f = File(p)
-                if (f.exists() && f.canRead()) {
-                    val raw = f.readText().trim().toIntOrNull() ?: continue
+                if (!f.exists() || !f.canRead()) {
+                    deniedSysPaths.add(p)
+                    continue
+                }
+                val raw = f.readText().trim().toIntOrNull()
+                if (raw != null) {
+                    workingThermalPath = p
                     return if (raw > 1000) raw / 1000 else raw
                 }
             } catch (_: Exception) {
+                deniedSysPaths.add(p)
             }
         }
         return 0
@@ -366,8 +443,11 @@ class HeadunitSensors(
         isHardBraking = hardBrake
 
         val now = System.currentTimeMillis()
-        if (hardBrake || now - lastGNotifyMs >= 500L) {
+        val changedSignificantly = (hardBrake != lastEmittedHardBrake) || abs(g - lastEmittedG) >= 0.06f
+        if (hardBrake || (changedSignificantly && now - lastGNotifyMs >= 500L)) {
             lastGNotifyMs = now
+            lastEmittedG = g
+            lastEmittedHardBrake = hardBrake
             onGForceChanged(g, hardBrake)
         }
     }

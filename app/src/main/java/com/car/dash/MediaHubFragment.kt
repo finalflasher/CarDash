@@ -630,9 +630,9 @@ class MediaHubFragment : Fragment() {
             }
             notifyMiniPlayerState()
             val tickMs = when {
-                playing && isLyricsPanelOpen && musicControlCard.isVisible -> 240L
-                playing -> 900L
-                else -> 1800L
+                playing && isLyricsPanelOpen && musicControlCard.isVisible -> 260L
+                playing -> 950L
+                else -> 4000L
             }
             uiHandler.postDelayed(this, tickMs)
         }
@@ -646,7 +646,7 @@ class MediaHubFragment : Fragment() {
     ): View {
         val ctx = requireContext()
         audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        YtExtractor.refreshAuth(ctx)
+        lifecycleScope.launch(Dispatchers.IO) { YtExtractor.refreshAuth(ctx.applicationContext) }
 
         // Stutter-proof audio & snappy-start buffer profile (15s-50s buffer + 5s back-buffer)
         val fastLoadControl = DefaultLoadControl.Builder()

@@ -52,10 +52,17 @@ class MapWeatherOverlayView(context: Context) : View(context) {
     private val tickRunnable = object : Runnable {
         override fun run() {
             if (!running || visibility != VISIBLE) return
-            invalidate()
-            val delayMs = when (activeEffect) {
-                WeatherEffectKind.RAIN, WeatherEffectKind.STORM -> 33L // ~30 FPS
-                else -> 50L // ~20 FPS for slow-drifting fog/clouds
+            val isRain = activeEffect == WeatherEffectKind.RAIN || activeEffect == WeatherEffectKind.STORM
+            if (!isRain && width > 0 && height > 0) {
+                // Fog & clouds only paint in the upper 34% sky horizon — clip dirty rect to avoid full WebView recomposite
+                invalidate(0, 0, width, (height * 0.38f).toInt())
+            } else {
+                invalidate()
+            }
+            val delayMs = when {
+                isRain -> 50L // smooth 20 FPS rain/storm
+                speedKmh < 3 -> 250L // ultra-low 4 FPS gentle drift when parked
+                else -> 100L // crisp 10 FPS sky drift while driving
             }
             postDelayed(this, delayMs)
         }

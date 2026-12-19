@@ -364,37 +364,51 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (parts.isNotEmpty()) {
                 val ctx = requireContext()
                 val p = AppConfig.getPalette(ctx)
-                hwTelemetryPill.text = parts.joinToString(" • ")
-                hwTelemetryPill.textSize = AppConfig.sp(ctx, 11f)
-                hwTelemetryPill.typeface = AppConfig.getTypeface(ctx, extraBold = true)
+                val nextText = parts.joinToString(" • ")
                 val warnCol = when {
                     (volts != null && volts < 11.8f) || lastThermalHot -> 0xFFEF4444.toInt()
                     volts != null && volts >= 13.1f -> 0xFF22C55E.toInt()
                     else -> p.textPrimary
                 }
-                hwTelemetryPill.setTextColor(warnCol)
-                hwTelemetryPill.isVisible = true
-                if (::telemetrySep3.isInitialized) telemetrySep3.setTextColor(p.textSecondary)
-                updateTelemetryBarVisibility()
+                if (nextText != lastHwPillText || warnCol != lastHwPillColor || !hwTelemetryPill.isVisible) {
+                    lastHwPillText = nextText
+                    lastHwPillColor = warnCol
+                    hwTelemetryPill.text = nextText
+                    hwTelemetryPill.textSize = AppConfig.sp(ctx, 11f)
+                    hwTelemetryPill.typeface = AppConfig.getTypeface(ctx, extraBold = true)
+                    hwTelemetryPill.setTextColor(warnCol)
+                    hwTelemetryPill.isVisible = true
+                    if (::telemetrySep3.isInitialized) telemetrySep3.setTextColor(p.textSecondary)
+                    updateTelemetryBarVisibility()
+                }
             }
         }
         syncCarDynamicStateToMap()
     }
 
+    private var lastHwPillText: String = ""
+    private var lastHwPillColor: Int = 0
+    private var lastPushedCarBeam: Int = -1
+    private var lastPushedCarSpeed: Int = -1
+    private var lastPushedCarBrake: Boolean = false
+
     fun getCurrentSpeedKmh(): Int = currentSpeedKmh
     fun getCurrentSpeedLimitKmh(): Int = 60
     fun getCurrentTripKm(): Double = tripDistanceMeters / 1000.0
 
-    fun syncCarDynamicStateToMap() {
+    fun syncCarDynamicStateToMap(force: Boolean = false) {
         if (!isAdded) return
         val beam = AppConfig.getEffectiveHeadlightBeam(requireContext())
         val spd = currentSpeedKmh
         val brk = liveHardBraking
+        if (!force && beam == lastPushedCarBeam && spd == lastPushedCarSpeed && brk == lastPushedCarBrake) return
+        lastPushedCarBeam = beam
+        lastPushedCarSpeed = spd
+        lastPushedCarBrake = brk
         webMapView?.evaluateJavascript(
             "window.setCarHeadlights && window.setCarHeadlights($beam, $spd, $brk);",
             null
         )
-
     }
 
     fun syncExhaustSmokeSetting(enabled: Boolean) {
@@ -474,10 +488,13 @@ class OsmMapFragment : Fragment(), LocationListener {
             webViewClient = object : android.webkit.WebViewClient() {
                 private val tileClient = TurboNetwork.playbackClient
                 private val mapDiskCacheDir = java.io.File(ctx.filesDir, "vektor_map_cache").apply { mkdirs() }
-                private val diskWriteExec = java.util.concurrent.Executors.newSingleThreadExecutor()
-                private val bgTilePrefetchExec = java.util.concurrent.Executors.newFixedThreadPool(3)
-                private val inflightTiles = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
-                private val ramTileCache = object : android.util.LruCache<String, ByteArray>(24 * 1024 * 1024) {
+                private val diskWriteExec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                    Thread(r, "VektorTileDisk").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+                }
+                private val apiKeyStripRegex = Regex("([?&])api_key=[^&]*")
+                private val osmTileRegex = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png")
+                private val hexChars = "0123456789abcdef".toCharArray()
+                private val ramTileCache = object : android.util.LruCache<String, ByteArray>(16 * 1024 * 1024) {
                     override fun sizeOf(key: String, value: ByteArray): Int = value.size
                 }
                 private var diskTrimCounter = 0
@@ -485,9 +502,13 @@ class OsmMapFragment : Fragment(), LocationListener {
                 private fun cacheKey(url: String): String {
                     val md = java.security.MessageDigest.getInstance("SHA-1")
                     val d = md.digest(url.toByteArray(Charsets.UTF_8))
-                    val sb = StringBuilder(d.size * 2)
-                    for (b in d) sb.append(String.format("%02x", b))
-                    return sb.toString()
+                    val out = CharArray(d.size * 2)
+                    for (i in d.indices) {
+                        val v = d[i].toInt() and 0xFF
+                        out[i * 2] = hexChars[v ushr 4]
+                        out[i * 2 + 1] = hexChars[v and 0x0F]
+                    }
+                    return String(out)
                 }
 
                 private fun guessVectorMime(url: String): Pair<String, String?> {
@@ -547,11 +568,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                             resp
                         } catch (_: Exception) { null }
                     }
-                    // Hyper-fast dual-tier RAM (24 MB) + persistent Disk (120 MB) cache for Ola Maps & OpenFreeMap vector tiles, styles, glyphs & sprites
+                    // Hyper-fast single-fetch RAM (16 MB) + persistent Disk (120 MB) cache for Ola Maps & OpenFreeMap vector tiles, styles, glyphs & sprites
                     val isCacheableVector = (u.startsWith("https://tiles.openfreemap.org/") || u.startsWith("https://api.olamaps.io/tiles/"))
                     if (isCacheableVector && (request?.method == null || request.method.equals("GET", ignoreCase = true))) {
                         val (mime, enc) = guessVectorMime(u)
-                        val key = cacheKey(u.replace(Regex("([?&])api_key=[^&]*"), "$1"))
+                        val key = cacheKey(apiKeyStripRegex.replace(u, "$1"))
                         val corsHeaders = mapOf(
                             "Access-Control-Allow-Origin" to "*",
                             "Cache-Control" to "public, max-age=604800"
@@ -572,34 +593,31 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 return r
                             } catch (_: Exception) {}
                         }
-                        // ZERO IO-thread stall: on cold cache miss, let Chromium's multi-socket C++ stack fetch in parallel
-                        // while our background pool silently warms RAM + Disk for <1ms instant loads next time!
-                        if (AppConfig.isNetworkOnline(ctx) && inflightTiles.add(key)) {
-                            bgTilePrefetchExec.execute {
-                                try {
-                                    val req = okhttp3.Request.Builder()
-                                        .url(u)
-                                        .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
-                                        .build()
-                                    val resp = tileClient.newCall(req).execute()
-                                    if (resp.isSuccessful) {
-                                        val bytes = resp.body?.bytes()
-                                        resp.close()
-                                        if (bytes != null && bytes.isNotEmpty()) {
-                                            if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
-                                            scheduleDiskWrite(diskFile, bytes)
-                                        }
-                                    } else {
-                                        resp.close()
+                        // Single-fetch via OkHttp HTTP/2 pool on WebView's IO thread (eliminates 2x duplicate tile downloads!)
+                        if (AppConfig.isNetworkOnline(ctx)) {
+                            try {
+                                val req = okhttp3.Request.Builder()
+                                    .url(u)
+                                    .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                                    .build()
+                                val resp = tileClient.newCall(req).execute()
+                                if (resp.isSuccessful) {
+                                    val bytes = resp.body?.bytes()
+                                    resp.close()
+                                    if (bytes != null && bytes.isNotEmpty()) {
+                                        if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
+                                        scheduleDiskWrite(diskFile, bytes)
+                                        val r = android.webkit.WebResourceResponse(mime, enc, java.io.ByteArrayInputStream(bytes))
+                                        r.responseHeaders = corsHeaders
+                                        return r
                                     }
-                                } catch (_: Exception) {
-                                } finally {
-                                    inflightTiles.remove(key)
+                                } else {
+                                    resp.close()
                                 }
-                            }
+                            } catch (_: Exception) {}
                         }
                     }
-                    val m = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
+                    val m = osmTileRegex.find(u)
                     if (m != null) {
                         val z = m.groupValues[1].toIntOrNull() ?: return null
                         val x = m.groupValues[2].toIntOrNull() ?: return null
@@ -743,7 +761,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             })
         }
         mapRoot.addView(pinPickerOverlay, FrameLayout.LayoutParams(-1, -1))
-        loadOpenFreeMapHtml(webMapView!!)
+        webMapView?.post { if (isAdded) webMapView?.let { loadOpenFreeMapHtml(it) } }
 
         // Top Search Bar (zero-elevation for 60fps Android 9 HWUI compositing over WebView)
         searchBar = LinearLayout(ctx).apply {
@@ -3136,7 +3154,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 function stepCarInterpolation() {
                   interpRafId = 0;
                   const now = performance.now();
-                  if (lastInterpDrawMs > 0 && (now - lastInterpDrawMs) < 15) {
+                  if (lastInterpDrawMs > 0 && (now - lastInterpDrawMs) < 32) {
                     interpRafId = requestAnimationFrame(stepCarInterpolation);
                     return;
                   }
@@ -8465,8 +8483,12 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (active) {
             wv.onResume()
             wv.resumeTimers()
+            syncWeatherOverlay()
         } else {
             wv.onPause()
+            if (::weatherOverlay.isInitialized) {
+                weatherOverlay.updateState(WeatherEffectKind.NONE, 0.45f, 0, true, false)
+            }
         }
     }
 
