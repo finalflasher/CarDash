@@ -162,10 +162,10 @@ object AppConfig {
     @Volatile private var cachedNightAutoVal: Boolean = true
     // Lowest-priority album-art accent tint for frosted glass (0 = neutral grey / idle / video)
     @Volatile var activeMusicTintColor: Int = 0
-    fun invalidateFrostedTree(view: View?) {
-        if (view == null || view.visibility != View.VISIBLE) return
+    fun invalidateFrostedTree(view: android.view.View?) {
+        if (view == null || view.visibility != android.view.View.VISIBLE) return
         if (view.background is FrostedGlassDrawable) view.invalidate()
-        if (view is ViewGroup) {
+        if (view is android.view.ViewGroup) {
             for (i in 0 until view.childCount) invalidateFrostedTree(view.getChildAt(i))
         }
     }
