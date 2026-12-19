@@ -5156,10 +5156,10 @@ class MediaHubFragment : Fragment() {
             if (parsedManifest != null) {
                 DashMediaSource.Factory(dsf).createMediaSource(parsedManifest)
             } else {
-                DashMediaSource.Factory(dsf).createMediaSource(MediaItem.Builder().setUri(resolved.url).setCustomCacheKey("kino_${entry.id}").build())
+                DashMediaSource.Factory(dsf).createMediaSource(MediaItem.Builder().setUri(resolved.url).setCustomCacheKey("kino_${OfflineMusicManager.keyFor(entry)}").build())
             }
         } else {
-            ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.Builder().setUri(resolved.url).setCustomCacheKey("kino_${entry.id}").build())
+            ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.Builder().setUri(resolved.url).setCustomCacheKey("kino_${OfflineMusicManager.keyFor(entry)}").build())
         }
 
         val qTag = activeVer?.qualityLabel?.ifBlank { null } ?: "HD"
@@ -5215,14 +5215,14 @@ class MediaHubFragment : Fragment() {
             val mediaSource = when {
                 stream.isHls -> HlsMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(stream.videoUrl))
                 !stream.audioUrl.isNullOrBlank() -> {
-                    val vItem = MediaItem.Builder().setUri(stream.videoUrl).setCustomCacheKey("yt_v_${entry.id}_${stream.qualityLabel}").build()
-                    val aItem = MediaItem.Builder().setUri(stream.audioUrl).setCustomCacheKey("yt_a_${entry.id}").build()
+                    val vItem = MediaItem.Builder().setUri(stream.videoUrl).setCustomCacheKey("yt_v_${OfflineMusicManager.keyFor(entry)}_${stream.selectedHeight}").build()
+                    val aItem = MediaItem.Builder().setUri(stream.audioUrl).setCustomCacheKey("yt_a_${OfflineMusicManager.keyFor(entry)}").build()
                     val vSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(vItem)
                     val aSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(aItem)
                     MergingMediaSource(vSrc, aSrc)
                 }
                 else -> {
-                    val mItem = MediaItem.Builder().setUri(stream.videoUrl).setCustomCacheKey("yt_m_${entry.id}_${entry.sourceType.name}").build()
+                    val mItem = MediaItem.Builder().setUri(stream.videoUrl).setCustomCacheKey("yt_m_${OfflineMusicManager.keyFor(entry)}_${entry.sourceType.name}").build()
                     ProgressiveMediaSource.Factory(dsf).createMediaSource(mItem)
                 }
             }
