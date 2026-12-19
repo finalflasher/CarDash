@@ -361,6 +361,21 @@ object VektorIcons {
                     drawShape(moon)
                 }
 
+                R.drawable.ic_weather -> {
+                    val cloud = Path().apply {
+                        moveTo(6.8f, 18.2f)
+                        lineTo(17.6f, 18.2f)
+                        cubicTo(19.9f, 18.2f, 21.4f, 16.5f, 21.4f, 14.4f)
+                        cubicTo(21.4f, 12.5f, 20.0f, 10.9f, 18.1f, 10.7f)
+                        cubicTo(17.5f, 7.8f, 15.0f, 5.8f, 12.0f, 5.8f)
+                        cubicTo(9.3f, 5.8f, 7.0f, 7.5f, 6.2f, 10.0f)
+                        cubicTo(4.0f, 10.4f, 2.6f, 12.1f, 2.6f, 14.2f)
+                        cubicTo(2.6f, 16.4f, 4.4f, 18.2f, 6.8f, 18.2f)
+                        close()
+                    }
+                    drawShape(cloud)
+                }
+
                 R.drawable.ic_theme_sun -> {
                     drawCircleShape(12f, 12f, 4.2f)
                     for (i in 0 until 8) {

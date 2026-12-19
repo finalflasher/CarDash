@@ -128,7 +128,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "5.8.1"
+    const val APP_VERSION = "5.9.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -313,6 +313,18 @@ object AppConfig {
 
     fun getSpeedZoomMaxKmh(ctx: Context): Int = prefs(ctx).getInt("speed_zoom_max_kmh", 100).coerceIn(50, 140)
     fun setSpeedZoomMaxKmh(ctx: Context, kmh: Int) = prefs(ctx).edit().putInt("speed_zoom_max_kmh", kmh.coerceIn(50, 140)).apply()
+
+    // 3D Live Weather Overlay (active in 3D Normal Mode only; auto-off in 2D Performance Mode)
+    fun isWeatherEffectsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("weather_3d_enabled", true)
+    fun setWeatherEffectsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("weather_3d_enabled", enabled).apply()
+
+    fun getWeatherIntensity(ctx: Context): Float = prefs(ctx).getFloat("weather_3d_intensity", 0.45f).coerceIn(0.15f, 0.85f)
+    fun setWeatherIntensity(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("weather_3d_intensity", v.coerceIn(0.15f, 0.85f)).apply()
+
+    fun getWeatherPreviewMode(ctx: Context): WeatherEffectKind =
+        WeatherEffectKind.fromId(prefs(ctx).getInt("weather_3d_preview", WeatherEffectKind.AUTO_LIVE.id))
+    fun setWeatherPreviewMode(ctx: Context, kind: WeatherEffectKind) =
+        prefs(ctx).edit().putInt("weather_3d_preview", kind.id).apply()
 
     fun getVoiceGuidanceMode(ctx: Context): VoiceGuidanceMode {
         val raw = prefs(ctx).getInt("voice_guidance_mode", -1)
