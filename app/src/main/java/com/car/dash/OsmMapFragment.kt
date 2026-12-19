@@ -770,6 +770,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             hint = "Search destination..."
             background = null
             isSingleLine = true
+            gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
+            setPadding(0, 0, AppConfig.dp(ctx, 4, false), 0)
             ellipsize = TextUtils.TruncateAt.END
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setOnFocusChangeListener { _, hasFocus ->
@@ -817,7 +820,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val q = searchInput.text?.toString().orEmpty().trim()
             if (q.isEmpty()) showRecentPlacesDropdown() else schedulePlaceSuggestions(q)
         }
-        searchBar.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        searchBar.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         searchBar.addView(btnClearSearch, LinearLayout.LayoutParams(AppConfig.dp(ctx, 32), AppConfig.dp(ctx, 32)).apply { marginStart = AppConfig.dp(ctx, 2) })
         searchBar.addView(btnMic, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 4) })
         searchBar.addView(btnGo, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 6) })
@@ -3831,8 +3834,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     if (map.getLayer('vektor-route-glow')) map.moveLayer('vektor-route-glow');
                     if (map.getLayer('vektor-route-casing')) map.moveLayer('vektor-route-casing');
                     if (map.getLayer('vektor-route-line')) map.moveLayer('vektor-route-line');
-                    if (map.getLayer('vektor-nearby-places')) map.moveLayer('vektor-nearby-places');
-                    if (map.getLayer('vektor-nearby-pois')) map.moveLayer('vektor-nearby-pois');
+                    if (map.getLayer('google-labels-layer')) map.moveLayer('google-labels-layer');
                     if (map.getLayer('vektor-speedcams-circle')) map.moveLayer('vektor-speedcams-circle');
                     if (map.getLayer('vektor-speedcams-label')) map.moveLayer('vektor-speedcams-label');
                     if (map.getLayer('vektor-car-3d')) map.moveLayer('vektor-car-3d');
@@ -4031,68 +4033,33 @@ class OsmMapFragment : Fragment(), LocationListener {
                         }
                       }
                     }
-                    // Add crisp nearby neighborhoods/sectors & POIs directly from existing vector source (0 extra network calls!)
-                    if (vecSrcId) {
-                      const safeFont = (Array.isArray(baseFont) && baseFont.length > 0 && typeof baseFont[0] === 'string')
-                        ? baseFont
-                        : ['Noto Sans Regular'];
-                      if (!map.getLayer('vektor-nearby-places')) {
-                        try {
-                          map.addLayer({
-                            id: 'vektor-nearby-places',
-                            type: 'symbol',
-                            source: vecSrcId,
-                            'source-layer': 'place',
-                            minzoom: 9,
-                            filter: ['has', 'name'],
-                            layout: {
-                              'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']],
-                              'text-font': safeFont,
-                              'text-size': ['interpolate', ['linear'], ['zoom'], 9, 11.5, 14, 14, 18, 15.5],
-                              'text-max-width': 10,
-                              'text-padding': 4,
-                              'text-rotation-alignment': 'viewport',
-                              'text-pitch-alignment': 'viewport',
-                              'text-allow-overlap': false,
-                              'symbol-sort-key': ['coalesce', ['get', 'rank'], 20]
-                            },
-                            paint: {
-                              'text-color': currentDarkStyle ? '#f8fafc' : '#0f172a',
-                              'text-halo-color': haloCol,
-                              'text-halo-width': 2.2
-                            }
-                          });
-                        } catch (e) {}
+                    // Google Maps Transparent Labels & POIs Overlay (colonies, sectors, shops, hospitals & landmarks)
+                    try {
+                      if (!map.getSource('google-labels')) {
+                        map.addSource('google-labels', {
+                          type: 'raster',
+                          tiles: [
+                            'https://mt0.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
+                            'https://mt1.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
+                            'https://mt2.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
+                            'https://mt3.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2'
+                          ],
+                          tileSize: 256,
+                          maxzoom: 20
+                        });
                       }
-                      if (!map.getLayer('vektor-nearby-pois')) {
-                        try {
-                          map.addLayer({
-                            id: 'vektor-nearby-pois',
-                            type: 'symbol',
-                            source: vecSrcId,
-                            'source-layer': 'poi',
-                            minzoom: 12.5,
-                            filter: ['has', 'name'],
-                            layout: {
-                              'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']],
-                              'text-font': safeFont,
-                              'text-size': ['interpolate', ['linear'], ['zoom'], 12.5, 11, 15.5, 12.5, 18, 14],
-                              'text-max-width': 9,
-                              'text-padding': 3,
-                              'text-rotation-alignment': 'viewport',
-                              'text-pitch-alignment': 'viewport',
-                              'text-allow-overlap': false,
-                              'symbol-sort-key': ['coalesce', ['get', 'rank'], 90]
-                            },
-                            paint: {
-                              'text-color': currentDarkStyle ? '#e2e8f0' : '#1e293b',
-                              'text-halo-color': haloCol,
-                              'text-halo-width': 1.8
-                            }
-                          });
-                        } catch (e) {}
+                      if (!map.getLayer('google-labels-layer')) {
+                        map.addLayer({
+                          id: 'google-labels-layer',
+                          type: 'raster',
+                          source: 'google-labels',
+                          paint: {
+                            'raster-opacity': currentDarkStyle ? 0.94 : 0.88,
+                            'raster-contrast': currentDarkStyle ? 0.14 : 0.22
+                          }
+                        });
                       }
-                    }
+                    } catch (e) {}
                   } catch (e) {}
 
                   // 4. WebGL 3D Car Layer — ALWAYS topmost above route, cameras & traffic!
@@ -7724,7 +7691,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (!AppConfig.isTrafficDelayPillEnabled(ctx)) trafficDelayPill.isVisible = false
         }
         searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
-        searchBar.setPadding(padH, padV, padH, padV)
+        searchBar.setPadding(AppConfig.dp(ctx, 14, false), 0, AppConfig.dp(ctx, 5, false), 0)
 
         speedCard.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false))
 
@@ -7908,11 +7875,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         gpsBadge.setPadding(AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4))
         updateGpsBadgeUi()
 
-        val sBtnSz = AppConfig.dp(ctx, 32)
+        val sBtnSz = AppConfig.dp(ctx, 32, false)
+        val sBtnPad = AppConfig.dp(ctx, 7, false)
+        val sBtnBg = if (p.isDark) 0x26FFFFFF else 0x18000000
         for (i in 1 until searchBar.childCount) {
             (searchBar.getChildAt(i) as? ImageButton)?.apply {
-                background = AppConfig.roundedBg(ctx, p.primary, 16)
-                setColorFilter(p.onPrimary)
+                background = AppConfig.roundedBg(ctx, sBtnBg, 999)
+                setColorFilter(p.textPrimary)
+                setPadding(sBtnPad, sBtnPad, sBtnPad, sBtnPad)
                 layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
                     width = sBtnSz
                     height = sBtnSz

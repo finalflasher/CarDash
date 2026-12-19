@@ -5004,6 +5004,7 @@ class MediaHubFragment : Fragment() {
             lastMusicArtBmp = null
             VektorIcons.set(musicArt, R.drawable.ic_music_note)
             if (::compactArt.isInitialized) VektorIcons.set(compactArt, R.drawable.ic_music_note)
+            clearFrostedTint()
             return
         }
         lifecycleScope.launch(Dispatchers.IO) {
@@ -5022,6 +5023,7 @@ class MediaHubFragment : Fragment() {
                             lastMusicArtBmp = square
                             musicArt.setImageBitmap(square)
                             if (::compactArt.isInitialized) compactArt.setImageBitmap(square)
+                            scheduleLowPriorityFrostedTint(square)
                         }
                     }
                 }
@@ -5159,6 +5161,50 @@ class MediaHubFragment : Fragment() {
         }
     }
 
+    private var tintJob: Job? = null
+    private fun clearFrostedTint() {
+        tintJob?.cancel()
+        if (AppConfig.activeMusicTintColor != 0) {
+            AppConfig.activeMusicTintColor = 0
+            AppConfig.invalidateFrostedTree(activity?.window?.decorView)
+        }
+    }
+    private fun scheduleLowPriorityFrostedTint(bmp: Bitmap) {
+        tintJob?.cancel()
+        tintJob = lifecycleScope.launch(Dispatchers.Default) {
+            // Least priority: wait for animations/playback settle, run at THREAD_PRIORITY_LOWEST
+            delay(380L)
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LOWEST) } catch (_: Exception) {}
+            if (currentPlayingEntry?.sourceType != MediaSourceType.YT_MUSIC || bmp.isRecycled) return@launch
+            val w = bmp.width; val h = bmp.height
+            if (w <= 2 || h <= 2) return@launch
+            val hsv = FloatArray(3)
+            var bestScore = -1f
+            var bestColor = 0
+            val steps = 10
+            for (yi in 1 until steps) {
+                val py = (h * yi) / steps
+                for (xi in 1 until steps) {
+                    val px = (w * xi) / steps
+                    val pxCol = bmp.getPixel(px, py)
+                    Color.colorToHSV(pxCol, hsv)
+                    val sat = hsv[1]; val v = hsv[2]
+                    if (sat > 0.22f && v in 0.20f..0.92f) {
+                        val score = sat * 1.4f + (1f - kotlin.math.abs(v - 0.58f))
+                        if (score > bestScore) { bestScore = score; bestColor = pxCol }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                if (!isAdded || currentPlayingEntry?.sourceType != MediaSourceType.YT_MUSIC) return@withContext
+                if (AppConfig.activeMusicTintColor != bestColor) {
+                    AppConfig.activeMusicTintColor = bestColor
+                    AppConfig.invalidateFrostedTree(activity?.window?.decorView)
+                }
+            }
+        }
+    }
+
     private fun collapsePlayerPanel(stopVideo: Boolean) {
         if (isFullscreen) toggleFullscreen()
         saveCurrentResume()
@@ -5212,6 +5258,8 @@ class MediaHubFragment : Fragment() {
             lastHighlightedLyricIdx = -1
             refreshShuffleLyricsBtnStyles()
             if (isLyricsPanelOpen) fetchAndRenderLyricsForCurrentTrack()
+        } else {
+            clearFrostedTint()
         }
         setTrackLoadingState(true, entry)
         if (entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) {
