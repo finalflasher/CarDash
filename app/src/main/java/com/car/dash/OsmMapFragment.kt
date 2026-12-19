@@ -444,6 +444,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val savedLoc = AppConfig.getLastLocation(ctx)
         currentLat = savedLoc.first
         currentLon = savedLoc.second
+        currentBearing = AppConfig.getLastBearing(ctx)
         currentLocSource = "GPS Locking..."
         tripDistanceMeters = AppConfig.getTripDistanceMeters(ctx).toDouble()
         tripActiveMs = AppConfig.getTripActiveMs(ctx)
@@ -1323,7 +1324,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isAdded) return
         updateViewModeChipStyle()
         val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
-        val brg = if (isNavigating || currentSpeedKmh >= 4) currentBearing else 0f
+        val brg = currentBearing
         webMapView?.evaluateJavascript(
             "window.setPerformanceMode && window.setPerformanceMode($perf2D, $zoom, $pitch, $currentLat, $currentLon, $brg);",
             null
@@ -1353,7 +1354,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         autoRelockHandler.removeCallbacks(clearExploreRunnable)
 
         val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
-        val brg = if (isNavigating || currentSpeedKmh >= 4) currentBearing else 0f
+        val brg = currentBearing
         webMapView?.evaluateJavascript(
             "window.applyCamPreset && window.applyCamPreset($zoom, $pitch, $currentLat, $currentLon, $brg);",
             null
@@ -3571,14 +3572,94 @@ class OsmMapFragment : Fragment(), LocationListener {
                     });
                   }
 
-                  // Keep ALL place & road names straight & upright relative to viewport when rotating/tilting
+                  // Keep ALL place & road names upright & high-contrast + show nearby POIs/localities from loaded vector tiles
                   try {
-                    const styleLayers = (map.getStyle() && map.getStyle().layers) ? map.getStyle().layers : [];
+                    const stObj = map.getStyle();
+                    const styleLayers = (stObj && stObj.layers) ? stObj.layers : [];
+                    let vecSrcId = null;
+                    if (stObj && stObj.sources) {
+                      const srcKeys = Object.keys(stObj.sources);
+                      for (let si = 0; si < srcKeys.length; si++) {
+                        if (stObj.sources[srcKeys[si]] && stObj.sources[srcKeys[si]].type === 'vector') {
+                          vecSrcId = srcKeys[si];
+                          break;
+                        }
+                      }
+                    }
+                    const txtCol = currentDarkStyle ? '#e2e8f0' : '#0f172a';
+                    const haloCol = currentDarkStyle ? '#090d16' : '#ffffff';
+                    let baseFont = null;
                     for (let li = 0; li < styleLayers.length; li++) {
                       const ly = styleLayers[li];
-                      if (ly && ly.type === 'symbol') {
+                      if (ly && ly.type === 'symbol' && !ly.id.startsWith('vektor-')) {
+                        if (!baseFont && ly.layout && ly.layout['text-font']) baseFont = ly.layout['text-font'];
+                        try { map.setLayoutProperty(ly.id, 'visibility', 'visible'); } catch (e) {}
                         try { map.setLayoutProperty(ly.id, 'text-rotation-alignment', 'viewport'); } catch (e) {}
                         try { map.setLayoutProperty(ly.id, 'text-pitch-alignment', 'viewport'); } catch (e) {}
+                        if (currentDarkStyle) {
+                          try { map.setPaintProperty(ly.id, 'text-color', txtCol); } catch (e) {}
+                          try { map.setPaintProperty(ly.id, 'text-halo-color', haloCol); } catch (e) {}
+                          try { map.setPaintProperty(ly.id, 'text-halo-width', 1.6); } catch (e) {}
+                        }
+                      }
+                    }
+                    // Add crisp nearby neighborhoods/sectors & POIs directly from existing vector source (0 extra network calls!)
+                    if (vecSrcId) {
+                      if (!map.getLayer('vektor-nearby-places')) {
+                        try {
+                          map.addLayer({
+                            id: 'vektor-nearby-places',
+                            type: 'symbol',
+                            source: vecSrcId,
+                            'source-layer': 'place',
+                            minzoom: 11,
+                            filter: ['in', ['get', 'class'], ['literal', ['suburb', 'neighbourhood', 'quarter', 'town', 'village', 'hamlet', 'isolated_dwelling']]],
+                            layout: {
+                              'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']],
+                              'text-font': baseFont || ['Noto Sans Regular'],
+                              'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11, 15, 13.5, 18, 15],
+                              'text-max-width': 9,
+                              'text-padding': 8,
+                              'text-rotation-alignment': 'viewport',
+                              'text-pitch-alignment': 'viewport',
+                              'text-allow-overlap': false,
+                              'symbol-sort-key': ['coalesce', ['get', 'rank'], 20]
+                            },
+                            paint: {
+                              'text-color': currentDarkStyle ? '#f8fafc' : '#1e293b',
+                              'text-halo-color': haloCol,
+                              'text-halo-width': 2.0
+                            }
+                          });
+                        } catch (e) {}
+                      }
+                      if (!map.getLayer('vektor-nearby-pois')) {
+                        try {
+                          map.addLayer({
+                            id: 'vektor-nearby-pois',
+                            type: 'symbol',
+                            source: vecSrcId,
+                            'source-layer': 'poi',
+                            minzoom: 13.5,
+                            filter: ['has', 'name'],
+                            layout: {
+                              'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']],
+                              'text-font': baseFont || ['Noto Sans Regular'],
+                              'text-size': ['interpolate', ['linear'], ['zoom'], 13.5, 10.5, 16, 12.2, 18, 13.5],
+                              'text-max-width': 8,
+                              'text-padding': 6,
+                              'text-rotation-alignment': 'viewport',
+                              'text-pitch-alignment': 'viewport',
+                              'text-allow-overlap': false,
+                              'symbol-sort-key': ['coalesce', ['get', 'rank'], 100]
+                            },
+                            paint: {
+                              'text-color': currentDarkStyle ? '#cbd5e1' : '#334155',
+                              'text-halo-color': haloCol,
+                              'text-halo-width': 1.6
+                            }
+                          });
+                        } catch (e) {}
                       }
                     }
                   } catch (e) {}
@@ -3806,9 +3887,88 @@ class OsmMapFragment : Fragment(), LocationListener {
                   });
                   map.triggerRepaint();
                 };
-                window.updateCarLocation = function(lat, lon, bearing, dynZoom) {
+                let lastSpeedKmh = 0;
+                let roadAlignedOnce = false;
+                let lastRoadSnapAtMs = 0;
+
+                function computeRoadTangentBearing(lon1, lat1, lon2, lat2) {
+                  const rad = Math.PI / 180;
+                  const y = Math.sin((lon2 - lon1) * rad) * Math.cos(lat2 * rad);
+                  const x = Math.cos(lat1 * rad) * Math.sin(lat2 * rad) -
+                            Math.sin(lat1 * rad) * Math.cos(lat2 * rad) * Math.cos((lon2 - lon1) * rad);
+                  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+                }
+
+                function tryAutoAlignToRoad(forceNow) {
+                  if (userExploring || isOverviewLock || lastSpeedKmh >= 4) return;
+                  const nowMs = Date.now();
+                  if (!forceNow && roadAlignedOnce && (nowMs - lastRoadSnapAtMs) < 12000) return;
+                  try {
+                    const px = map.project([lastLon, lastLat]);
+                    const box = [[px.x - 42, px.y - 42], [px.x + 42, px.y + 42]];
+                    const feats = map.queryRenderedFeatures(box);
+                    let bestDistSq = Infinity;
+                    let bestBrg = null;
+                    for (let i = 0; i < feats.length; i++) {
+                      const f = feats[i];
+                      if (!f || !f.geometry) continue;
+                      const sl = f.sourceLayer || (f.layer && f.layer['source-layer']) || '';
+                      if (sl !== 'transportation' && !(f.layer && f.layer.id && f.layer.id.indexOf('road') >= 0)) continue;
+                      const lines = f.geometry.type === 'LineString'
+                        ? [f.geometry.coordinates]
+                        : (f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : []);
+                      for (let li = 0; li < lines.length; li++) {
+                        const pts = lines[li];
+                        for (let pi = 0; pi < pts.length - 1; pi++) {
+                          const a = pts[pi], b = pts[pi + 1];
+                          const dx = b[0] - a[0], dy = b[1] - a[1];
+                          const lenSq = dx * dx + dy * dy;
+                          if (lenSq < 1e-11) continue;
+                          let t = ((lastLon - a[0]) * dx + (lastLat - a[1]) * dy) / lenSq;
+                          if (t < 0) t = 0; else if (t > 1) t = 1;
+                          const cx = a[0] + t * dx, cy = a[1] + t * dy;
+                          const dSq = (lastLon - cx) * (lastLon - cx) + (lastLat - cy) * (lastLat - cy);
+                          if (dSq < bestDistSq) {
+                            bestDistSq = dSq;
+                            bestBrg = computeRoadTangentBearing(a[0], a[1], b[0], b[1]);
+                          }
+                        }
+                      }
+                    }
+                    if (bestBrg !== null && bestDistSq < 0.00000035) {
+                      const opp = (bestBrg + 180) % 360;
+                      const diff1 = Math.abs((((bestBrg - lastBearing) + 540) % 360) - 180);
+                      const diff2 = Math.abs((((opp - lastBearing) + 540) % 360) - 180);
+                      const chosen = diff1 <= diff2 ? bestBrg : opp;
+                      const delta = Math.abs((((chosen - lastBearing) + 540) % 360) - 180);
+                      roadAlignedOnce = true;
+                      lastRoadSnapAtMs = nowMs;
+                      if (delta >= 4 && delta <= 88) {
+                        lastBearing = chosen;
+                        const pNow = perfMode2D ? 0 : presetPitch;
+                        map.easeTo({
+                          center: [lastLon, lastLat],
+                          bearing: lastBearing,
+                          pitch: pNow,
+                          padding: getChasePadding(pNow),
+                          duration: 500
+                        });
+                      }
+                    }
+                  } catch (e) {}
+                }
+
+                map.on('idle', function() {
+                  if (!roadAlignedOnce && lastSpeedKmh < 4) tryAutoAlignToRoad(true);
+                });
+
+                window.updateCarLocation = function(lat, lon, bearing, dynZoom, spdKmh) {
                   lastLat = lat; lastLon = lon;
-                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  if (typeof spdKmh === 'number' && isFinite(spdKmh)) lastSpeedKmh = spdKmh;
+                  if (typeof bearing === 'number' && isFinite(bearing) && (lastSpeedKmh >= 3 || !roadAlignedOnce)) {
+                    lastBearing = bearing;
+                  }
+                  if (lastSpeedKmh >= 4) roadAlignedOnce = false;
                   if (!userExploring && !isOverviewLock && Date.now() >= presetAnimUntilMs) {
                     const targetZ = (typeof dynZoom === 'number' && isFinite(dynZoom)) ? dynZoom : presetZoom;
                     const pNow = perfMode2D ? 0 : presetPitch;
@@ -3820,6 +3980,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                       padding: getChasePadding(pNow),
                       duration: perfMode2D ? 450 : 550
                     });
+                    if (lastSpeedKmh < 4 && !roadAlignedOnce) {
+                      setTimeout(function() { tryAutoAlignToRoad(false); }, 600);
+                    }
                   }
                   map.triggerRepaint();
                 };
@@ -5673,12 +5836,22 @@ class OsmMapFragment : Fragment(), LocationListener {
             lastSavedLocLat = lat
             lastSavedLocLon = lon
             AppConfig.saveLastLocation(requireContext(), lat, lon, source)
+            AppConfig.saveLastBearing(requireContext(), currentBearing)
         }
 
-        val effectiveBearing = when {
+        val movedKmNow = haversineKm(prevLat, prevLon, lat, lon)
+        val rawBearing = when {
             bearingDeg != null && bearingDeg > 0f && (cleanSpeedKmh == null || cleanSpeedKmh >= 3) -> bearingDeg
-            haversineKm(prevLat, prevLon, lat, lon) > 0.006 -> computeBearing(prevLat, prevLon, lat, lon)
+            movedKmNow > 0.005 -> computeBearing(prevLat, prevLon, lat, lon)
             else -> currentBearing
+        }
+        // Shortest-angle smoothing while moving so car turns fluidly without GPS jitter
+        val effectiveBearing = if (movedKmNow > 0.003 || (cleanSpeedKmh != null && cleanSpeedKmh >= 3)) {
+            val delta = (((rawBearing - currentBearing) + 540f) % 360f) - 180f
+            if (kotlin.math.abs(delta) > 75f) rawBearing
+            else ((currentBearing + delta * 0.65f) + 360f) % 360f
+        } else {
+            currentBearing
         }
         currentBearing = effectiveBearing
 
@@ -5695,7 +5868,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         refreshOsmSpeedCamerasAsync(lat, lon)
         refreshOsmHazardsAsync(lat, lon)
 
-        val brg = if (isNavigating || currentSpeedKmh >= 4) effectiveBearing else 0f
+        val brg = effectiveBearing
         val (zoom, _) = computeCameraParams(currentSpeedKmh)
         val movedM = if (lastJsCarLat.isNaN()) 999.0 else haversineKm(lastJsCarLat, lastJsCarLon, lat, lon) * 1000.0
         val brgDiff = kotlin.math.abs(brg - lastJsCarBearing)
@@ -5707,7 +5880,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             lastJsCarBearing = brg
             lastJsCarZoom = zoom
             webMapView?.evaluateJavascript(
-                "window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg, $zoom);",
+                "window.updateCarLocation && window.updateCarLocation($lat, $lon, $brg, $zoom, $currentSpeedKmh);",
                 null
             )
         }

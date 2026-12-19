@@ -128,7 +128,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "5.9.1"
+    const val APP_VERSION = "5.9.2"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -444,6 +444,11 @@ object AppConfig {
             .putString("last_lon", lon.toString())
             .putString("last_loc_src", source)
             .apply()
+    }
+
+    fun getLastBearing(ctx: Context): Float = prefs(ctx).getFloat("last_bearing_deg", 0f)
+    fun saveLastBearing(ctx: Context, deg: Float) {
+        if (deg.isFinite()) prefs(ctx).edit().putFloat("last_bearing_deg", ((deg % 360f) + 360f) % 360f).apply()
     }
 
     fun getLastLocation(ctx: Context): Triple<Double, Double, String> {
