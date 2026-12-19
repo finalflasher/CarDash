@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.0.0"
+    const val APP_VERSION = "6.1.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -314,6 +314,12 @@ object AppConfig {
 
     fun getSpeedZoomMaxKmh(ctx: Context): Int = prefs(ctx).getInt("speed_zoom_max_kmh", 100).coerceIn(50, 140)
     fun setSpeedZoomMaxKmh(ctx: Context, kmh: Int) = prefs(ctx).edit().putInt("speed_zoom_max_kmh", kmh.coerceIn(50, 140)).apply()
+
+    // Apple CarPlay Minimal UI Toggles (default ON for uncluttered look)
+    fun isCarPlaySimpleMap(ctx: Context): Boolean = prefs(ctx).getBoolean("carplay_simple_map", true)
+    fun setCarPlaySimpleMap(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("carplay_simple_map", enabled).apply()
+    fun isCarPlaySimpleMedia(ctx: Context): Boolean = prefs(ctx).getBoolean("carplay_simple_media", true)
+    fun setCarPlaySimpleMedia(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("carplay_simple_media", enabled).apply()
 
     // 3D Live Weather Overlay (active in 3D Normal Mode only; auto-off in 2D Performance Mode)
     fun isWeatherEffectsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("weather_3d_enabled", true)

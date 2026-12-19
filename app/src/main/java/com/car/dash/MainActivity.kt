@@ -1706,6 +1706,50 @@ class MainActivity : AppCompatActivity() {
                 })
             })
 
+            val simpleCard = addCard(rightPane, "Apple CarPlay Clean Mode")
+            fun addSimpleToggle(title: String, hint: String, initVal: Boolean, onChange: (Boolean) -> Unit) {
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 4, false))
+                }
+                val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(TextView(ctx).apply {
+                    text = title
+                    textSize = AppConfig.sp(ctx, 13f)
+                    typeface = tfBold
+                    setTextColor(p.textPrimary)
+                })
+                col.addView(TextView(ctx).apply {
+                    text = hint
+                    textSize = AppConfig.sp(ctx, 11f)
+                    typeface = tf
+                    setTextColor(p.textSecondary)
+                })
+                row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(Switch(ctx).apply {
+                    isChecked = initVal
+                    setOnCheckedChangeListener { _, checked -> onChange(checked) }
+                })
+                simpleCard.addView(row)
+            }
+            addSimpleToggle(
+                "Simplified Map Panel",
+                "CarPlay-clean map: hides telemetry bar & collapses side tools behind •••",
+                AppConfig.isCarPlaySimpleMap(ctx)
+            ) { on ->
+                AppConfig.setCarPlaySimpleMap(ctx, on)
+                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyTheme()
+            }
+            addSimpleToggle(
+                "Simplified Media Panel",
+                "CarPlay-clean music & video: hides extra shelf pills for spacious layout",
+                AppConfig.isCarPlaySimpleMedia(ctx)
+            ) { on ->
+                AppConfig.setCarPlaySimpleMedia(ctx, on)
+                (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
+            }
+
             val scaleCard = addCard(rightPane, "Display Sizing")
             fun addSlider(labelInit: String, maxVal: Int, initProg: Int, onProg: (Int, TextView) -> Unit) {
                 val tv = TextView(ctx).apply {

@@ -2198,7 +2198,8 @@ class MediaHubFragment : Fragment() {
 
     private fun syncShelfPillsVisibility() {
         if (!isAdded || !::shelfPillsRow.isInitialized) return
-        val blocked = isFeedCompactMode ||
+        val simpleMedia = isAdded && AppConfig.isCarPlaySimpleMedia(requireContext())
+        val blocked = simpleMedia || isFeedCompactMode ||
             (currentTab == MediaSourceType.KINO && (isKinoDrilledIn() || kinoSearchQuery.isNotBlank()))
         if (blocked) {
             shelfPillsRow.isVisible = false

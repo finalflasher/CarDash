@@ -161,6 +161,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var btnWeather: ImageButton
     private lateinit var btnVoiceMode: ImageButton
     private lateinit var btnMapFullscreen: ImageButton
+    private lateinit var btnRailMore: Button
+    private var railExpandedInSimpleMode: Boolean = false
     private lateinit var weatherOverlay: MapWeatherOverlayView
     private var weatherFetchJob: Job? = null
     private var isPickingOfflineArea: Boolean = false
@@ -1153,13 +1155,29 @@ class OsmMapFragment : Fragment(), LocationListener {
             elevation = AppConfig.dp(ctx, 6, false).toFloat()
         }
 
+        btnRailMore = Button(ctx).apply {
+            text = "•••"
+            isAllCaps = false
+            gravity = Gravity.CENTER
+            minHeight = 0
+            minimumHeight = 0
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(0, 0, 0, 0)
+            elevation = AppConfig.dp(ctx, 4, false).toFloat()
+            setOnClickListener {
+                railExpandedInSimpleMode = !railExpandedInSimpleMode
+                applyRightRailSimpleVisibility()
+            }
+        }
         val railSz = AppConfig.dp(ctx, 38)
         val railGap = AppConfig.dp(ctx, 6, false)
         mapRightRail.addView(btnRecenterRef, LinearLayout.LayoutParams(railSz, railSz))
+        mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
+        mapRightRail.addView(btnRailMore, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
-        mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnWeather, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnVoiceMode, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
         mapRightRail.addView(btnMapFullscreen, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
@@ -1725,8 +1743,39 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnTrafficToggle.setColorFilter(if (on) p.onPrimary else p.textSecondary)
     }
 
+    private fun applyRightRailSimpleVisibility() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val simple = AppConfig.isCarPlaySimpleMap(ctx)
+        val showSecondary = !simple || railExpandedInSimpleMode
+        if (::btnRailMore.isInitialized) {
+            btnRailMore.isVisible = simple
+            btnRailMore.text = if (railExpandedInSimpleMode) "×" else "•••"
+            btnRailMore.textSize = AppConfig.sp(ctx, if (railExpandedInSimpleMode) 17f else 11.5f)
+            btnRailMore.background = if (railExpandedInSimpleMode) {
+                AppConfig.roundedBg(ctx, p.primary, 12)
+            } else {
+                AppConfig.floatingSurfaceBg(ctx, p, 12)
+            }
+            btnRailMore.setTextColor(if (railExpandedInSimpleMode) p.onPrimary else p.textPrimary)
+        }
+        listOfNotNull(
+            if (::btnViewMode.isInitialized) btnViewMode else null,
+            if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
+            if (::btnPinCam.isInitialized) btnPinCam else null,
+            if (::btnWeather.isInitialized) btnWeather else null,
+            if (::btnVoiceMode.isInitialized) btnVoiceMode else null,
+            if (::btnMapFullscreen.isInitialized) btnMapFullscreen else null
+        ).forEach { it.isVisible = showSecondary }
+    }
+
     private fun updateTelemetryBarVisibility() {
         if (!isAdded || !::telemetryBar.isInitialized) return
+        if (AppConfig.isCarPlaySimpleMap(requireContext())) {
+            telemetryBar.isVisible = false
+            return
+        }
         val showTrip = ::tripMeterPill.isInitialized && tripMeterPill.isVisible
         val showCng = ::cngRangePill.isInitialized && cngRangePill.isVisible
         val showObd = ::obdPill.isInitialized && obdPill.isVisible
@@ -2847,10 +2896,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                   pitchWithRotate: ${!perfMode},
                   bearing: $currentBearing,
                   maxZoom: 22.0,
-                  maxTileCacheSize: 28,
-                  pixelRatio: Math.min(window.devicePixelRatio || 1, perfMode2D ? 1.5 : 2.0),
-                  fadeDuration: ${if (perfMode) 0 else 200},
-                  antialias: $initAntialias,
+                  maxTileCacheSize: 18,
+                  pixelRatio: Math.min(window.devicePixelRatio || 1, 1.0),
+                  fadeDuration: 0,
+                  renderWorldCopies: false,
+                  antialias: false,
                   attributionControl: false
                 });
 
@@ -2862,7 +2912,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let startLat = $currentLat, startLon = $currentLon, startBearing = $currentBearing;
                 let targetLat = $currentLat, targetLon = $currentLon, targetBearing = $currentBearing;
                 let targetZoom = $initZoom, dispZoom = $initZoom, startZoom = $initZoom;
-                let interpStartMs = 0, interpDurMs = 550, lastGpsFixMs = 0, interpRafId = 0;
+                let interpStartMs = 0, interpDurMs = 550, lastGpsFixMs = 0, interpRafId = 0, lastInterpDrawMs = 0;
 
                 function shortestAngleDelta(fromDeg, toDeg) {
                   return (((toDeg - fromDeg) + 540) % 360) - 180;
@@ -2871,6 +2921,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                 function stepCarInterpolation() {
                   interpRafId = 0;
                   const now = performance.now();
+                  if (lastInterpDrawMs > 0 && (now - lastInterpDrawMs) < 34) {
+                    interpRafId = requestAnimationFrame(stepCarInterpolation);
+                    return;
+                  }
+                  lastInterpDrawMs = now;
                   const tRaw = interpDurMs > 0 ? Math.min(1, Math.max(0, (now - interpStartMs) / interpDurMs)) : 1;
                   // Gentle linear-ease blend so consecutive 1Hz GPS ticks flow seamlessly without stop-start pulsing
                   const t = tRaw < 1 ? (tRaw * 0.78 + (1 - Math.pow(1 - tRaw, 2)) * 0.22) : 1;
@@ -3328,13 +3383,18 @@ class OsmMapFragment : Fragment(), LocationListener {
                     const rad = dispBearing * Math.PI / 180.0;
                     const cs = Math.cos(rad) * s;
                     const sn = Math.sin(rad) * s;
-                    const modelMat64 = new Float64Array([
-                      cs,  sn,  0,   0,
-                      0,   0,   s,   0,
-                      sn, -cs,  0,   0,
-                      merc.x, merc.y, merc.z, 1
-                    ]);
-                    const mvp32 = new Float32Array(mat4Mul64(projMat, modelMat64));
+                    if (!this._m64) {
+                      this._m64 = new Float64Array(16);
+                      this._mvp32 = new Float32Array(16);
+                    }
+                    const m = this._m64;
+                    m[0] = cs;  m[1] = sn;  m[2] = 0;   m[3] = 0;
+                    m[4] = 0;   m[5] = 0;   m[6] = s;   m[7] = 0;
+                    m[8] = sn;  m[9] = -cs; m[10] = 0;  m[11] = 0;
+                    m[12] = merc.x; m[13] = merc.y; m[14] = merc.z; m[15] = 1;
+                    const out = mat4Mul64(projMat, m);
+                    const mvp32 = this._mvp32;
+                    for (let k = 0; k < 16; k++) mvp32[k] = out[k];
 
                     gl.useProgram(this.program);
                     gl.uniformMatrix4fv(this.uMvp, false, mvp32);
@@ -7541,6 +7601,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         btnViewMode.requestLayout()
         updateViewModeChipStyle()
+        if (::btnRailMore.isInitialized) {
+            btnRailMore.typeface = tfBold
+            (btnRailMore.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = railSz
+                lp.height = railSz
+                btnRailMore.layoutParams = lp
+            }
+            btnRailMore.requestLayout()
+        }
+        applyRightRailSimpleVisibility()
+        updateTelemetryBarVisibility()
 
         speedCamBanner.textSize = AppConfig.sp(ctx, 12f)
         speedCamBanner.typeface = tfBold
