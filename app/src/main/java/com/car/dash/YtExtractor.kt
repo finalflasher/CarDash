@@ -1137,30 +1137,64 @@ object YtExtractor {
         }
     }
 
+    private val VIDEO_MUSIC_REGEX = Regex(
+        """\b(full\s*video|official\s*video|music\s*video|video\s*song|lyrical\s*video|4k\s*video|hd\s*video|8k\s*video|teaser|trailer|behind\s*the\s*scenes|making\s*of|status\s*video|whatsapp\s*status|jukebox|mashup\s*video|shorts)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun prioritizePureMusicTracks(entries: List<MediaEntry>): List<MediaEntry> {
+        if (entries.isEmpty()) return entries
+        val pureTracks = entries.filter { e ->
+            val hay = "${e.title} ${e.subtitle}"
+            !VIDEO_MUSIC_REGEX.containsMatchIn(hay)
+        }.sortedByDescending { e ->
+            // Prefer official Topic / audio tracks and typical song durations (1.5m - 9m)
+            var s = 0
+            if (e.subtitle.contains("Topic", ignoreCase = true)) s += 4
+            if (e.url.contains("music.youtube.com", ignoreCase = true)) s += 2
+            if (e.durationMs in 75_000L..540_000L) s += 2
+            s
+        }
+        return if (pureTracks.isNotEmpty()) pureTracks else entries
+    }
+
     suspend fun search(ctx: Context, query: String, isMusic: Boolean): List<MediaEntry> = withContext(Dispatchers.IO) {
         init(ctx)
+        fun mapStreams(items: List<StreamInfoItem>): List<MediaEntry> = items.take(30).map { item ->
+            val vid = extractVideoId(item.url).orEmpty()
+            val durMs = if (item.duration > 0L) item.duration * 1000L else 0L
+            val durLbl = if (durMs > 0L) formatDurationShort(durMs) else ""
+            val baseSub = item.uploaderName ?: if (isMusic) "Music" else "YouTube"
+            MediaEntry(
+                title = item.name ?: "Untitled",
+                subtitle = if (durLbl.isNotBlank() && !isMusic) "$baseSub • $durLbl" else baseSub,
+                url = if (isMusic && vid.isNotBlank()) "https://music.youtube.com/watch?v=$vid" else item.url,
+                sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE,
+                thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else "",
+                durationMs = durMs,
+                durationLabel = durLbl
+            )
+        }
         val filter = if (isMusic) listOf("music_songs") else listOf("videos")
         val extractor = ServiceList.YouTube.getSearchExtractor(query, filter, "")
         extractor.fetchPage()
-        val rawResults = extractor.initialPage.items
-            .filterIsInstance<StreamInfoItem>()
-            .take(28)
-            .map { item ->
-                val vid = extractVideoId(item.url).orEmpty()
-                val durMs = if (item.duration > 0L) item.duration * 1000L else 0L
-                val durLbl = if (durMs > 0L) formatDurationShort(durMs) else ""
-                val baseSub = item.uploaderName ?: if (isMusic) "Music" else "YouTube"
-                MediaEntry(
-                    title = item.name ?: "Untitled",
-                    subtitle = if (durLbl.isNotBlank() && !isMusic) "$baseSub • $durLbl" else baseSub,
-                    url = item.url,
-                    sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE,
-                    thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else "",
-                    durationMs = durMs,
-                    durationLabel = durLbl
-                )
-            }
-        AiMusicFilter.filterEntries(ctx, rawResults, isMusic = isMusic).take(18)
+        val rawResults = mapStreams(extractor.initialPage.items.filterIsInstance<StreamInfoItem>())
+        val filtered = AiMusicFilter.filterEntries(ctx, rawResults, isMusic = isMusic)
+        if (!isMusic) return@withContext filtered.take(18)
+
+        // Highest priority: pure official music tracks only; fall back to video music tracks ONLY if zero music tracks exist
+        val pureOnly = prioritizePureMusicTracks(filtered)
+        if (pureOnly.isNotEmpty()) return@withContext pureOnly.take(18)
+
+        // Last-resort fallback: music_videos if music_songs returned nothing at all
+        try {
+            val vidExt = ServiceList.YouTube.getSearchExtractor(query, listOf("music_videos"), "")
+            vidExt.fetchPage()
+            val vidRaw = mapStreams(vidExt.initialPage.items.filterIsInstance<StreamInfoItem>())
+            AiMusicFilter.filterEntries(ctx, vidRaw, isMusic = true).take(14)
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     suspend fun fetchRelatedSongs(ctx: Context, ytUrl: String, isMusic: Boolean): List<MediaEntry> =
@@ -1170,7 +1204,7 @@ object YtExtractor {
                 val info = StreamInfo.getInfo(ServiceList.YouTube, ytUrl)
                 val rawRelated = info.relatedItems
                     .filterIsInstance<StreamInfoItem>()
-                    .take(22)
+                    .take(26)
                     .map { item ->
                         val vid = extractVideoId(item.url).orEmpty()
                         val durMs = if (item.duration > 0L) item.duration * 1000L else 0L
@@ -1179,14 +1213,15 @@ object YtExtractor {
                         MediaEntry(
                             title = item.name ?: "Untitled",
                             subtitle = if (durLbl.isNotBlank() && !isMusic) "$baseSub • $durLbl" else baseSub,
-                            url = item.url,
+                            url = if (isMusic && vid.isNotBlank()) "https://music.youtube.com/watch?v=$vid" else item.url,
                             sourceType = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE,
                             thumbUrl = if (vid.isNotBlank()) "https://i.ytimg.com/vi/$vid/sddefault.jpg" else "",
                             durationMs = durMs,
                             durationLabel = durLbl
                         )
                     }
-                AiMusicFilter.filterEntries(ctx, rawRelated, isMusic = isMusic).take(14)
+                val filtered = AiMusicFilter.filterEntries(ctx, rawRelated, isMusic = isMusic)
+                (if (isMusic) prioritizePureMusicTracks(filtered) else filtered).take(14)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

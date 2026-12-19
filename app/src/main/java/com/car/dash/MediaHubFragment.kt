@@ -593,8 +593,8 @@ class MediaHubFragment : Fragment() {
                             musicSeek.progress = posSec
                             musicTimeCur.text = lastSeekCurStr
                             musicTimeTotal.text = lastSeekTotStr
-                            if (isLyricsPanelOpen) syncLyricsHighlight(posSec * 1000L)
                         }
+                        if (isLyricsPanelOpen) syncLyricsHighlight(pos)
                         if (iconChanged) VektorIcons.set(btnMusicPlayPause, iconRes)
                     } else if (musicSeek.progress != 0 || musicTimeCur.text != "0:00") {
                         musicSeek.progress = 0
@@ -626,7 +626,12 @@ class MediaHubFragment : Fragment() {
                 updateKinoUpNextCapsule()
             }
             notifyMiniPlayerState()
-            uiHandler.postDelayed(this, if (playing) 900L else 1800L)
+            val tickMs = when {
+                playing && isLyricsPanelOpen && musicControlCard.isVisible -> 240L
+                playing -> 900L
+                else -> 1800L
+            }
+            uiHandler.postDelayed(this, tickMs)
         }
     }
 
@@ -1209,10 +1214,50 @@ class MediaHubFragment : Fragment() {
         })
         setVideoOverlayControlsVisible(true, animate = false)
 
-        musicControlCard = LinearLayout(ctx).apply {
+        val swipeUpThreshold = AppConfig.dp(ctx, 32, false).toFloat()
+        musicControlCard = object : LinearLayout(ctx) {
+            private var downX = 0f
+            private var downY = 0f
+            private var startedInLyrics = false
+            private var swipeTriggered = false
+
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = ev.rawX
+                        downY = ev.rawY
+                        swipeTriggered = false
+                        startedInLyrics = isLyricsPanelOpen && ::lyricsPanelScroll.isInitialized && lyricsPanelScroll.isVisible && run {
+                            val loc = IntArray(2)
+                            lyricsPanelScroll.getLocationOnScreen(loc)
+                            ev.rawX >= loc[0] && ev.rawX <= loc[0] + lyricsPanelScroll.width &&
+                                ev.rawY >= loc[1] && ev.rawY <= loc[1] + lyricsPanelScroll.height
+                        }
+                    }
+                    MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                        if (!swipeTriggered && !isFeedCompactMode) {
+                            val dyUp = downY - ev.rawY
+                            val dxAbs = kotlin.math.abs(ev.rawX - downX)
+                            val allowSwipe = !startedInLyrics || !lyricsPanelScroll.canScrollVertically(1)
+                            if (allowSwipe && dyUp >= swipeUpThreshold && dyUp > dxAbs * 1.15f) {
+                                swipeTriggered = true
+                                setFeedCompactMode(true, fromScroll = false)
+                                val cancel = MotionEvent.obtain(ev)
+                                cancel.action = MotionEvent.ACTION_CANCEL
+                                super.dispatchTouchEvent(cancel)
+                                cancel.recycle()
+                                return true
+                            }
+                        }
+                    }
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.GONE
+            isClickable = true
         }
         musicArt = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -1363,22 +1408,7 @@ class MediaHubFragment : Fragment() {
             bottomMargin = AppConfig.dp(ctx, 6, false)
         })
         musicControlCard.addView(btnRow)
-        // Swipe UP on the audio player / buttons area to smoothly reveal & scroll up the song list
-        var playerSwipeStartY = 0f
-        val swipeUpThreshold = AppConfig.dp(ctx, 34, false).toFloat()
-        musicControlCard.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { playerSwipeStartY = ev.rawY; false }
-                MotionEvent.ACTION_UP -> {
-                    val dyUp = playerSwipeStartY - ev.rawY
-                    if (dyUp >= swipeUpThreshold && !isFeedCompactMode) {
-                        setFeedCompactMode(true, fromScroll = false)
-                        true
-                    } else false
-                }
-                else -> false
-            }
-        }
+        // Swipe UP handled globally in musicControlCard.dispatchTouchEvent (covers buttons + all empty space)
 
         statusText = TextView(ctx).apply {
             maxLines = 1
@@ -5187,6 +5217,35 @@ class MediaHubFragment : Fragment() {
     }
 
     private var tintJob: Job? = null
+    private fun scheduleLowPriorityVideoThumbTint(thumbUrl: String) {
+        if (thumbUrl.isBlank()) {
+            clearFrostedTint()
+            return
+        }
+        thumbCache[thumbUrl]?.let { cached ->
+            scheduleLowPriorityFrostedTint(cached)
+            return
+        }
+        tintJob?.cancel()
+        tintJob = lifecycleScope.launch(Dispatchers.IO) {
+            try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LOWEST) } catch (_: Exception) {}
+            delay(420L)
+            try {
+                val req = Request.Builder()
+                    .url(thumbUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 9)")
+                    .build()
+                TurboNetwork.fastProbeClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val bytes = resp.body?.bytes() ?: return@use
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@use
+                    scheduleLowPriorityFrostedTint(bmp)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun clearFrostedTint() {
         tintJob?.cancel()
         if (AppConfig.activeMusicTintColor != 0) {
@@ -5284,7 +5343,7 @@ class MediaHubFragment : Fragment() {
             refreshShuffleLyricsBtnStyles()
             if (isLyricsPanelOpen) fetchAndRenderLyricsForCurrentTrack()
         } else {
-            clearFrostedTint()
+            scheduleLowPriorityVideoThumbTint(entry.thumbUrl)
         }
         setTrackLoadingState(true, entry)
         if (entry.sourceType == MediaSourceType.YOUTUBE || entry.sourceType == MediaSourceType.YT_MUSIC) {
@@ -5602,24 +5661,27 @@ class MediaHubFragment : Fragment() {
         if (res.synced.isEmpty() || !::lyricsPanelBox.isInitialized) return
         var activeIdx = -1
         for (i in res.synced.indices) {
-            if (res.synced[i].timeMs <= posMs + 350L) activeIdx = i else break
+            if (res.synced[i].timeMs <= posMs + 220L) activeIdx = i else break
         }
         if (activeIdx == lastHighlightedLyricIdx || activeIdx < 0) return
         val ctx = context ?: return
         val p = AppConfig.getPalette(ctx)
-        if (lastHighlightedLyricIdx in 0 until lyricsPanelBox.childCount) {
-            (lyricsPanelBox.getChildAt(lastHighlightedLyricIdx) as? TextView)?.apply {
-                setTextColor(p.textSecondary)
-                alpha = 0.62f
-                textSize = AppConfig.sp(ctx, 12.5f)
+        val activeColor = if (p.isDark) Color.WHITE else p.primary
+        for (i in 0 until lyricsPanelBox.childCount) {
+            val tv = lyricsPanelBox.getChildAt(i) as? TextView ?: continue
+            if (i == activeIdx) {
+                tv.setTextColor(activeColor)
+                tv.alpha = 1f
+                tv.textSize = AppConfig.sp(ctx, 15f)
+            } else {
+                tv.setTextColor(p.textSecondary)
+                tv.alpha = if (i < activeIdx) 0.42f else 0.66f
+                tv.textSize = AppConfig.sp(ctx, 12.5f)
             }
         }
         lastHighlightedLyricIdx = activeIdx
-        (lyricsPanelBox.getChildAt(activeIdx) as? TextView)?.apply {
-            setTextColor(p.textPrimary)
-            alpha = 1f
-            textSize = AppConfig.sp(ctx, 14.5f)
-            val scrollYTarget = (top - lyricsPanelScroll.height / 3).coerceAtLeast(0)
+        (lyricsPanelBox.getChildAt(activeIdx) as? TextView)?.let { activeTv ->
+            val scrollYTarget = (activeTv.top + activeTv.height / 2 - lyricsPanelScroll.height / 2).coerceAtLeast(0)
             lyricsPanelScroll.smoothScrollTo(0, scrollYTarget)
         }
     }
@@ -5977,7 +6039,13 @@ class MediaHubFragment : Fragment() {
             if (viewType == 1) {
                 // Kino v4.6.0 Style Cinematic Poster Card (2-column Grid) with Multi-Version Badge
                 val m = AppConfig.dp(ctx, 5, false)
+                val cornerPx = AppConfig.dp(ctx, 14, false).toFloat()
                 val card = FrameLayout(parent.context).apply {
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: android.graphics.Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
+                        }
+                    }
                     clipToOutline = true
                     foreground = AppConfig.posterGlassRimDrawable(ctx, 14)
                     layoutParams = RecyclerView.LayoutParams(-1, AppConfig.dp(ctx, 174, false)).apply {

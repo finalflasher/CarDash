@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.8.0"
+    const val APP_VERSION = "6.9.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -160,7 +160,15 @@ object AppConfig {
     @Volatile private var cachedUiStyle: UiStyle? = null
     @Volatile private var cachedNightAutoMs: Long = 0L
     @Volatile private var cachedNightAutoVal: Boolean = true
-    // Lowest-priority album-art accent tint for frosted glass (0 = neutral grey / idle / video)
+    const val DEFAULT_OLA_MAPS_API_KEY = "ZQl54_KVq6tJIn3nxBxStgfKmUysTPr"
+
+    fun getOlaMapsApiKey(ctx: Context): String =
+        prefs(ctx).getString("ola_maps_api_key", DEFAULT_OLA_MAPS_API_KEY).orEmpty().trim().ifBlank { DEFAULT_OLA_MAPS_API_KEY }
+
+    fun setOlaMapsApiKey(ctx: Context, key: String) =
+        prefs(ctx).edit().putString("ola_maps_api_key", key.trim()).apply()
+
+    // Lowest-priority music/video thumbnail accent tint for frosted glass (0 = neutral grey when idle)
     @Volatile var activeMusicTintColor: Int = 0
     fun invalidateFrostedTree(view: android.view.View?) {
         if (view == null || view.visibility != android.view.View.VISIBLE) return
@@ -883,12 +891,14 @@ object AppConfig {
         }
         val p = getPalette(ctx)
         val a = (color ushr 24) and 0xFF
-        // Neutral surface/container colors -> standard solid baked frosted glass (with Day/Grey/Night + music tint)
-        if (color == p.surface || color == p.surfaceContainer) {
+        // Neutral surface/container colors or low-alpha neutral overlays -> standard solid baked frosted glass (never solid blinding white)
+        val rgb = color and 0xFFFFFF
+        val isLowAlphaNeutral = a < 180 && (rgb == 0xFFFFFF || rgb == 0x000000 || rgb == 0x0F172A || rgb == 0x1E293B)
+        if (color == p.surface || color == p.surfaceContainer || isLowAlphaNeutral) {
             return floatingSurfaceBg(ctx, p, effR)
         }
         // Colored / primary / status buttons -> tinted solid baked frosted glass with soft corner specular sheen
-        val opaqueCol = if (a < 230) (0xFF shl 24) or (color and 0xFFFFFF) else color
+        val opaqueCol = if (a < 230) (0xFF shl 24) or rgb else color
         return tintedFrostedBg(ctx, opaqueCol, effR)
     }
 

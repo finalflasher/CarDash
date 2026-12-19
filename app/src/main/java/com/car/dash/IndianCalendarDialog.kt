@@ -99,13 +99,7 @@ object IndianCalendarDialog {
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                if (p.isDark) intArrayOf(0xF5252A34.toInt(), 0xF51A1E26.toInt())
-                else intArrayOf(0xF8FFFFFF.toInt(), 0xF5EEF2F8.toInt())
-            ).apply {
-                cornerRadius = AppConfig.dp(ctx, 24, false).toFloat()
-            }
+            background = AppConfig.floatingSurfaceBg(ctx, p, 24)
             val pad = AppConfig.dp(ctx, 18, false)
             setPadding(pad, pad, pad, pad)
         }
@@ -127,7 +121,7 @@ object IndianCalendarDialog {
             textSize = AppConfig.sp(ctx, 14f)
             typeface = tfBold
             setTextColor(p.textPrimary)
-            background = AppConfig.roundedBg(ctx, if (p.isDark) 0x28FFFFFF else 0x160F172A, 999)
+            background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 6, false))
             setOnClickListener { onTap() }
         }
@@ -235,7 +229,7 @@ object IndianCalendarDialog {
                     val itemRow = LinearLayout(ctx).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        background = AppConfig.roundedBg(ctx, if (p.isDark) 0x1AFFFFFF else 0x100F172A, 14)
+                        background = AppConfig.floatingSurfaceBg(ctx, p, 14)
                         val ph = AppConfig.dp(ctx, 10, false)
                         val pv = AppConfig.dp(ctx, 7, false)
                         setPadding(ph, pv, ph, pv)

@@ -1312,15 +1312,16 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         val railSz = AppConfig.dp(ctx, 38)
         val railGap = AppConfig.dp(ctx, 6, false)
-        mapRightRail.addView(btnRecenterRef, LinearLayout.LayoutParams(railSz, railSz))
-        mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
-        mapRightRail.addView(btnRailMore, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
-        mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
-        mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
-        mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
-        mapRightRail.addView(btnWeather, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
-        mapRightRail.addView(btnVoiceMode, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
-        mapRightRail.addView(btnMapFullscreen, LinearLayout.LayoutParams(railSz, railSz).apply { topMargin = railGap })
+        // Secondary buttons on TOP so tapping ••• expands UPWARDS while ••• stays pinned at the very bottom
+        mapRightRail.addView(btnMapFullscreen, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnVoiceMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnWeather, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnRecenterRef, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnRailMore, LinearLayout.LayoutParams(railSz, railSz))
 
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         topOverlayRef = topOverlay
@@ -1441,9 +1442,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         )
         mapRoot.addView(
             mapRightRail,
-            FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.TOP).apply {
+            FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM).apply {
                 marginEnd = AppConfig.dp(ctx, 10, false)
-                topMargin = AppConfig.dp(ctx, 118, false)
+                bottomMargin = AppConfig.dp(ctx, 56, false)
             }
         )
         mapRoot.addView(
@@ -2462,7 +2463,12 @@ class OsmMapFragment : Fragment(), LocationListener {
         val dark = AppConfig.isNightNow(ctx)
         val trafficOn = AppConfig.isTrafficLayerEnabled(ctx)
         val perfMode = AppConfig.isMapPerformanceMode(ctx)
-        val styleUrl = if (dark) {
+        val olaApiKey = AppConfig.getOlaMapsApiKey(ctx)
+        val useOlaMaps = olaApiKey.isNotBlank()
+        val styleUrl = if (useOlaMaps) {
+            if (dark) "https://api.olamaps.io/tiles/vector/v1/styles/default-dark-standard/style.json"
+            else "https://api.olamaps.io/tiles/vector/v1/styles/default-light-standard/style.json"
+        } else if (dark) {
             "https://tiles.openfreemap.org/styles/dark"
         } else {
             "https://tiles.openfreemap.org/styles/liberty"
@@ -3069,9 +3075,34 @@ class OsmMapFragment : Fragment(), LocationListener {
                 } catch (e) {}
                 let perfMode2D = $perfMode;
                 let carHeadlightBeam = ${AppConfig.getEffectiveHeadlightBeam(ctx)};
+                const OLA_API_KEY = '${olaApiKey.replace("'", "")}';
+                let usingOlaMaps = ${useOlaMaps};
+                let olaFallbackTriggered = false;
+                function getStyleUrlForMode(isDark) {
+                  if (usingOlaMaps && OLA_API_KEY) {
+                    return isDark
+                      ? 'https://api.olamaps.io/tiles/vector/v1/styles/default-dark-standard/style.json'
+                      : 'https://api.olamaps.io/tiles/vector/v1/styles/default-light-standard/style.json';
+                  }
+                  return isDark
+                    ? 'https://tiles.openfreemap.org/styles/dark'
+                    : 'https://tiles.openfreemap.org/styles/liberty';
+                }
                 const map = new maplibregl.Map({
                   container: 'map',
-                  style: '$styleUrl',
+                  style: getStyleUrlForMode(currentDarkStyle),
+                  transformRequest: (url, resourceType) => {
+                    if (!OLA_API_KEY || !url) return { url };
+                    try {
+                      const u = new URL(url);
+                      if (u.hostname === 'app.olamaps.io') u.hostname = 'api.olamaps.io';
+                      if (u.hostname === 'olamaps.io' || u.hostname.endsWith('.olamaps.io')) {
+                        if (!u.searchParams.has('api_key')) u.searchParams.set('api_key', OLA_API_KEY);
+                        return { url: u.toString() };
+                      }
+                    } catch (e) {}
+                    return { url };
+                  },
                   center: [$currentLon, $currentLat],
                   zoom: $initZoom,
                   pitch: $initPitch,
@@ -4043,33 +4074,35 @@ class OsmMapFragment : Fragment(), LocationListener {
                         }
                       }
                     }
-                    // Google Maps Transparent Labels & POIs Overlay (colonies, sectors, shops, hospitals & landmarks)
-                    try {
-                      if (!map.getSource('google-labels')) {
-                        map.addSource('google-labels', {
-                          type: 'raster',
-                          tiles: [
-                            'https://mt0.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
-                            'https://mt1.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
-                            'https://mt2.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
-                            'https://mt3.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2'
-                          ],
-                          tileSize: 256,
-                          maxzoom: 20
-                        });
-                      }
-                      if (!map.getLayer('google-labels-layer')) {
-                        map.addLayer({
-                          id: 'google-labels-layer',
-                          type: 'raster',
-                          source: 'google-labels',
-                          paint: {
-                            'raster-opacity': currentDarkStyle ? 0.94 : 0.88,
-                            'raster-contrast': currentDarkStyle ? 0.14 : 0.22
-                          }
-                        });
-                      }
-                    } catch (e) {}
+                    // Google Maps Transparent Labels Overlay ONLY when falling back from Ola Maps (Ola Maps has native upright vector labels!)
+                    if (!usingOlaMaps) {
+                      try {
+                        if (!map.getSource('google-labels')) {
+                          map.addSource('google-labels', {
+                            type: 'raster',
+                            tiles: [
+                              'https://mt0.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
+                              'https://mt1.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
+                              'https://mt2.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2',
+                              'https://mt3.google.com/vt/lyrs=h&hl=en&x={x}&y={y}&z={z}&scale=2'
+                            ],
+                            tileSize: 256,
+                            maxzoom: 20
+                          });
+                        }
+                        if (!map.getLayer('google-labels-layer')) {
+                          map.addLayer({
+                            id: 'google-labels-layer',
+                            type: 'raster',
+                            source: 'google-labels',
+                            paint: {
+                              'raster-opacity': currentDarkStyle ? 0.94 : 0.88,
+                              'raster-contrast': currentDarkStyle ? 0.14 : 0.22
+                            }
+                          });
+                        }
+                      } catch (e) {}
+                    }
                   } catch (e) {}
 
                   // 4. WebGL 3D Car Layer — ALWAYS topmost above route, cameras & traffic!
@@ -4083,6 +4116,17 @@ class OsmMapFragment : Fragment(), LocationListener {
                   }
                 }
 
+                map.on('error', (ev) => {
+                  try {
+                    const msg = String((ev && ev.error && ev.error.message) || '');
+                    const st = ev && ev.error && ev.error.status;
+                    if (usingOlaMaps && !olaFallbackTriggered && (st === 401 || st === 403 || st === 429 || msg.indexOf('olamaps.io') >= 0)) {
+                      olaFallbackTriggered = true;
+                      usingOlaMaps = false;
+                      map.setStyle(getStyleUrlForMode(currentDarkStyle), { diff: false });
+                    }
+                  } catch (e) {}
+                });
                 map.on('style.load', attachCustomLayers);
                 map.on('load', () => {
                   try { map.setPadding(getChasePadding(presetPitch)); } catch (e) {}
@@ -4131,9 +4175,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     return;
                   }
                   currentDarkStyle = wantDark;
-                  const nextUrl = wantDark
-                    ? 'https://tiles.openfreemap.org/styles/dark'
-                    : 'https://tiles.openfreemap.org/styles/liberty';
+                  const nextUrl = getStyleUrlForMode(wantDark);
                   map.setStyle(nextUrl, { diff: false });
                   map.once('styledata', () => { attachCustomLayers(); });
                   setTimeout(() => { attachCustomLayers(); try { map.triggerRepaint(); } catch (e) {} }, 500);

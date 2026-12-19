@@ -200,20 +200,24 @@ object LyricsManager {
 
         val encT = URLEncoder.encode(title, "UTF-8")
         val encA = URLEncoder.encode(artist, "UTF-8")
+        var bestPlain: LyricsResult? = null
 
-        // Stage 1: LRCLIB Exact Get
+        // Stage 1: LRCLIB Exact Get (return immediately ONLY if vocal-synced LRC is present)
         if (artist.isNotBlank()) {
             fetchUrlText("https://lrclib.net/api/get?track_name=$encT&artist_name=$encA")?.let { body ->
                 try {
                     parseLrcLibItem(JSONObject(body))?.let { res ->
-                        writeCache(cFile, res)
-                        return@withContext res
+                        if (res.synced.isNotEmpty()) {
+                            writeCache(cFile, res)
+                            return@withContext res
+                        }
+                        if (bestPlain == null) bestPlain = res
                     }
                 } catch (_: Exception) {}
             }
         }
 
-        // Stage 2: LRCLIB Smart Search (title + artist, then title alone)
+        // Stage 2: LRCLIB Smart Search — scan all queries for vocal-synced LRC FIRST
         val queries = buildList {
             if (artist.isNotBlank()) add("$title $artist")
             add(title)
@@ -225,8 +229,7 @@ object LyricsManager {
             val body = fetchUrlText("https://lrclib.net/api/search?q=$encQ") ?: continue
             try {
                 val arr = JSONArray(body)
-                var bestPlain: LyricsResult? = null
-                for (i in 0 until minOf(arr.length(), 6)) {
+                for (i in 0 until minOf(arr.length(), 8)) {
                     val item = arr.optJSONObject(i) ?: continue
                     val parsed = parseLrcLibItem(item) ?: continue
                     if (parsed.synced.isNotEmpty()) {
@@ -235,14 +238,32 @@ object LyricsManager {
                     }
                     if (bestPlain == null) bestPlain = parsed
                 }
-                if (bestPlain != null) {
-                    writeCache(cFile, bestPlain)
-                    return@withContext bestPlain
-                }
             } catch (_: Exception) {}
         }
 
-        // Stage 3: YouTube TimedText captions (if YouTube / YT Music videoId present)
+        // Stage 3: Aggressive Bollywood/YouTube stripped title search on LRCLIB for vocal-synced LRC
+        val coreTitle = title
+            .replace(Regex("""\b(full|video|audio|song|lyrical|lyrics|hd|4k|official|remix|slowed|reverb|cover|unplugged|lofi|female|male|version)\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (coreTitle.length >= 3 && coreTitle.lowercase() != title.lowercase()) {
+            val encCore = URLEncoder.encode(coreTitle, "UTF-8")
+            fetchUrlText("https://lrclib.net/api/search?q=$encCore")?.let { body ->
+                try {
+                    val arr = JSONArray(body)
+                    for (i in 0 until minOf(arr.length(), 6)) {
+                        val parsed = parseLrcLibItem(arr.optJSONObject(i) ?: continue) ?: continue
+                        if (parsed.synced.isNotEmpty()) {
+                            writeCache(cFile, parsed)
+                            return@withContext parsed
+                        }
+                        if (bestPlain == null) bestPlain = parsed
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
+        // Stage 4: YouTube TimedText captions (vocal-timed fallback when videoId present)
         val vid = YtExtractor.extractVideoId(videoUrl).orEmpty()
         if (vid.isNotBlank()) {
             fetchYouTubeTimedText(vid)?.let { res ->
@@ -251,7 +272,13 @@ object LyricsManager {
             }
         }
 
-        // Stage 4: Lyrics.ovh fallback
+        // If we already found clean plain lyrics from LRCLIB, return now
+        bestPlain?.let {
+            writeCache(cFile, it)
+            return@withContext it
+        }
+
+        // Stage 5: Lyrics.ovh fallback
         if (artist.isNotBlank()) {
             val aPath = URLEncoder.encode(artist, "UTF-8").replace("+", "%20")
             val tPath = URLEncoder.encode(title, "UTF-8").replace("+", "%20")
@@ -267,7 +294,7 @@ object LyricsManager {
             }
         }
 
-        // Stage 5: Lyrist (Genius + Musixmatch JSON proxy — great coverage for Bollywood/Punjabi/Indie)
+        // Stage 6: Lyrist (Genius + Musixmatch JSON proxy — great coverage for Bollywood/Punjabi/Indie)
         val lyristQueries = buildList {
             if (artist.isNotBlank()) add("${URLEncoder.encode(title, "UTF-8").replace("+", "%20")}/${URLEncoder.encode(artist, "UTF-8").replace("+", "%20")}")
             add(URLEncoder.encode(title, "UTF-8").replace("+", "%20"))
@@ -280,25 +307,6 @@ object LyricsManager {
                         val res = LyricsResult(emptyList(), lyr, "Lyrist")
                         writeCache(cFile, res)
                         return@withContext res
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-
-        // Stage 6: Aggressive Bollywood/YouTube stripped title fallback on LRCLIB
-        val coreTitle = title
-            .replace(Regex("""\b(full|video|audio|song|lyrical|lyrics|hd|4k|official|remix|slowed|reverb|cover|unplugged|lofi|female|male|version)\b""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        if (coreTitle.length >= 3 && coreTitle.lowercase() != title.lowercase()) {
-            val encCore = URLEncoder.encode(coreTitle, "UTF-8")
-            fetchUrlText("https://lrclib.net/api/search?q=$encCore")?.let { body ->
-                try {
-                    val arr = JSONArray(body)
-                    for (i in 0 until minOf(arr.length(), 4)) {
-                        val parsed = parseLrcLibItem(arr.optJSONObject(i) ?: continue) ?: continue
-                        writeCache(cFile, parsed)
-                        return@withContext parsed
                     }
                 } catch (_: Exception) {}
             }
