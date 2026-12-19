@@ -129,9 +129,12 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.4.0"
+    const val APP_VERSION = "6.5.0"
     const val CURRENT_CHANGELOG =
-        "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
+        "• Apple Borderless Frosted Glass UI: Zero harsh wireframe borders, high-opacity matte frosted surfaces, zero transparency overlap, and Grey theme by default\n" +
+        "• Unified Media Player Controls: Crisp SF-style vector icons for Dislike, Prev, Play/Pause, Next & Like, with Shuffle & Synced Lyrics in the header + auto-minimize on playlist tap\n" +
+        "• Interactive Indian Holidays Calendar: Tap the top-left clock pill (now uniform height with Search) to browse months with marked Indian festivals & holidays\n" +
+        "• Cleaner Navigation & Brighter Night i20: Yellow traffic delay banner OFF by default (toggle in Settings), simplified green nav card, zoomed-out default camera, and brighter silver i20 at night\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
         "• Hardened Audio Pipeline: Expanded Media3 audio buffer + back-buffer, network wake lock, and audio-becoming-noisy handling for glitch-free playback\n" +
         "• Full-App Speed Engine: In-memory caching for Typeface, Palette, UI scales, and 60s IPv4 DNS TTL cache for instant responsiveness\n" +
@@ -320,6 +323,12 @@ object AppConfig {
     fun setCarPlaySimpleMap(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("carplay_simple_map", enabled).apply()
     fun isCarPlaySimpleMedia(ctx: Context): Boolean = prefs(ctx).getBoolean("carplay_simple_media", true)
     fun setCarPlaySimpleMedia(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("carplay_simple_media", enabled).apply()
+    // Yellow traffic delay pill above green nav banner (default OFF for cleaner Apple Maps HUD)
+    fun isTrafficDelayPillEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("traffic_delay_pill_enabled", false)
+    fun setTrafficDelayPillEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("traffic_delay_pill_enabled", enabled).apply()
+    // Song Like / Dislike memory (1 = liked, -1 = disliked, 0 = neutral)
+    fun getTrackReaction(ctx: Context, key: String): Int = if (key.isBlank()) 0 else prefs(ctx).getInt("track_react_${key.hashCode()}", 0)
+    fun setTrackReaction(ctx: Context, key: String, valInt: Int) { if (key.isNotBlank()) prefs(ctx).edit().putInt("track_react_${key.hashCode()}", valInt).apply() }
 
     // 3D Live Weather Overlay (active in 3D Normal Mode only; auto-off in 2D Performance Mode)
     fun isWeatherEffectsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("weather_3d_enabled", true)
@@ -579,7 +588,7 @@ object AppConfig {
 
     fun getThemeMode(ctx: Context): ThemeMode {
         cachedThemeMode?.let { return it }
-        return ThemeMode.fromId(prefs(ctx).getInt("theme_mode", 0)).also { cachedThemeMode = it }
+        return ThemeMode.fromId(prefs(ctx).getInt("theme_mode", ThemeMode.GREY.id)).also { cachedThemeMode = it }
     }
     fun setThemeMode(ctx: Context, mode: ThemeMode) {
         cachedThemeMode = mode
@@ -855,10 +864,9 @@ object AppConfig {
             shape = GradientDrawable.RECTANGLE
             setColor(color)
             cornerRadius = if (radiusDp >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
+            // Apple-inspired borderless frosted buttons: suppress loud wireframe borders unless explicitly Windows Metro
             val effStroke = when {
-                strokeColor != 0 -> strokeColor
-                style == UiStyle.IOS_LIQUID_GLASS -> 0x26FFFFFF
-                style == UiStyle.WINDOWS_METRO -> 0x22FFFFFF
+                style == UiStyle.WINDOWS_METRO -> if (strokeColor != 0) strokeColor else 0x22FFFFFF
                 else -> 0
             }
             if (effStroke != 0) setStroke(dp(ctx, 1, false).coerceAtLeast(1), effStroke)
@@ -886,7 +894,6 @@ object AppConfig {
         return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topCol, botCol)).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(ctx, effR, applyUiScale = false).toFloat()
-            setStroke(strokePx, p.outline)
         }
     }
 
@@ -903,16 +910,15 @@ object AppConfig {
                 setStroke(strokePx, p.outline)
             }
         }
+        // Apple CarPlay high-opacity matte frosted glass (zero cheap wireframe border, zero bleed-through, 0ms GPU cost)
         val colors = if (p.isDark) {
-            intArrayOf(0xC82D3D56.toInt(), 0xB2141E30.toInt(), 0xC41A2639.toInt())
+            intArrayOf(0xEE2C313A.toInt(), 0xEA20242C.toInt(), 0xEE252A33.toInt())
         } else {
-            intArrayOf(0xE8FFFFFF.toInt(), 0xCEEBF2FC.toInt(), 0xDEF4F8FF.toInt())
+            intArrayOf(0xF6FFFFFF.toInt(), 0xF0F1F4F9.toInt(), 0xF5F6F8FC.toInt())
         }
-        val rimCol = if (p.isDark) 0x56FFFFFF else 0x82FFFFFF.toInt()
         return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = if (effR >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
-            setStroke(strokePx, rimCol)
         }
     }
 

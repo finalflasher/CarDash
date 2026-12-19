@@ -1754,6 +1754,14 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.setCarPlaySimpleMedia(ctx, on)
                 (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
             }
+            addSimpleToggle(
+                "Traffic Delay Pill",
+                "Show yellow traffic delay banner above turn-by-turn card (OFF by default)",
+                AppConfig.isTrafficDelayPillEnabled(ctx)
+            ) { on ->
+                AppConfig.setTrafficDelayPillEnabled(ctx, on)
+                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyAppearance()
+            }
 
             val scaleCard = addCard(rightPane, "Display Sizing")
             fun addSlider(labelInit: String, maxVal: Int, initProg: Int, onProg: (Int, TextView) -> Unit) {

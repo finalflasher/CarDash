@@ -272,7 +272,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     )
 
     private val cameraPresets = listOf(
-        CamPreset("Close", 20.4, 21.3, 60f),
+        CamPreset("Close", 19.2, 20.1, 56f),
         CamPreset("Medium", 18.5, 19.4, 50f),
         CamPreset("Far", 17.0, 17.9, 35f),
         CamPreset("Zoom Out", 15.6, 16.0, 0f)
@@ -862,7 +862,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         val signSz = AppConfig.dp(ctx, 42)
         speedCluster.addView(speedLimitSign, LinearLayout.LayoutParams(signSz, signSz).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
-        speedCluster.addView(speedCard, LinearLayout.LayoutParams(-2, -2))
+        speedCluster.addView(speedCard, LinearLayout.LayoutParams(-2, AppConfig.dp(ctx, 42, false)))
 
         // Active Turn-by-Turn Maneuver Banner
         navBannerCard = LinearLayout(ctx).apply {
@@ -1317,7 +1317,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             format24Hour = "HH:mm"
             gravity = Gravity.CENTER
             visibility = View.GONE
-            elevation = AppConfig.dp(ctx, 4, false).toFloat()
+            elevation = 0f
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { IndianCalendarDialog.show(requireContext()) }
         }
         trafficDelayPill = TextView(ctx).apply {
             visibility = View.GONE
@@ -1332,9 +1335,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(mapTimePill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8) })
-        topRow.addView(searchBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
-        topRow.addView(speedCluster, LinearLayout.LayoutParams(-2, -2))
+        val topBarH = AppConfig.dp(ctx, 42, false)
+        topRow.addView(mapTimePill, LinearLayout.LayoutParams(-2, topBarH).apply { marginEnd = AppConfig.dp(ctx, 8) })
+        topRow.addView(searchBar, LinearLayout.LayoutParams(0, topBarH, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
+        topRow.addView(speedCluster, LinearLayout.LayoutParams(-2, topBarH))
         topOverlay.addView(topRow)
         gpsBadge.isVisible = false
         topOverlay.addView(gpsBadge, LinearLayout.LayoutParams(-2, -2).apply {
@@ -2025,13 +2029,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         placeSuggestJob?.cancel()
         if (query.length < 2) {
             searchSuggestionsBox.isVisible = false
+            if (::mapRightRail.isInitialized) mapRightRail.visibility = View.VISIBLE
             return
         }
         placeSuggestJob = lifecycleScope.launch {
             delay(250L)
             val results = fetchPlacesNearPoint(query, currentLat, currentLon, limit = 10).take(10)
             if (!isAdded) return@launch
-            if (results.isEmpty()) searchSuggestionsBox.isVisible = false else renderPlaceSuggestions(results)
+            if (results.isEmpty()) {
+                searchSuggestionsBox.isVisible = false
+                if (::mapRightRail.isInitialized) mapRightRail.visibility = View.VISIBLE
+            } else renderPlaceSuggestions(results)
         }
     }
 
@@ -2302,7 +2310,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
         searchSuggestionsBox.removeAllViews()
-        searchSuggestionsBox.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
+        searchSuggestionsBox.background = AppConfig.roundedBg(ctx, if (p.isDark) 0xF51E222A.toInt() else 0xF8F6F8FC.toInt(), 16)
+        if (::mapRightRail.isInitialized) mapRightRail.visibility = View.INVISIBLE
         searchSuggestionsBox.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false))
 
         if (includeQuickShortcuts) {
@@ -2332,6 +2341,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     })
                     setOnClickListener {
                         searchSuggestionsBox.isVisible = false
+                        if (::mapRightRail.isInitialized) mapRightRail.visibility = View.VISIBLE
                         hideKeyboard(searchInput)
                         onTap()
                     }
@@ -2383,6 +2393,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     searchInput.setText(item.name)
                     suppressSearchWatch = false
                     searchSuggestionsBox.isVisible = false
+                    if (::mapRightRail.isInitialized) mapRightRail.visibility = View.VISIBLE
                     hideKeyboard(searchInput)
                     AppConfig.addRecentPlace(ctx, RecentPlace(item.name, item.subtitle, item.lat, item.lon))
                     previewRouteToPoint(MapPt(item.lat, item.lon), item.name, item.subtitle)
@@ -3476,8 +3487,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                         vec3 halfV = normalize(keyDir + viewDir);
                         float spec = pow(max(dot(n, halfV), 0.0), 34.0) * (u_is_dark > 0.5 ? 0.22 : 0.38);
                         vec3 base = (u_has_tex > 0.5) ? texture2D(u_tex, v_uv).rgb : vec3(0.78, 0.82, 0.88);
-                        float amb = (u_is_dark > 0.5) ? 0.44 : 0.72;
-                        float expMult = (u_is_dark > 0.5) ? 0.84 : 1.18;
+                        float amb = (u_is_dark > 0.5) ? 0.62 : 0.74;
+                        float expMult = (u_is_dark > 0.5) ? 1.06 : 1.18;
                         vec3 lit = base * (amb + 0.34 * keyDiff + 0.16 * fillDiff) * expMult + vec3(spec);
                         gl_FragColor = vec4(clamp(lit, 0.0, 1.0), 1.0);
                       }
@@ -4775,7 +4786,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun updateTrafficDelayPill(curPt: MapPt) {
         if (!isAdded || !::trafficDelayPill.isInitialized) return
-        if (!isNavigating || lastTrafficSegments.isEmpty()) {
+        if (!AppConfig.isTrafficDelayPillEnabled(requireContext()) || !isNavigating || lastTrafficSegments.isEmpty()) {
             trafficDelayPill.isVisible = false
             return
         }
@@ -5023,6 +5034,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             (::searchSuggestionsBox.isInitialized && inside(searchSuggestionsBox))
         if (!inSearch && ::searchSuggestionsBox.isInitialized && searchSuggestionsBox.isVisible) {
             searchSuggestionsBox.isVisible = false
+            if (::mapRightRail.isInitialized) mapRightRail.visibility = View.VISIBLE
             if (::searchInput.isInitialized) hideKeyboard(searchInput)
         }
     }
@@ -6139,10 +6151,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             val remKm = distToDestM / 1000.0
             val estMin = ((remKm / (currentSpeedKmh.coerceAtLeast(25).toDouble())) * 60.0).roundToInt().coerceAtLeast(1)
             val etaClock = java.text.SimpleDateFormat("h:mm a", Locale.US).format(java.util.Date(System.currentTimeMillis() + estMin * 60_000L))
-            val thenSuffix = if (activeStepIdx + 1 <= route.steps.lastIndex && distM <= 450) {
-                " • Then: ${route.steps[activeStepIdx + 1].instruction}"
-            } else ""
-            navSubText.text = "ETA $etaClock • ${String.format(Locale.US, "%.1f", remKm)} km • $estMin min$thenSuffix"
+            val durLabel = if (estMin >= 60) "${estMin / 60}h ${estMin % 60}m" else "$estMin min"
+            navSubText.text = "ETA $etaClock • ${String.format(Locale.US, "%.1f", remKm)} km • $durLabel"
             if (abs(estMin - lastBroadcastEtaMin) >= 1) {
                 lastBroadcastEtaMin = estMin
                 (activity as? MainActivity)?.updateNavigationEta(estMin, route.destName)
@@ -7705,12 +7715,13 @@ class OsmMapFragment : Fragment(), LocationListener {
             mapTimePill.setTextColor(p.textPrimary)
             mapTimePill.textSize = AppConfig.sp(ctx, 14.5f)
             mapTimePill.typeface = tfBold
-            mapTimePill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 8))
+            mapTimePill.setPadding(AppConfig.dp(ctx, 13, false), 0, AppConfig.dp(ctx, 13, false), 0)
         }
         if (::trafficDelayPill.isInitialized) {
             trafficDelayPill.textSize = AppConfig.sp(ctx, 11.5f)
             trafficDelayPill.typeface = tfBold
             trafficDelayPill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5))
+            if (!AppConfig.isTrafficDelayPillEnabled(ctx)) trafficDelayPill.isVisible = false
         }
         searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         searchBar.setPadding(padH, padV, padH, padV)
@@ -7766,12 +7777,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopInput.setHintTextColor(p.textSecondary)
         addStopInput.textSize = AppConfig.sp(ctx, 13f)
 
-        btnAddStopNav.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(p.primary)
-            setStroke(AppConfig.dp(ctx, 2, false), Color.WHITE)
-        }
-        btnAddStopNav.setColorFilter(p.onPrimary)
+        btnAddStopNav.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
+        btnAddStopNav.setColorFilter(p.textPrimary)
 
         previewCard.background = AppConfig.floatingSurfaceBg(ctx, p, 20)
         previewCard.setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false))
