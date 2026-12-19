@@ -475,6 +475,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                 private val tileClient = TurboNetwork.playbackClient
                 private val mapDiskCacheDir = java.io.File(ctx.filesDir, "vektor_map_cache").apply { mkdirs() }
                 private val diskWriteExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+                private val bgTilePrefetchExec = java.util.concurrent.Executors.newFixedThreadPool(3)
+                private val inflightTiles = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
                 private val ramTileCache = object : android.util.LruCache<String, ByteArray>(24 * 1024 * 1024) {
                     override fun sizeOf(key: String, value: ByteArray): Int = value.size
                 }
@@ -569,29 +571,31 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 return r
                             } catch (_: Exception) {}
                         }
-                        if (AppConfig.isNetworkOnline(ctx)) {
-                            try {
-                                val req = okhttp3.Request.Builder()
-                                    .url(u)
-                                    .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
-                                    .build()
-                                val resp = tileClient.newCall(req).execute()
-                                if (resp.isSuccessful) {
-                                    val respCt = resp.header("Content-Type")?.substringBefore(";")?.trim()
-                                    val finalMime = if (!respCt.isNullOrBlank()) respCt else mime
-                                    val bytes = resp.body?.bytes()
-                                    resp.close()
-                                    if (bytes != null && bytes.isNotEmpty()) {
-                                        if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
-                                        scheduleDiskWrite(diskFile, bytes)
-                                        val r = android.webkit.WebResourceResponse(finalMime, enc, java.io.ByteArrayInputStream(bytes))
-                                        r.responseHeaders = corsHeaders
-                                        return r
+                        // ZERO IO-thread stall: on cold cache miss, let Chromium's multi-socket C++ stack fetch in parallel
+                        // while our background pool silently warms RAM + Disk for <1ms instant loads next time!
+                        if (AppConfig.isNetworkOnline(ctx) && inflightTiles.add(key)) {
+                            bgTilePrefetchExec.execute {
+                                try {
+                                    val req = okhttp3.Request.Builder()
+                                        .url(u)
+                                        .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                                        .build()
+                                    val resp = tileClient.newCall(req).execute()
+                                    if (resp.isSuccessful) {
+                                        val bytes = resp.body?.bytes()
+                                        resp.close()
+                                        if (bytes != null && bytes.isNotEmpty()) {
+                                            if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
+                                            scheduleDiskWrite(diskFile, bytes)
+                                        }
+                                    } else {
+                                        resp.close()
                                     }
-                                } else {
-                                    resp.close()
+                                } catch (_: Exception) {
+                                } finally {
+                                    inflightTiles.remove(key)
                                 }
-                            } catch (_: Exception) {}
+                            }
                         }
                     }
                     val m = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
@@ -740,11 +744,27 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRoot.addView(pinPickerOverlay, FrameLayout.LayoutParams(-1, -1))
         loadOpenFreeMapHtml(webMapView!!)
 
-        // Top Search Bar
+        // Top Search Bar (zero-elevation for 60fps Android 9 HWUI compositing over WebView)
         searchBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            elevation = AppConfig.dp(ctx, 4, false).toFloat()
+            elevation = 0f
+        }
+        val btnClearSearch = TextView(ctx).apply {
+            text = "✕"
+            gravity = Gravity.CENTER
+            textSize = AppConfig.sp(ctx, 14f)
+            setTextColor(0xFF94A3B8.toInt())
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Clear Search"
+            setOnClickListener {
+                placeSuggestJob?.cancel()
+                searchInput.setText("")
+                searchInput.requestFocus()
+                showRecentPlacesDropdown()
+            }
         }
         searchInput = EditText(ctx).apply {
             hint = "Search destination..."
@@ -774,8 +794,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
+                    val rawTxt = s?.toString().orEmpty()
+                    btnClearSearch.isVisible = rawTxt.isNotEmpty()
                     if (suppressSearchWatch) return
-                    val q = s?.toString().orEmpty().trim()
+                    val q = rawTxt.trim()
                     if (q.isEmpty()) showRecentPlacesDropdown() else schedulePlaceSuggestions(q)
                 }
             })
@@ -784,6 +806,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             (activity as? MainActivity)?.startVoiceInput { spoken ->
                 suppressSearchWatch = true
                 searchInput.setText(spoken)
+                btnClearSearch.isVisible = spoken.isNotEmpty()
                 suppressSearchWatch = false
                 searchSuggestionsBox.isVisible = false
                 searchAndPreview(spoken)
@@ -795,20 +818,22 @@ class OsmMapFragment : Fragment(), LocationListener {
             searchAndPreview(searchInput.text.toString())
         }
         searchBar.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        searchBar.addView(btnMic, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 6) })
+        searchBar.addView(btnClearSearch, LinearLayout.LayoutParams(AppConfig.dp(ctx, 32), AppConfig.dp(ctx, 32)).apply { marginStart = AppConfig.dp(ctx, 2) })
+        searchBar.addView(btnMic, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 4) })
         searchBar.addView(btnGo, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 6) })
 
         searchSuggestionsBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            elevation = AppConfig.dp(ctx, 5, false).toFloat()
+            elevation = 0f
         }
 
-        // Speedometer Card + Classic Red-Ring Live Road Speed Limit Sign
+        // Speedometer Card + Classic Red-Ring Live Road Speed Limit Sign (auto-hidden when stationary)
         speedCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            elevation = AppConfig.dp(ctx, 4, false).toFloat()
+            visibility = View.GONE
+            elevation = 0f
         }
         speedText = TextView(ctx).apply { text = "0" }
         unitText = TextView(ctx).apply { text = "km/h" }
@@ -832,7 +857,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             text = "60"
             gravity = Gravity.CENTER
             setTextColor(Color.BLACK)
-            elevation = AppConfig.dp(ctx, 4, false).toFloat()
+            visibility = View.GONE
+            elevation = 0f
         }
 
         val speedCluster = LinearLayout(ctx).apply {
@@ -1734,7 +1760,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isAdded) return
         val mode = AppConfig.getSpeedLimitKmh(requireContext())
         if (mode >= 0) {
-            updateSpeedometerAndSign(currentSpeedKmh)
+            lastOverspeedVisual = null
+        updateSpeedometerAndSign(currentSpeedKmh)
             return
         }
         val now = System.currentTimeMillis()
@@ -1808,29 +1835,40 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
+    private var lastOverspeedVisual: Boolean? = null
+
     private fun updateSpeedometerAndSign(speedKmh: Int) {
         if (!isAdded || !::speedLimitSign.isInitialized) return
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         val activeLimit = getActiveSpeedLimitKmh(ctx)
 
-        if (activeLimit > 0) {
-            speedLimitSign.isVisible = true
-            speedLimitSign.text = activeLimit.toString()
-        } else {
-            speedLimitSign.isVisible = false
+        // Show speedometer only when moving (non-zero >= 2 km/h); show speed limit only when driving >= 15 km/h
+        val showSpeedo = speedKmh >= 2
+        if (speedCard.isVisible != showSpeedo) speedCard.isVisible = showSpeedo
+
+        val showLimit = activeLimit > 0 && speedKmh >= 15
+        if (speedLimitSign.isVisible != showLimit) speedLimitSign.isVisible = showLimit
+        if (showLimit) {
+            val limStr = activeLimit.toString()
+            if (speedLimitSign.text?.toString() != limStr) speedLimitSign.text = limStr
         }
 
-        if (activeLimit > 0 && speedKmh > activeLimit + 3) {
-            speedCard.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 18)
-            speedText.setTextColor(Color.WHITE)
-            unitText.setTextColor(0xFFFEE2E2.toInt())
+        val isOver = activeLimit > 0 && speedKmh > activeLimit + 3
+        if (isOver) {
+            if (lastOverspeedVisual != true) {
+                lastOverspeedVisual = true
+                speedCard.background = AppConfig.roundedBg(ctx, 0xFFDC2626.toInt(), 18)
+                speedText.setTextColor(Color.WHITE)
+                unitText.setTextColor(0xFFFEE2E2.toInt())
+            }
             val now = System.currentTimeMillis()
             if (now - lastOverspeedVoiceMs > 30_000L) {
                 lastOverspeedVoiceMs = now
                 speakAlert("Speed limit $activeLimit")
             }
-        } else {
+        } else if (lastOverspeedVisual != false) {
+            lastOverspeedVisual = false
             speedCard.background = AppConfig.floatingSurfaceBg(ctx, p, 18)
             speedText.setTextColor(p.textPrimary)
             unitText.setTextColor(p.textSecondary)
@@ -2167,6 +2205,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                     if (resp.isSuccessful) {
                         val raw = resp.body?.string().orEmpty()
                         val cleaned = raw.removePrefix(")]}'").trim()
+                        fun unwrapJsonText(v: Any?): String {
+                            return when (v) {
+                                null, org.json.JSONObject.NULL -> ""
+                                is String -> v
+                                is org.json.JSONArray -> if (v.length() > 0) unwrapJsonText(v.opt(0)) else ""
+                                else -> ""
+                            }
+                        }
                         if (cleaned.startsWith("[")) {
                             val rootArr = org.json.JSONArray(cleaned)
                             val group = rootArr.optJSONArray(0)?.optJSONArray(1)
@@ -2174,14 +2220,21 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 for (i in 0 until minOf(group.length(), 8)) {
                                     val entry = group.optJSONArray(i) ?: continue
                                     val meta = entry.optJSONArray(22) ?: continue
-                                    val name = stripDiacritics(meta.optString(0)).trim()
-                                    if (name.isBlank()) continue
-                                    val sub = stripDiacritics(meta.optString(1)).trim()
+                                    val fullText = stripDiacritics(unwrapJsonText(meta.opt(0))).trim()
+                                    val shortTitle = stripDiacritics(unwrapJsonText(meta.opt(1))).trim()
+                                    val rawName = if (shortTitle.isNotBlank()) shortTitle else fullText.substringBefore(",").trim()
+                                    if (rawName.isBlank() || rawName.startsWith("[")) continue
+                                    val rawSub = when {
+                                        fullText.isNotBlank() && fullText.startsWith(rawName, ignoreCase = true) ->
+                                            fullText.drop(rawName.length).trimStart(',', ' ', '-', '•').trim()
+                                        fullText.isNotBlank() && !fullText.equals(rawName, ignoreCase = true) -> fullText
+                                        else -> ""
+                                    }
                                     val coordArr = meta.optJSONArray(11)
                                     val lat = coordArr?.optDouble(2, Double.NaN) ?: Double.NaN
                                     val lon = coordArr?.optDouble(3, Double.NaN) ?: Double.NaN
                                     if (!lat.isNaN() && !lon.isNaN() && lat in -90.0..90.0 && lon in -180.0..180.0) {
-                                        list.add(PlaceSuggestion(name, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+                                        list.add(PlaceSuggestion(rawName, rawSub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
                                     }
                                 }
                             }
@@ -2230,7 +2283,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         } else emptyList()
 
-        val pool = if (anchorMatched.isNotEmpty()) anchorMatched else allRaw
+        val basePool = if (anchorMatched.isNotEmpty()) anchorMatched else allRaw
+        // Filter out far-away international hits (> 400 km) whenever local results within 250 km exist
+        val localHits = basePool.filter { it.distKm <= 250.0 }
+        val pool = if (localHits.isNotEmpty()) localHits else basePool
         val ranked = pool.sortedByDescending { relevanceScore(it) }
 
         val deduped = mutableListOf<PlaceSuggestion>()
@@ -3031,7 +3087,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 function stepCarInterpolation() {
                   interpRafId = 0;
                   const now = performance.now();
-                  if (lastInterpDrawMs > 0 && (now - lastInterpDrawMs) < 34) {
+                  if (lastInterpDrawMs > 0 && (now - lastInterpDrawMs) < 15) {
                     interpRafId = requestAnimationFrame(stepCarInterpolation);
                     return;
                   }
@@ -3584,7 +3640,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       gl.drawArrays(gl.TRIANGLES, 0, carBodyVertCount);
                     }
 
-                    if (exhaustSmokeEnabled && carSpeedKmh > 2.0 && this.shadowVbo) {
+                    if (!isOverviewLock && exhaustSmokeEnabled && carSpeedKmh > 2.0 && this.shadowVbo) {
                       const tSec = Date.now() * 0.001;
                       if (!this._smokeBuf) this._smokeBuf = new Float32Array(5 * 6 * 10);
                       const sb = this._smokeBuf;
@@ -3629,7 +3685,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       gl.disable(gl.BLEND);
                     }
 
-                    if (carHeadlightBeam > 0 && this.beamVbo) {
+                    if (!isOverviewLock && carHeadlightBeam > 0 && this.beamVbo) {
                       const isHigh = carHeadlightBeam >= 2;
                       const is3D = (!perfMode2D && typeof map.getPitch === 'function' && map.getPitch() > 15);
                       const beamKey = (isHigh ? 2 : 1) * 10 + (is3D ? 1 : 0);
@@ -4204,40 +4260,49 @@ class OsmMapFragment : Fragment(), LocationListener {
                   userExploring = true;
                   if (interpRafId) { cancelAnimationFrame(interpRafId); interpRafId = 0; }
                   if (relockTimer) clearTimeout(relockTimer);
+                  try { map.stop(); } catch (e) {}
+                  function ensureRouteVisibleOnTop() {
+                    try {
+                      if (!map.getSource('vektor-route') || !map.getLayer('vektor-route-line')) {
+                        attachCustomLayers();
+                      }
+                      const rSrc = map.getSource('vektor-route');
+                      if (rSrc && pendingRouteGeoJson && pendingRouteGeoJson.features && pendingRouteGeoJson.features.length > 0) {
+                        rSrc.setData(pendingRouteGeoJson);
+                      }
+                      if (map.getLayer('vektor-route-glow')) map.setLayoutProperty('vektor-route-glow', 'visibility', 'visible');
+                      if (map.getLayer('vektor-route-casing')) map.setLayoutProperty('vektor-route-casing', 'visibility', 'visible');
+                      if (map.getLayer('vektor-route-line')) map.setLayoutProperty('vektor-route-line', 'visibility', 'visible');
+                      applyTrafficOpacity(true);
+                      bringCustomLayersToTop();
+                      map.triggerRepaint();
+                    } catch (e) {}
+                  }
+                  ensureRouteVisibleOnTop();
                   try {
-                    const rSrc = map.getSource('vektor-route');
-                    if (rSrc && pendingRouteGeoJson) rSrc.setData(pendingRouteGeoJson);
-                    else attachCustomLayers();
-                  } catch (e) {}
-                  applyTrafficOpacity(true);
-                  bringCustomLayersToTop();
-                  try {
-                    try { map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }); } catch (e) {}
                     const spanLon = Math.max(Math.abs(maxLon - minLon), 0.003);
                     const spanLat = Math.max(Math.abs(maxLat - minLat), 0.003);
                     const padLon = spanLon * 0.08;
                     const padLat = spanLat * 0.08;
                     const vh = window.innerHeight || 720;
                     const tRaw = (typeof topFrac === 'number' && topFrac > 0 && topFrac < 0.36)
-                      ? Math.round(vh * topFrac) + 18
-                      : 78;
-                    const tPad = Math.min(tRaw, Math.round(vh * 0.26));
+                      ? Math.round(vh * topFrac) + 14
+                      : 74;
+                    const tPad = Math.min(tRaw, Math.round(vh * 0.24));
                     const bRaw = (typeof bottomFrac === 'number' && bottomFrac > 0.04 && bottomFrac < 0.72)
-                      ? Math.round(vh * bottomFrac) + 18
-                      : Math.round(vh * 0.34);
-                    const bPad = Math.min(bRaw, Math.max(54, Math.round(vh * 0.38)));
+                      ? Math.round(vh * bottomFrac) + 14
+                      : Math.round(vh * 0.26);
+                    const bPad = Math.min(bRaw, Math.max(48, Math.round(vh * 0.32)));
+                    map.once('moveend', function() {
+                      if (isOverviewLock) ensureRouteVisibleOnTop();
+                    });
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
-                      { padding: { top: tPad, bottom: bPad, left: 42, right: 64 }, pitch: 0, bearing: 0, maxZoom: 16.0, duration: 520 }
+                      { padding: { top: tPad, bottom: bPad, left: 36, right: 56 }, pitch: 0, bearing: 0, maxZoom: 16.0, duration: 280 }
                     );
-                    setTimeout(function() {
-                      if (isOverviewLock) {
-                        bringCustomLayersToTop();
-                        try { map.triggerRepaint(); } catch (e) {}
-                      }
-                    }, 560);
+                    setTimeout(function() { if (isOverviewLock) ensureRouteVisibleOnTop(); }, 340);
                   } catch (e) {
-                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 520 });
+                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 280 });
                   }
                   map.triggerRepaint();
                 };
@@ -5813,29 +5878,37 @@ class OsmMapFragment : Fragment(), LocationListener {
             val allPts = (if (previewRoutes.isNotEmpty()) previewRoutes.flatMap { it.points } else route.points) +
                 MapPt(currentLat, currentLon) + route.destPoint
             val b = computeBounds(allPts)
-            if (lastTrafficRouteGeoJson.isNotBlank()) {
-                webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);", null)
+            // Always guarantee a non-empty route polyline is pushed to MapLibre immediately on Overview tap
+            val routeJsonNow = if (lastTrafficRouteGeoJson.isNotBlank() && lastTrafficRouteGeoJson.contains("LineString")) {
+                lastTrafficRouteGeoJson
+            } else {
+                buildRouteGeoJson(listOf(route.points to 0xFF1A73E8.toInt())).also { lastTrafficRouteGeoJson = it }
             }
+            webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($routeJsonNow);", null)
             overviewAltRoutesBar.post {
                 if (isAdded && isOverviewMode) dispatchDynamicRouteOverview(b, route.destPoint)
             }
-            // Refresh alternative routes live from current GPS location!
+            // Refresh alternative route cards in background WITHOUT clearing or flickering the active visible route
             overviewAltRefreshJob?.cancel()
             overviewAltRefreshJob = lifecycleScope.launch {
                 val originNow = MapPt(currentLat, currentLon)
                 val stopsNow = activeStops.map { it.point }
                 val fresh = fetchOsrmRoutesWithSteps(originNow, stopsNow, route.destPoint, route.destName, route.destSubtitle)
                 if (!isAdded || !isNavigating || !isOverviewMode || fresh.isEmpty()) return@launch
-                previewRoutes = fresh
-                selectedRouteIndex = 0
-                pendingRoute = fresh[0]
-                activeStepIdx = 0
-                renderActiveRouteOnMap()
-                renderOverviewAltRouteCards()
-                val freshPts = fresh.flatMap { it.points } + originNow + route.destPoint
-                val freshB = computeBounds(freshPts)
-                overviewAltRoutesBar.post {
-                    if (isAdded && isOverviewMode) dispatchDynamicRouteOverview(freshB, route.destPoint)
+                if (fresh[0].points.size >= 2) {
+                    previewRoutes = fresh
+                    selectedRouteIndex = 0
+                    pendingRoute = fresh[0]
+                    activeStepIdx = 0
+                    val freshJson = buildRouteGeoJson(listOf(fresh[0].points to 0xFF1A73E8.toInt()))
+                    lastTrafficRouteGeoJson = freshJson
+                    webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($freshJson);", null)
+                    renderOverviewAltRouteCards()
+                    val freshPts = fresh.flatMap { it.points } + originNow + route.destPoint
+                    val freshB = computeBounds(freshPts)
+                    overviewAltRoutesBar.post {
+                        if (isAdded && isOverviewMode) dispatchDynamicRouteOverview(freshB, route.destPoint)
+                    }
                 }
             }
         } else {

@@ -862,8 +862,10 @@ class MediaHubFragment : Fragment() {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
+                    val rawTxt = s?.toString().orEmpty()
+                    (searchBar.findViewWithTag<View>("media_clear_btn"))?.isVisible = rawTxt.isNotEmpty()
                     if (suppressSuggest) return
-                    val q = s?.toString().orEmpty().trim()
+                    val q = rawTxt.trim()
                     if (currentTab == MediaSourceType.KINO) {
                         kinoSearchQuery = q
                         filterKinoLibrary(q)
@@ -879,6 +881,20 @@ class MediaHubFragment : Fragment() {
                 }
             })
         }
+        val mediaClearBtn = TextView(ctx).apply {
+            tag = "media_clear_btn"
+            text = "✕"
+            gravity = Gravity.CENTER
+            textSize = AppConfig.sp(ctx, 14f)
+            setTextColor(0xFF94A3B8.toInt())
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                inputBox.setText("")
+                suggestBox.isVisible = false
+            }
+        }
         micBtn = ImageButton(ctx).apply {
             VektorIcons.set(this, R.drawable.ic_mic)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -891,6 +907,7 @@ class MediaHubFragment : Fragment() {
                 (activity as? MainActivity)?.startVoiceInput { spoken ->
                     suppressSuggest = true
                     inputBox.setText(spoken)
+                    mediaClearBtn.isVisible = spoken.isNotEmpty()
                     suppressSuggest = false
                     suggestBox.isVisible = false
                     handleSearchOrLoad()
@@ -901,6 +918,7 @@ class MediaHubFragment : Fragment() {
         val sbIconSz = AppConfig.dp(ctx, 34, false)
         searchBar.addView(searchIconBtn, LinearLayout.LayoutParams(sbIconSz, sbIconSz))
         searchBar.addView(inputBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        searchBar.addView(mediaClearBtn, LinearLayout.LayoutParams(AppConfig.dp(ctx, 30, false), sbIconSz))
         searchBar.addView(micBtn, LinearLayout.LayoutParams(sbIconSz, sbIconSz))
 
         suggestBox = LinearLayout(ctx).apply {
@@ -1298,10 +1316,10 @@ class MediaHubFragment : Fragment() {
             layoutManager = LinearLayoutManager(ctx)
             adapter = listAdapter
             setHasFixedSize(true)
-            setItemViewCacheSize(24)
+            setItemViewCacheSize(30)
             isNestedScrollingEnabled = false
             itemAnimator = null
-            recycledViewPool.setMaxRecycledViews(0, 32)
+            recycledViewPool.setMaxRecycledViews(0, 36)
             recycledViewPool.setMaxRecycledViews(1, 24)
         }
 
