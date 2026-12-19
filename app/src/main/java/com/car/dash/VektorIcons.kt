@@ -377,9 +377,9 @@ object VektorIcons {
                 }
 
                 R.drawable.ic_theme_grey -> {
-                    canvas.drawCircle(12f, 12f, 8.5f, stroke)
+                    canvas.drawCircle(12f, 12f, 8.5f, strokePaint)
                     val half = android.graphics.RectF(3.5f, 3.5f, 20.5f, 20.5f)
-                    canvas.drawArc(half, -90f, 180f, true, fill)
+                    canvas.drawArc(half, -90f, 180f, true, fillPaint)
                 }
                 R.drawable.ic_theme_sun -> {
                     drawCircleShape(12f, 12f, 4.2f)
