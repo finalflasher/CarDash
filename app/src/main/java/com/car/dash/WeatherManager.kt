@@ -18,8 +18,7 @@ enum class WeatherEffectKind(val id: Int, val label: String) {
     FOG(2, "Fog"),
     CLOUDY(3, "Clouds"),
     RAIN(4, "Rain"),
-    STORM(5, "Storm"),
-    CLEAR_NIGHT(6, "Night");
+    STORM(5, "Storm");
 
     companion object {
         fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: AUTO_LIVE
@@ -59,8 +58,8 @@ object WeatherManager {
     private const val REFRESH_KM = 5.0
 
     fun wmoToLabelAndEffect(code: Int, isDay: Boolean): Pair<String, WeatherEffectKind> = when (code) {
-        0 -> (if (isDay) "Clear Sky" else "Clear Night") to (if (isDay) WeatherEffectKind.NONE else WeatherEffectKind.CLEAR_NIGHT)
-        1 -> (if (isDay) "Mainly Clear" else "Mostly Clear") to (if (isDay) WeatherEffectKind.NONE else WeatherEffectKind.CLEAR_NIGHT)
+        0 -> "Clear Sky" to WeatherEffectKind.NONE
+        1 -> "Mainly Clear" to WeatherEffectKind.NONE
         2 -> "Partly Cloudy" to WeatherEffectKind.CLOUDY
         3 -> "Overcast" to WeatherEffectKind.CLOUDY
         45 -> "Fog" to WeatherEffectKind.FOG

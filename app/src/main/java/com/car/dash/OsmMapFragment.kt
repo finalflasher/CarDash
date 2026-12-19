@@ -7535,7 +7535,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         val perf2DNow = AppConfig.isMapPerformanceMode(ctx)
         val tvFxHint = TextView(ctx).apply {
-            text = if (perf2DNow) "Paused in 2D Performance Mode (switch to 3D to view)" else "Subtle horizon-weighted rain, fog & sky in 3D view"
+            text = if (perf2DNow) "Paused in 2D Performance Mode (switch to 3D to view)" else "Subtle horizon-weighted rain, fog & clouds in 3D view"
             textSize = AppConfig.sp(ctx, 11f)
             typeface = tf
             setTextColor(if (perf2DNow) p.primary else p.textSecondary)
@@ -7590,8 +7590,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             WeatherEffectKind.RAIN,
             WeatherEffectKind.FOG,
             WeatherEffectKind.STORM,
-            WeatherEffectKind.CLOUDY,
-            WeatherEffectKind.CLEAR_NIGHT
+            WeatherEffectKind.CLOUDY
         )
         val previewButtons = mutableListOf<Pair<WeatherEffectKind, TextView>>()
         val previewRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
