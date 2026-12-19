@@ -1595,6 +1595,9 @@ class MediaHubFragment : Fragment() {
                 renderPlaylistChips(currentTab)
                 listAdapter.submit(tabCache[currentTab].orEmpty())
             }
+        }.apply {
+            background = AppConfig.floatingSurfaceBg(ctx, AppConfig.palette(ctx), 999)
+            setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false))
         }
         activePlaylistHeaderTitle = TextView(ctx).apply {
             maxLines = 1
@@ -3110,6 +3113,57 @@ class MediaHubFragment : Fragment() {
             val stInfo = OfflineMusicManager.getStorageInfo(ctx)
             val dlLabel = if (stInfo.count > 0) "Downloads (${stInfo.count})" else "Downloads"
             val dlSelected = (activePlaylistBrowseId == "__OFFLINE_DOWNLOADS__" && !musicShowOfflineMixPanel)
+
+            // v6.11.0: When browsing Downloads or a specific Playlist, replace Save Offline / For You / History / Playlists
+            // with an inline frosted glass "← Back" pill right next to the active chip, reclaiming the extra vertical row.
+            if (activePlaylistBrowseId != null && !musicShowOfflineMixPanel) {
+                activePlaylistHeaderRow.isVisible = false
+                val activeLabel = if (dlSelected) {
+                    dlLabel
+                } else {
+                    playlists.firstOrNull { it.browseId == activePlaylistBrowseId }?.title?.take(22) ?: "Playlist"
+                }
+                val activeChip = makeChip(activeLabel, true) {}
+                val inlineBackPill = TextView(ctx).apply {
+                    text = "← Back"
+                    textSize = AppConfig.sp(ctx, 11.5f)
+                    typeface = tfBold
+                    background = AppConfig.floatingSurfaceBg(ctx, p, 999)
+                    setTextColor(p.textPrimary)
+                    setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false))
+                    setOnClickListener {
+                        activePlaylistBrowseId = null
+                        activePlaylistHeaderRow.isVisible = false
+                        showTransientStatus(null)
+                        updateMusicModeView()
+                        val cached = tabCache[tab].orEmpty()
+                        if (cached.isNotEmpty()) {
+                            listAdapter.submit(cached)
+                        } else {
+                            loadDefaultFeedForTab(isMusic = true)
+                        }
+                    }
+                }
+                playlistChipsRow.addView(activeChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+                playlistChipsRow.addView(inlineBackPill, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+                if (dlSelected) {
+                    val storageSummary = TextView(ctx).apply {
+                        text = "${OfflineMusicManager.formatBytes(stInfo.usedBytes)} used • ${OfflineMusicManager.formatBytes(stInfo.freeBytes)} free"
+                        textSize = AppConfig.sp(ctx, 10.5f)
+                        typeface = tfMedium
+                        setTextColor(p.textSecondary)
+                        maxLines = 1
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    playlistChipsRow.addView(storageSummary, LinearLayout.LayoutParams(-2, -2).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        marginEnd = AppConfig.dp(ctx, 6, false)
+                    })
+                }
+                playlistChipsScroll.isVisible = true
+                return
+            }
+
             val dlChip = makeChip(dlLabel, dlSelected) {
                 activePlaylistBrowseId = "__OFFLINE_DOWNLOADS__"
                 musicShowPlaylistsPanel = false
@@ -3118,9 +3172,7 @@ class MediaHubFragment : Fragment() {
                 if (::offlineMixPanel.isInitialized) offlineMixPanel.isVisible = false
                 recycler.isVisible = true
                 val items = OfflineMusicManager.listDownloadedEntries(ctx)
-                val info = OfflineMusicManager.getStorageInfo(ctx)
-                activePlaylistHeaderTitle.text = "Offline (${info.count}) • ${OfflineMusicManager.formatBytes(info.usedBytes)} used • ${OfflineMusicManager.formatBytes(info.freeBytes)} free"
-                activePlaylistHeaderRow.isVisible = true
+                activePlaylistHeaderRow.isVisible = false
                 listAdapter.submit(items)
                 if (items.isEmpty()) {
                     showTransientStatus("No downloaded songs yet — tap 'Save Offline' to configure Offline Mix!")
@@ -4016,8 +4068,7 @@ class MediaHubFragment : Fragment() {
                 activePlaylistBrowseId = "__OFFLINE_DOWNLOADS__"
                 musicShowPlaylistsPanel = false
                 val items = OfflineMusicManager.listDownloadedEntries(ctx)
-                activePlaylistHeaderTitle.text = "Offline Mode • ${info.count} Downloaded Songs"
-                activePlaylistHeaderRow.isVisible = true
+                activePlaylistHeaderRow.isVisible = false
                 listAdapter.submit(items)
                 renderPlaylistChips(tab)
                 showTransientStatus(null)

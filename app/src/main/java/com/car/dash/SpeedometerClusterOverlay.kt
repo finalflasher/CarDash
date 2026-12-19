@@ -30,9 +30,13 @@ class SpeedometerClusterOverlay(
     private val carStageContainer: FrameLayout
     private val carStatusChip: TextView
     private val carTripLabel: TextView
+    private val brandTag: TextView
+    private val obdPill: LinearLayout
     private val statusDot: View
     private val statusLabel: TextView
     private val clockLabel: TextView
+    private val btnSettings: TextView
+    private val btnClose: TextView
     private val settingsDrawerScrim: FrameLayout
     private val settingsDrawerCard: LinearLayout
 
@@ -91,41 +95,38 @@ class SpeedometerClusterOverlay(
         }
         carStatusChip = TextView(ctx).apply {
             text = "DRL STANDBY"
-            textSize = 13.5f
-            setTextColor(0xFF94A3B8.toInt())
+            textSize = 12.5f
+            setTextColor(0xFFE5E5EA.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            letterSpacing = 0.10f
-            setPadding(dp(14), dp(5), dp(14), dp(5))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(0xCC0D131F.toInt())
-                setStroke(1, 0x3338BDF8)
-            }
+            letterSpacing = 0.09f
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+            background = frostedGlassBg(999)
         }
         carTripLabel = TextView(ctx).apply {
             text = "TRIP 0.0 km  •  CNG ~180 km"
-            textSize = 14.5f
-            setTextColor(0xFF8B9AB0.toInt())
+            textSize = 13.5f
+            setTextColor(0xFFAEAEB2.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(0, dp(5), 0, 0)
+            letterSpacing = 0.02f
+            setPadding(0, dp(6), 0, 0)
         }
         carBottomStack.addView(carStatusChip, LinearLayout.LayoutParams(-2, -2))
         carBottomStack.addView(carTripLabel, LinearLayout.LayoutParams(-2, -2))
         addView(
             carBottomStack,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = dp(82)
+                bottomMargin = dp(84)
             }
         )
 
-        // 3. Sleek Top Header Bar
+        // 3. Apple CarPlay Ultra / visionOS Liquid Frosted Glass Top Bar
         val topBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(8))
+            setPadding(dp(20), dp(12), dp(20), dp(10))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xE605070C.toInt(), 0x0005070C)
+                intArrayOf(0xB8060910.toInt(), 0x00060910)
             )
         }
 
@@ -135,52 +136,44 @@ class SpeedometerClusterOverlay(
         }
         val brandTitle = TextView(ctx).apply {
             text = "VEKTOR"
-            textSize = 20f
-            setTextColor(0xFFF8FAFC.toInt())
-            typeface = Typeface.create("sans-serif-black", Typeface.ITALIC)
-            letterSpacing = 0.16f
-        }
-        val brandTag = TextView(ctx).apply {
-            text = "GT COCKPIT"
-            textSize = 13f
-            setTextColor(getAccentColor())
+            textSize = 19.5f
+            setTextColor(0xFFF5F5F7.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = 0.14f
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(6).toFloat()
-                setColor(0x2238BDF8)
-                setStroke(1, 0x4438BDF8)
-            }
+        }
+        brandTag = TextView(ctx).apply {
+            text = "COCKPIT"
+            textSize = 11.5f
+            setTextColor(0xFFF5F5F7.toInt())
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.12f
+            setPadding(dp(11), dp(4), dp(11), dp(4))
+            background = AppConfig.tintedFrostedBg(ctx, getAccentColor(), 999)
         }
         brandRow.addView(brandTitle)
         brandRow.addView(brandTag, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) })
 
-        // OBD-II / GPS Connection Pill
-        val obdPill = LinearLayout(ctx).apply {
+        // OBD-II / GPS Connection Frosted Capsule Pill
+        obdPill = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(11), dp(5), dp(12), dp(5))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
-                setColor(0xCC0D131F.toInt())
-                setStroke(1, 0x3364748B)
-            }
+            setPadding(dp(14), dp(7), dp(15), dp(7))
+            background = frostedGlassBg(999)
             setOnClickListener { onConnectObdClick() }
         }
         statusDot = View(ctx).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF38BDF8.toInt())
+                setColor(0xFF0A84FF.toInt())
             }
         }
         statusLabel = TextView(ctx).apply {
             text = "GPS Mode • Tap for OBD-II"
-            textSize = 14.5f
-            setTextColor(0xFFCBD5E1.toInt())
+            textSize = 13.5f
+            setTextColor(0xFFE5E5EA.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
-        obdPill.addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(7) })
+        obdPill.addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(8) })
         obdPill.addView(statusLabel)
 
         val spacer = View(ctx)
@@ -188,20 +181,20 @@ class SpeedometerClusterOverlay(
         clockLabel = TextView(ctx).apply {
             text = timeFmt.format(Date())
             textSize = 20f
-            setTextColor(0xFFE2E8F0.toInt())
+            setTextColor(0xFFF5F5F7.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            letterSpacing = 0.06f
+            letterSpacing = 0.04f
         }
 
-        val btnSettings = makeHeaderBtn("⚙ Settings", 0xFF141B29.toInt(), 0xFFE2E8F0.toInt(), 0x4464748B) {
+        btnSettings = makeFrostedPillBtn("⚙ Settings", 0xFFF5F5F7.toInt()) {
             toggleSettingsDrawer(true)
         }
-        val btnClose = makeHeaderBtn("✕ Exit", 0xFF1D1318.toInt(), 0xFFFCA5A5.toInt(), 0x55EF4444) {
+        btnClose = makeFrostedPillBtn("✕ Exit", 0xFFFFD6D4.toInt(), accentTint = 0xFFFF453A.toInt()) {
             onCloseClick()
         }
 
         topBar.addView(brandRow)
-        topBar.addView(obdPill, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(16) })
+        topBar.addView(obdPill, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(14) })
         topBar.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
         topBar.addView(clockLabel, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
         topBar.addView(btnSettings, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
@@ -209,20 +202,16 @@ class SpeedometerClusterOverlay(
 
         addView(topBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
-        // 4. Slide-Over Cockpit Settings Drawer
+        // 4. Apple Control Center Frosted Glass Slide-Over Settings Panel
         settingsDrawerScrim = FrameLayout(ctx).apply {
-            setBackgroundColor(0x99020408.toInt())
+            setBackgroundColor(0x7A04060A.toInt())
             visibility = View.GONE
             setOnClickListener { toggleSettingsDrawer(false) }
         }
         settingsDrawerCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(18))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(0xF50B101B.toInt())
-                setStroke(1, 0x4438BDF8)
-            }
+            setPadding(dp(20), dp(18), dp(20), dp(20))
+            background = frostedGlassBg(24)
             isClickable = true
         }
         val drawerScroll = ScrollView(ctx).apply {
@@ -275,6 +264,7 @@ class SpeedometerClusterOverlay(
         super.setVisibility(visibility)
         if (visibility == View.VISIBLE) {
             glCarView.onResume()
+            refreshFrostedChrome()
             syncCarVisuals()
         } else {
             glCarView.onPause()
@@ -287,27 +277,40 @@ class SpeedometerClusterOverlay(
         else -> 0xFF0A84FF.toInt() // Apple System Blue
     }
 
-    private fun makeHeaderBtn(label: String, bgCol: Int, txtCol: Int, strokeCol: Int, onClick: () -> Unit): TextView {
+    private fun frostedGlassBg(radiusDp: Int = 999): android.graphics.drawable.Drawable {
+        val darkP = AppConfig.palette(ctx).copy(isDark = true)
+        return AppConfig.floatingSurfaceBg(ctx, darkP, radiusDp)
+    }
+
+    private fun refreshFrostedChrome() {
+        carStatusChip.background = frostedGlassBg(999)
+        brandTag.background = AppConfig.tintedFrostedBg(ctx, getAccentColor(), 999)
+        obdPill.background = frostedGlassBg(999)
+        btnSettings.background = frostedGlassBg(999)
+        btnClose.background = AppConfig.tintedFrostedBg(ctx, 0xFFFF453A.toInt(), 999)
+        settingsDrawerCard.background = frostedGlassBg(24)
+    }
+
+    private fun makeFrostedPillBtn(label: String, txtCol: Int, accentTint: Int = 0, compact: Boolean = false, onClick: () -> Unit): TextView {
         return TextView(ctx).apply {
             text = label
-            textSize = 15.5f
+            textSize = if (compact) 12.5f else 14.5f
             gravity = Gravity.CENTER
-            minHeight = dp(42)
+            minHeight = dp(if (compact) 38 else 42)
             setTextColor(txtCol)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(18), dp(9), dp(18), dp(9))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(bgCol)
-                setStroke(1, strokeCol)
-            }
+            setPadding(dp(if (compact) 14 else 18), dp(if (compact) 7 else 9), dp(if (compact) 14 else 18), dp(if (compact) 7 else 9))
+            background = if (accentTint != 0) AppConfig.tintedFrostedBg(ctx, accentTint, 999) else frostedGlassBg(999)
             setOnClickListener { onClick() }
         }
     }
 
     private fun toggleSettingsDrawer(show: Boolean) {
         settingsDrawerScrim.visibility = if (show) View.VISIBLE else View.GONE
-        if (show) buildSettingsDrawer()
+        if (show) {
+            settingsDrawerCard.background = frostedGlassBg(24)
+            buildSettingsDrawer()
+        }
     }
 
     private fun buildSettingsDrawer() {
@@ -318,54 +321,55 @@ class SpeedometerClusterOverlay(
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(ctx).apply {
-            text = "Cockpit Settings"
-            textSize = 15.5f
-            setTextColor(0xFFF8FAFC.toInt())
+            text = "Cockpit"
+            textSize = 18f
+            setTextColor(0xFFF5F5F7.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.01f
         }
         val closeBtn = TextView(ctx).apply {
             text = "Done"
-            textSize = 12f
-            setTextColor(getAccentColor())
+            textSize = 12.5f
+            setTextColor(0xFFFFFFFF.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            background = AppConfig.tintedFrostedBg(ctx, getAccentColor(), 999)
             setOnClickListener { toggleSettingsDrawer(false) }
         }
         headRow.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         headRow.addView(closeBtn)
-        settingsDrawerCard.addView(headRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        settingsDrawerCard.addView(headRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
 
-        // Theme Selector
         addDrawerSection("3D CAR EFFECTS")
         fun addDrawerToggle(label: String, initial: Boolean, onToggle: (Boolean) -> Unit) {
             var state = initial
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(9), dp(12), dp(9))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(0xFF131A28.toInt())
-                    setStroke(1, 0x3364748B)
-                }
+                setPadding(dp(14), dp(11), dp(12), dp(11))
+                background = frostedGlassBg(16)
             }
             val tv = TextView(ctx).apply {
                 text = label
-                textSize = 12f
-                setTextColor(0xFFE2E8F0.toInt())
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                textSize = 13f
+                setTextColor(0xFFF5F5F7.toInt())
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }
             val pill = TextView(ctx).apply {
                 textSize = 11f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setPadding(dp(10), dp(3), dp(10), dp(3))
+                setPadding(dp(12), dp(4), dp(12), dp(4))
             }
             fun renderPill() {
                 pill.text = if (state) "ON" else "OFF"
-                pill.setTextColor(if (state) 0xFF05070C.toInt() else 0xFF94A3B8.toInt())
-                pill.background = GradientDrawable().apply {
-                    cornerRadius = dp(8).toFloat()
-                    setColor(if (state) getAccentColor() else 0xFF1E293B.toInt())
+                pill.setTextColor(if (state) 0xFFFFFFFF.toInt() else 0xFFAEAEB2.toInt())
+                pill.background = if (state) {
+                    GradientDrawable().apply {
+                        cornerRadius = dp(999).toFloat()
+                        setColor(0xFF30D158.toInt()) // Apple System Green
+                    }
+                } else {
+                    frostedGlassBg(999)
                 }
             }
             renderPill()
@@ -386,40 +390,43 @@ class SpeedometerClusterOverlay(
             AppConfig.setExhaustSmokeEnabled(ctx, on)
             syncCarVisuals()
         }
-        addDrawerToggle("Transparent Gauges", AppConfig.isCockpitGaugesTransparent(ctx)) { on ->
+        addDrawerToggle("Liquid Glass Gauges", AppConfig.isCockpitGaugesTransparent(ctx)) { on ->
             AppConfig.setCockpitGaugesTransparent(ctx, on)
             clusterView.invalidate()
         }
 
-        addDrawerSection("COCKPIT THEME")
+        addDrawerSection("ACCENT THEME")
         val themeRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = frostedGlassBg(999)
         }
-        val themes = listOf("GT Cyan" to "gt", "M-Sport" to "msport", "Track Gold" to "amber")
+        val themes = listOf("Blue" to "gt", "Red" to "msport", "Amber" to "amber")
         themes.forEachIndexed { idx, (name, id) ->
             val active = cockpitTheme == id
             val chip = TextView(ctx).apply {
                 text = name
-                textSize = 11.5f
+                textSize = 12f
                 gravity = Gravity.CENTER
-                setTextColor(if (active) 0xFF05070C.toInt() else 0xFFCBD5E1.toInt())
+                setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFD1D1D6.toInt())
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(if (active) getAccentColor() else 0xFF131A28.toInt())
-                    setStroke(1, if (active) getAccentColor() else 0x3364748B)
+                background = if (active) {
+                    AppConfig.tintedFrostedBg(ctx, getAccentColor(), 999)
+                } else {
+                    null
                 }
                 setOnClickListener {
                     cockpitTheme = id
                     AppConfig.setCockpitTheme(ctx, id)
+                    refreshFrostedChrome()
                     syncCarVisuals()
                     clusterView.invalidate()
                     buildSettingsDrawer()
                 }
             }
             themeRow.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply {
-                rightMargin = if (idx < 2) dp(6) else 0
+                rightMargin = if (idx < 2) dp(4) else 0
             })
         }
         settingsDrawerCard.addView(themeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
@@ -463,7 +470,7 @@ class SpeedometerClusterOverlay(
             clusterView.invalidate()
         }
 
-        val btnResetSliders = makeHeaderBtn("Reset Cockpit Defaults", 0xFF131A28.toInt(), 0xFFE2E8F0.toInt(), 0x3364748B) {
+        val btnResetSliders = makeFrostedPillBtn("Reset Cockpit Defaults", 0xFFF5F5F7.toInt(), compact = true) {
             AppConfig.setCockpitUiScale(ctx, 1.0f)
             AppConfig.setCockpitTextScale(ctx, 1.0f)
             AppConfig.setCockpitBeamOffset(ctx, 0)
@@ -471,46 +478,44 @@ class SpeedometerClusterOverlay(
             AppConfig.setExhaustSmokeEnabled(ctx, true)
             AppConfig.setCockpitGaugesTransparent(ctx, true)
             layoutCenterStage(width, height)
+            refreshFrostedChrome()
             syncCarVisuals()
             clusterView.invalidate()
             buildSettingsDrawer()
         }
-        btnResetSliders.textSize = 12.5f
-        btnResetSliders.minHeight = dp(36)
-        btnResetSliders.setPadding(dp(12), dp(6), dp(12), dp(6))
-        settingsDrawerCard.addView(btnResetSliders, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        settingsDrawerCard.addView(btnResetSliders, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
         // Reset View Angle + Peak Speed
         addDrawerSection("VEHICLE & TRIP")
         val actRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnResetAngle = makeHeaderBtn("Reset 3D Angle", 0xFF131A28.toInt(), 0xFFE2E8F0.toInt(), 0x3364748B) {
+        val btnResetAngle = makeFrostedPillBtn("Reset 3D", 0xFFF5F5F7.toInt(), compact = true) {
             glCarView.resetAngle()
         }
-        val btnResetPeak = makeHeaderBtn("Reset Peak", 0xFF131A28.toInt(), 0xFFE2E8F0.toInt(), 0x3364748B) {
+        val btnResetPeak = makeFrostedPillBtn("Reset Peak", 0xFFF5F5F7.toInt(), compact = true) {
             peakSpeed = 0
             clusterView.invalidate()
         }
-        actRow.addView(btnResetAngle, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        actRow.addView(btnResetAngle, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
         actRow.addView(btnResetPeak, LinearLayout.LayoutParams(0, -2, 1f))
         settingsDrawerCard.addView(actRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
 
-        val btnObd = makeHeaderBtn("Connect OBD-II Adapter", 0xFF142238.toInt(), 0xFF7DD3FC.toInt(), 0x5538BDF8) {
+        val btnObd = makeFrostedPillBtn("Connect OBD-II Adapter", 0xFFFFFFFF.toInt(), accentTint = getAccentColor(), compact = true) {
             toggleSettingsDrawer(false)
             onConnectObdClick()
         }
-        btnObd.gravity = Gravity.CENTER
         settingsDrawerCard.addView(btnObd, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun addDrawerSection(label: String) {
         val tv = TextView(ctx).apply {
             text = label
-            textSize = 10f
-            setTextColor(0xFF64748B.toInt())
+            textSize = 10.5f
+            setTextColor(0xFF98989D.toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            letterSpacing = 0.12f
+            letterSpacing = 0.10f
+            setPadding(dp(4), 0, 0, 0)
         }
-        settingsDrawerCard.addView(tv, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        settingsDrawerCard.addView(tv, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
     }
 
     private fun addLiveSliderRow(
@@ -523,22 +528,19 @@ class SpeedometerClusterOverlay(
     ) {
         val wrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(0xFF101623.toInt())
-            }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = frostedGlassBg(16)
         }
         val top = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         val lbl = TextView(ctx).apply {
             text = title
-            textSize = 12f
-            setTextColor(0xFFE2E8F0.toInt())
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            textSize = 12.5f
+            setTextColor(0xFFF5F5F7.toInt())
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val valTv = TextView(ctx).apply {
             text = "$currentVal$unit"
-            textSize = 12f
+            textSize = 12.5f
             setTextColor(getAccentColor())
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
@@ -548,6 +550,8 @@ class SpeedometerClusterOverlay(
         val seek = SeekBar(ctx).apply {
             max = maxVal - minVal
             progress = (currentVal - minVal).coerceIn(0, maxVal - minVal)
+            progressTintList = android.content.res.ColorStateList.valueOf(getAccentColor())
+            thumbTintList = android.content.res.ColorStateList.valueOf(0xFFFFFFFF.toInt())
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     val v = minVal + progress
@@ -803,19 +807,19 @@ class SpeedometerClusterOverlay(
             // Precision tapered needle
             drawNeedle(canvas, cx, cy, r, startDeg + sweepTotal * frac, accent)
 
-            // Center digital speed readout (italic racing numerals)
+            // Center digital speed readout (Apple CarPlay Ultra clean geometric numerals)
             textPaint.textAlign = Paint.Align.CENTER
-            textPaint.typeface = Typeface.create("sans-serif-black", Typeface.ITALIC)
-            textPaint.textSkewX = -0.12f
-            textPaint.textSize = (r * 0.36f * txtScale).coerceIn(28f, 76f)
-            textPaint.color = 0xFFF8FAFC.toInt()
+            textPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            textPaint.textSkewX = 0f
+            textPaint.textSize = (r * 0.38f * txtScale).coerceIn(30f, 78f)
+            textPaint.color = 0xFFF5F5F7.toInt()
             canvas.drawText("${dispSpeed.roundToInt()}", cx, cy + textPaint.textSize * 0.24f, textPaint)
 
             textPaint.textSkewX = 0f
             textPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             textPaint.textSize = (r * 0.105f * txtScale).coerceIn(10f, 18f)
-            textPaint.color = 0xFF64748B.toInt()
-            canvas.drawText("KM/H", cx, cy + r * 0.28f, textPaint)
+            textPaint.color = 0xFF98989D.toInt()
+            canvas.drawText("KM/H", cx, cy + r * 0.29f, textPaint)
 
             // Bottom Limit & Peak pill inside lower open arc
             textPaint.textSize = (r * 0.095f * txtScale).coerceIn(9.5f, 16f)
@@ -887,52 +891,60 @@ class SpeedometerClusterOverlay(
 
             drawNeedle(canvas, cx, cy, r, startDeg + sweepTotal * frac, 0xFF10B981.toInt())
 
-            // Center RPM readout + Live Gear badge
+            // Center RPM readout + Live Gear badge (Apple CarPlay Ultra clean numerals)
             textPaint.textAlign = Paint.Align.CENTER
-            textPaint.typeface = Typeface.create("sans-serif-black", Typeface.ITALIC)
-            textPaint.textSkewX = -0.12f
-            textPaint.textSize = (r * 0.31f * txtScale).coerceIn(24f, 66f)
-            textPaint.color = 0xFFF8FAFC.toInt()
+            textPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            textPaint.textSkewX = 0f
+            textPaint.textSize = (r * 0.33f * txtScale).coerceIn(26f, 68f)
+            textPaint.color = 0xFFF5F5F7.toInt()
             canvas.drawText(String.format(Locale.US, "%.1f", dispRpm / 1000f), cx, cy + textPaint.textSize * 0.24f, textPaint)
 
             textPaint.textSkewX = 0f
             textPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             textPaint.textSize = (r * 0.10f * txtScale).coerceIn(9.5f, 17f)
-            textPaint.color = 0xFF64748B.toInt()
-            canvas.drawText("x1000 RPM", cx, cy + r * 0.28f, textPaint)
+            textPaint.color = 0xFF98989D.toInt()
+            canvas.drawText("×1000 RPM", cx, cy + r * 0.29f, textPaint)
 
             // Live Gear Badge
             val gear = estimateGear(dispSpeed)
             textPaint.textSize = (r * 0.12f * txtScale).coerceIn(11f, 20f)
-            textPaint.color = if (obdConnected) 0xFF22C55E.toInt() else accent
+            textPaint.color = if (obdConnected) 0xFF30D158.toInt() else accent
             canvas.drawText("GEAR $gear", cx, cy + r * 0.64f, textPaint)
         }
 
         private fun drawGaugeChassis(canvas: Canvas, cx: Float, cy: Float, r: Float, accent: Int) {
             val isTransparent = AppConfig.isCockpitGaugesTransparent(ctx)
+            // Apple visionOS / CarPlay Ultra Liquid Frosted Glass disc
             paint.style = Paint.Style.FILL
-            paint.alpha = if (isTransparent) 78 else 255
+            paint.alpha = if (isTransparent) 118 else 232
             paint.shader = RadialGradient(
-                cx, cy - r * 0.18f, r * 1.05f,
-                if (isTransparent) {
-                    intArrayOf(0xFF101829.toInt(), 0xFF0A0E18.toInt(), 0xFF05070C.toInt())
-                } else {
-                    intArrayOf(0xFF101829.toInt(), 0xFF080C15.toInt(), 0xFF05070C.toInt())
-                },
-                floatArrayOf(0f, 0.72f, 1f),
+                cx - r * 0.22f, cy - r * 0.28f, r * 1.15f,
+                intArrayOf(0xFF2C3344.toInt(), 0xFF161A24.toInt(), 0xFF0B0E15.toInt()),
+                floatArrayOf(0f, 0.58f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawCircle(cx, cy, r, paint)
             paint.shader = null
             paint.alpha = 255
 
-            // Brushed outer metallic bezel
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2.4f
+            // Soft top-left specular glass sheen
+            paint.style = Paint.Style.FILL
             paint.shader = LinearGradient(
-                cx - r, cy - r, cx + r, cy + r,
-                intArrayOf((accent and 0x00FFFFFF) or 0x55000000, 0x2264748B, 0x44CBD5E1),
+                cx, cy - r, cx, cy + r * 0.15f,
+                intArrayOf(0x22FFFFFF, 0x00FFFFFF),
                 null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(cx, cy, r * 0.985f, paint)
+            paint.shader = null
+
+            // Precision Liquid Glass outer rim catchlight
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2.2f
+            paint.shader = LinearGradient(
+                cx - r * 0.8f, cy - r, cx + r * 0.8f, cy + r,
+                intArrayOf(0x66FFFFFF, 0x1AFFFFFF, (accent and 0x00FFFFFF) or 0x44000000),
+                floatArrayOf(0f, 0.52f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawCircle(cx, cy, r, paint)
@@ -960,18 +972,33 @@ class SpeedometerClusterOverlay(
 
         private fun drawBottomTelemetryBar(canvas: Canvas, w: Float, h: Float, accent: Int, txtScale: Float) {
             val marginX = dp(24).toFloat()
-            val barH = dp(60).toFloat()
-            val top = h - barH - dp(10).toFloat()
+            val barH = dp(62).toFloat()
+            val top = h - barH - dp(12).toFloat()
+            val cornerR = dp(28).toFloat()
             barRect.set(marginX, top, w - marginX, top + barH)
 
+            // Apple visionOS Floating Liquid Frosted Glass Dock
             paint.style = Paint.Style.FILL
-            paint.color = 0xD90A0F1A.toInt()
-            canvas.drawRoundRect(barRect, dp(14).toFloat(), dp(14).toFloat(), paint)
+            paint.shader = LinearGradient(
+                0f, top, 0f, top + barH,
+                intArrayOf(0xB8242938.toInt(), 0xCC121622.toInt()),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(barRect, cornerR, cornerR, paint)
+            paint.shader = null
 
+            // Specular glass border (brighter top rim, soft bottom rim)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.2f
-            paint.color = 0x2E64748B
-            canvas.drawRoundRect(barRect, dp(14).toFloat(), dp(14).toFloat(), paint)
+            paint.strokeWidth = 1.6f
+            paint.shader = LinearGradient(
+                0f, top, 0f, top + barH,
+                intArrayOf(0x55FFFFFF, 0x18FFFFFF, 0x26FFFFFF),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(barRect, cornerR, cornerR, paint)
+            paint.shader = null
 
             val cells = listOf(
                 "COOLANT" to (coolantC?.let { "$it°C" } ?: "--"),
@@ -988,21 +1015,21 @@ class SpeedometerClusterOverlay(
                 if (i > 0) {
                     paint.style = Paint.Style.STROKE
                     paint.strokeWidth = 1f
-                    paint.color = 0x2264748B
+                    paint.color = 0x22FFFFFF
                     val dx = barRect.left + cellW * i
-                    canvas.drawLine(dx, top + dp(10), dx, top + barH - dp(10), paint)
+                    canvas.drawLine(dx, top + dp(13), dx, top + barH - dp(13), paint)
                 }
 
                 textPaint.textAlign = Paint.Align.CENTER
                 textPaint.textSkewX = 0f
                 textPaint.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                textPaint.textSize = (dp(11).toFloat() * txtScale).coerceIn(10f, 18f)
-                textPaint.color = 0xFF64748B.toInt()
-                canvas.drawText(cells[i].first, cx, top + dp(22), textPaint)
+                textPaint.textSize = (dp(11).toFloat() * txtScale).coerceIn(10f, 17f)
+                textPaint.color = 0xFF98989D.toInt()
+                canvas.drawText(cells[i].first, cx, top + dp(23), textPaint)
 
                 textPaint.textSize = (dp(16).toFloat() * txtScale).coerceIn(13f, 24f)
-                textPaint.color = if (i == 4) accent else 0xFFF1F5F9.toInt()
-                canvas.drawText(cells[i].second, cx, top + dp(46), textPaint)
+                textPaint.color = if (i == 4) accent else 0xFFF5F5F7.toInt()
+                canvas.drawText(cells[i].second, cx, top + dp(47), textPaint)
             }
         }
     }
