@@ -344,7 +344,7 @@ class MediaHubFragment : Fragment() {
     private var activeNavDestName: String = ""
     private lateinit var recycler: RecyclerView
     private lateinit var listAdapter: SimpleMediaAdapter
-    private val thumbCache = LruCache<String, Bitmap>(80)
+    private val thumbCache = LruCache<String, Bitmap>(140)
     private lateinit var btnMusic: Button
     private lateinit var btnYt: Button
     private lateinit var btnKino: Button
@@ -506,6 +506,9 @@ class MediaHubFragment : Fragment() {
                 )
                 if (st != null) {
                     streamUrlCache[cacheKey] = System.currentTimeMillis() to st
+                }
+                if (audioOnly && nextEntry.sourceType == MediaSourceType.YT_MUSIC) {
+                    LyricsManager.fetchLyrics(requireContext(), nextEntry.title, nextEntry.subtitle, nextEntry.url)
                 }
             } catch (_: Exception) {}
         }
@@ -1215,11 +1218,14 @@ class MediaHubFragment : Fragment() {
         setVideoOverlayControlsVisible(true, animate = false)
 
         val swipeUpThreshold = AppConfig.dp(ctx, 32, false).toFloat()
+        val swipeHorizThreshold = AppConfig.dp(ctx, 56, false).toFloat()
         musicControlCard = object : LinearLayout(ctx) {
             private var downX = 0f
             private var downY = 0f
             private var startedInLyrics = false
+            private var startedInSeek = false
             private var swipeTriggered = false
+            private var lastTapMs = 0L
 
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 when (ev.actionMasked) {
@@ -1233,13 +1239,20 @@ class MediaHubFragment : Fragment() {
                             ev.rawX >= loc[0] && ev.rawX <= loc[0] + lyricsPanelScroll.width &&
                                 ev.rawY >= loc[1] && ev.rawY <= loc[1] + lyricsPanelScroll.height
                         }
+                        startedInSeek = ::musicSeek.isInitialized && run {
+                            val loc = IntArray(2)
+                            musicSeek.getLocationOnScreen(loc)
+                            ev.rawY >= loc[1] - 18 && ev.rawY <= loc[1] + musicSeek.height + 18
+                        }
                     }
                     MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-                        if (!swipeTriggered && !isFeedCompactMode) {
-                            val dyUp = downY - ev.rawY
-                            val dxAbs = kotlin.math.abs(ev.rawX - downX)
-                            val allowSwipe = !startedInLyrics || !lyricsPanelScroll.canScrollVertically(1)
-                            if (allowSwipe && dyUp >= swipeUpThreshold && dyUp > dxAbs * 1.15f) {
+                        val dyUp = downY - ev.rawY
+                        val dx = ev.rawX - downX
+                        val dxAbs = kotlin.math.abs(dx)
+                        val dyAbs = kotlin.math.abs(dyUp)
+                        if (!swipeTriggered && !startedInSeek) {
+                            val allowUp = !startedInLyrics || !lyricsPanelScroll.canScrollVertically(1)
+                            if (!isFeedCompactMode && allowUp && dyUp >= swipeUpThreshold && dyUp > dxAbs * 1.15f) {
                                 swipeTriggered = true
                                 setFeedCompactMode(true, fromScroll = false)
                                 val cancel = MotionEvent.obtain(ev)
@@ -1247,6 +1260,24 @@ class MediaHubFragment : Fragment() {
                                 super.dispatchTouchEvent(cancel)
                                 cancel.recycle()
                                 return true
+                            }
+                            if (ev.actionMasked == MotionEvent.ACTION_UP && dxAbs >= swipeHorizThreshold && dxAbs > dyAbs * 1.35f) {
+                                swipeTriggered = true
+                                if (dx < 0f) swcNext() else swcPrev()
+                                val cancel = MotionEvent.obtain(ev)
+                                cancel.action = MotionEvent.ACTION_CANCEL
+                                super.dispatchTouchEvent(cancel)
+                                cancel.recycle()
+                                return true
+                            }
+                        }
+                        if (ev.actionMasked == MotionEvent.ACTION_UP && !swipeTriggered && !startedInSeek && !startedInLyrics && dxAbs < 14f && dyAbs < 14f) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapMs in 40L..320L) {
+                                lastTapMs = 0L
+                                swcPlayPause()
+                            } else {
+                                lastTapMs = now
                             }
                         }
                     }
@@ -1344,8 +1375,8 @@ class MediaHubFragment : Fragment() {
                 lyricsPanelScroll.isVisible = isLyricsPanelOpen
                 musicArt.isVisible = !isLyricsPanelOpen
                 val targetH = if (isLyricsPanelOpen) {
-                    val avail = ((mediaRoot.height.takeIf { it > 200 } ?: AppConfig.dp(ctx, 560, false)) * 0.44f).toInt()
-                    avail.coerceIn(AppConfig.dp(ctx, 210, false), AppConfig.dp(ctx, 320, false))
+                    val avail = ((mediaRoot.height.takeIf { it > 200 } ?: AppConfig.dp(ctx, 560, false)) * 0.28f).toInt()
+                    avail.coerceIn(AppConfig.dp(ctx, 132, false), AppConfig.dp(ctx, 210, false))
                 } else AppConfig.dp(ctx, 128, false)
                 (lyricsPanelScroll.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
                     lp.height = targetH
@@ -1376,24 +1407,30 @@ class MediaHubFragment : Fragment() {
         val musicTopHeader = FrameLayout(ctx)
         val artSz = AppConfig.dp(ctx, 96)
         musicTopHeader.addView(musicArt, FrameLayout.LayoutParams(artSz, artSz, Gravity.CENTER_HORIZONTAL))
-        val hdrBtnSz = AppConfig.dp(ctx, 32, false)
-        musicTopHeader.addView(lyricsPanelScroll, FrameLayout.LayoutParams(-1, AppConfig.dp(ctx, 128, false), Gravity.CENTER_HORIZONTAL).apply {
-            marginStart = AppConfig.dp(ctx, 38, false)
-            marginEnd = AppConfig.dp(ctx, 74, false)
+        val hdrBtnSz = AppConfig.dp(ctx, 44, false)
+        val hdrPad = AppConfig.dp(ctx, 10, false)
+        btnMusicShuffle.setPadding(hdrPad, hdrPad, hdrPad, hdrPad)
+        btnMusicLyrics.setPadding(hdrPad, hdrPad, hdrPad, hdrPad)
+        musicTopHeader.addView(lyricsPanelScroll, FrameLayout.LayoutParams(-1, AppConfig.dp(ctx, 140, false), Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = AppConfig.dp(ctx, 50, false)
+            marginStart = AppConfig.dp(ctx, 4, false)
+            marginEnd = AppConfig.dp(ctx, 4, false)
         })
+        // Shuffle + Lyrics paired together on top-left (2x tap area), Close (×) separate on top-right
         musicTopHeader.addView(
             btnMusicShuffle,
             FrameLayout.LayoutParams(hdrBtnSz, hdrBtnSz, Gravity.TOP or Gravity.START)
         )
         musicTopHeader.addView(
             btnMusicLyrics,
-            FrameLayout.LayoutParams(hdrBtnSz, hdrBtnSz, Gravity.TOP or Gravity.END).apply {
-                marginEnd = AppConfig.dp(ctx, 38, false)
+            FrameLayout.LayoutParams(hdrBtnSz, hdrBtnSz, Gravity.TOP or Gravity.START).apply {
+                marginStart = AppConfig.dp(ctx, 52, false)
             }
         )
         btnCollapseMusic = ImageButton(ctx).apply {
             VektorIcons.set(this, R.drawable.ic_close)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(hdrPad, hdrPad, hdrPad, hdrPad)
             setOnClickListener { collapsePlayerPanel(stopVideo = false) }
         }
         musicTopHeader.addView(
@@ -1795,7 +1832,8 @@ class MediaHubFragment : Fragment() {
                 bottomMargin = AppConfig.dp(ctx, 6, false)
             })
             addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
-            addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
+            addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+            addView(activePlaylistHeaderRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         }
         collapsibleShelfWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -1807,12 +1845,11 @@ class MediaHubFragment : Fragment() {
             addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         }
 
-        mediaRoot.addView(tabBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+        mediaRoot.addView(tabBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
         mediaRoot.addView(musicModeRow, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = AppConfig.dp(ctx, 2, false)
-            bottomMargin = AppConfig.dp(ctx, 8, false)
+            bottomMargin = AppConfig.dp(ctx, 4, false)
         })
-        mediaRoot.addView(activePlaylistHeaderRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(collapsibleHeaderWrap, LinearLayout.LayoutParams(-1, -2))
         mediaRoot.addView(compactRestoreChip, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         mediaRoot.addView(compactPlayerCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
@@ -3077,6 +3114,7 @@ class MediaHubFragment : Fragment() {
                 activePlaylistBrowseId = "__OFFLINE_DOWNLOADS__"
                 musicShowPlaylistsPanel = false
                 musicShowOfflineMixPanel = false
+                setFeedCompactMode(true, fromScroll = false)
                 if (::offlineMixPanel.isInitialized) offlineMixPanel.isVisible = false
                 recycler.isVisible = true
                 val items = OfflineMusicManager.listDownloadedEntries(ctx)
@@ -3091,6 +3129,7 @@ class MediaHubFragment : Fragment() {
             }
             val btnDlAll = makeChip("⬇ Save Offline", musicShowOfflineMixPanel) {
                 musicShowOfflineMixPanel = !musicShowOfflineMixPanel
+                if (musicShowOfflineMixPanel) setFeedCompactMode(true, fromScroll = false)
                 if (musicShowOfflineMixPanel) {
                     musicShowPlaylistsPanel = false
                     activePlaylistBrowseId = null
@@ -3104,6 +3143,7 @@ class MediaHubFragment : Fragment() {
         val forYouBtn = makeChip("For You", forYouSelected) {
             activePlaylistBrowseId = null
             musicShowHistoryChip = false
+            if (isMusic) setFeedCompactMode(true, fromScroll = false)
             if (isMusic) {
                 musicShowPlaylistsPanel = false
                 musicShowOfflineMixPanel = false
@@ -3129,6 +3169,7 @@ class MediaHubFragment : Fragment() {
             val histBtn = makeChip("History", histSelected) {
                 activePlaylistBrowseId = null
                 musicShowHistoryChip = true
+                if (isMusic) setFeedCompactMode(true, fromScroll = false)
                 if (isMusic) musicShowPlaylistsPanel = false
                 activePlaylistHeaderRow.isVisible = false
                 showTransientStatus(null)
@@ -5259,7 +5300,7 @@ class MediaHubFragment : Fragment() {
             // Least priority: wait for animations/playback settle, run at THREAD_PRIORITY_LOWEST
             delay(380L)
             try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LOWEST) } catch (_: Exception) {}
-            if (currentPlayingEntry?.sourceType != MediaSourceType.YT_MUSIC || bmp.isRecycled) return@launch
+            if (currentPlayingEntry == null || bmp.isRecycled) return@launch
             val w = bmp.width; val h = bmp.height
             if (w <= 2 || h <= 2) return@launch
             val hsv = FloatArray(3)
@@ -5280,7 +5321,7 @@ class MediaHubFragment : Fragment() {
                 }
             }
             withContext(Dispatchers.Main) {
-                if (!isAdded || currentPlayingEntry?.sourceType != MediaSourceType.YT_MUSIC) return@withContext
+                if (!isAdded || currentPlayingEntry == null) return@withContext
                 if (AppConfig.activeMusicTintColor != bestColor) {
                     AppConfig.activeMusicTintColor = bestColor
                     AppConfig.invalidateFrostedTree(activity?.window?.decorView)
@@ -5531,6 +5572,20 @@ class MediaHubFragment : Fragment() {
         } else {
             setTrackLoadingState(false)
             showTransientStatus("Stream restricted — sign in via Google Account in Settings or try another result")
+        }
+    }
+
+    private var navVoiceDuckAnim: android.animation.ValueAnimator? = null
+    fun setNavVoiceDuck(ducked: Boolean) {
+        if (!::player.isInitialized) return
+        val target = if (ducked) 0.25f else 1.0f
+        navVoiceDuckAnim?.cancel()
+        navVoiceDuckAnim = android.animation.ValueAnimator.ofFloat(player.volume, target).apply {
+            duration = if (ducked) 180L else 360L
+            addUpdateListener { anim ->
+                if (::player.isInitialized) player.volume = anim.animatedValue as Float
+            }
+            start()
         }
     }
 
@@ -6017,10 +6072,21 @@ class MediaHubFragment : Fragment() {
         private var itemsSnapshot: List<MediaEntry> = emptyList()
 
         fun submit(newItems: List<MediaEntry>) {
+            val oldList = items.toList()
+            val diff = androidx.recyclerview.widget.DiffUtil.calculateDiff(object : androidx.recyclerview.widget.DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldList.size
+                override fun getNewListSize(): Int = newItems.size
+                override fun areItemsTheSame(o: Int, n: Int): Boolean =
+                    oldList[o].url == newItems[n].url && oldList[o].sourceType == newItems[n].sourceType
+                override fun areContentsTheSame(o: Int, n: Int): Boolean {
+                    val a = oldList[o]; val b = newItems[n]
+                    return a.title == b.title && a.subtitle == b.subtitle && a.thumbUrl == b.thumbUrl && a.qualityBadge == b.qualityBadge
+                }
+            })
             items.clear()
             items.addAll(newItems)
             itemsSnapshot = newItems.toList()
-            notifyDataSetChanged()
+            diff.dispatchUpdatesTo(this)
         }
 
         fun updateThumbByGroup(groupKey: String, url: String, newThumb: String) {

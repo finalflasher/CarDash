@@ -547,10 +547,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                             resp
                         } catch (_: Exception) { null }
                     }
-                    // Hyper-fast dual-tier RAM (24 MB) + persistent Disk (120 MB) cache for OpenFreeMap vector tiles, styles, glyphs & sprites
-                    if (u.startsWith("https://tiles.openfreemap.org/") && (request?.method == null || request.method.equals("GET", ignoreCase = true))) {
+                    // Hyper-fast dual-tier RAM (24 MB) + persistent Disk (120 MB) cache for Ola Maps & OpenFreeMap vector tiles, styles, glyphs & sprites
+                    val isCacheableVector = (u.startsWith("https://tiles.openfreemap.org/") || u.startsWith("https://api.olamaps.io/tiles/"))
+                    if (isCacheableVector && (request?.method == null || request.method.equals("GET", ignoreCase = true))) {
                         val (mime, enc) = guessVectorMime(u)
-                        val key = cacheKey(u)
+                        val key = cacheKey(u.replace(Regex("([?&])api_key=[^&]*"), "$1"))
                         val corsHeaders = mapOf(
                             "Access-Control-Allow-Origin" to "*",
                             "Cache-Control" to "public, max-age=604800"
@@ -1319,6 +1320,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnAddStopNav, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnRecenterRef, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnRailMore, LinearLayout.LayoutParams(railSz, railSz))
@@ -1411,10 +1413,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             gravity = Gravity.CENTER_VERTICAL
         }
         bottomBarRow.addView(telemetryScroll, LinearLayout.LayoutParams(0, -2, 1f))
-        val fabSz = AppConfig.dp(ctx, 38)
-        bottomBarRow.addView(btnAddStopNav, LinearLayout.LayoutParams(fabSz, fabSz).apply {
-            marginStart = AppConfig.dp(ctx, 8)
-        })
 
         overviewAltRoutesBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1444,7 +1442,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             mapRightRail,
             FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM).apply {
                 marginEnd = AppConfig.dp(ctx, 10, false)
-                bottomMargin = AppConfig.dp(ctx, 56, false)
+                bottomMargin = AppConfig.dp(ctx, 14, false)
             }
         )
         mapRoot.addView(
@@ -3146,11 +3144,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                   const tRaw = interpDurMs > 0 ? Math.min(1, Math.max(0, (now - interpStartMs) / interpDurMs)) : 1;
                   // Gentle linear-ease blend so consecutive 1Hz GPS ticks flow seamlessly without stop-start pulsing
                   const t = tRaw < 1 ? (tRaw * 0.78 + (1 - Math.pow(1 - tRaw, 2)) * 0.22) : 1;
-                  dispLat = startLat + (targetLat - startLat) * t;
-                  dispLon = startLon + (targetLon - startLon) * t;
-                  dispBearing = (startBearing + shortestAngleDelta(startBearing, targetBearing) * t + 360) % 360;
-                  dispZoom = startZoom + (targetZoom - startZoom) * t;
+                  const nextLat = startLat + (targetLat - startLat) * t;
+                  const nextLon = startLon + (targetLon - startLon) * t;
+                  const nextBear = (startBearing + shortestAngleDelta(startBearing, targetBearing) * t + 360) % 360;
+                  const nextZoom = startZoom + (targetZoom - startZoom) * t;
+                  const movedEnough = Math.abs(nextLat - dispLat) > 1e-7 || Math.abs(nextLon - dispLon) > 1e-7 ||
+                    Math.abs(shortestAngleDelta(dispBearing, nextBear)) > 0.05 || Math.abs(nextZoom - dispZoom) > 0.005;
+                  dispLat = nextLat; dispLon = nextLon; dispBearing = nextBear; dispZoom = nextZoom;
 
+                  if (!movedEnough && tRaw >= 1) return;
                   if (!userExploring && !isOverviewLock && Date.now() >= presetAnimUntilMs) {
                     const pNow = perfMode2D ? 0 : presetPitch;
                     try {
@@ -6251,12 +6253,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                 .build()
             ttsFocusRequest = req
             audioManager?.requestAudioFocus(req)
+            activity?.runOnUiThread { (activity as? MainActivity)?.setNavVoiceDuck(true) }
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId)
         } catch (_: Exception) {
         }
     }
 
     private fun releaseTtsAudioFocus() {
+        activity?.runOnUiThread { (activity as? MainActivity)?.setNavVoiceDuck(false) }
         ttsFocusRequest?.let { req ->
             try { audioManager?.abandonAudioFocusRequest(req) } catch (_: Exception) {}
         }

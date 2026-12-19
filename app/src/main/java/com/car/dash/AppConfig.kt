@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.9.0"
+    const val APP_VERSION = "6.10.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -931,7 +931,7 @@ object AppConfig {
 
     // Baked-in Liquid Frosted Glass (soft top-left & bottom-right specular edge glow, Day/Grey/Night + album-art tint, 0ms blur cost!)
     // Shared GPU Shader Pool: zero-allocation shader reuse across identical-size frosted buttons/cards
-    private val frostedShaderPool = android.util.LruCache<Long, Pair<android.graphics.Shader, android.graphics.Shader>>(72)
+    private val frostedShaderPool = android.util.LruCache<Long, Pair<android.graphics.Shader, android.graphics.Shader>>(128)
 
     private class FrostedGlassDrawable(
         private val isDark: Boolean,

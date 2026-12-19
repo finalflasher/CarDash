@@ -474,6 +474,10 @@ class MainActivity : AppCompatActivity() {
     var activeNavDestName: String = ""
         private set
 
+    fun setNavVoiceDuck(ducked: Boolean) {
+        (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setNavVoiceDuck(ducked)
+    }
+
     fun updateNavigationEta(remainingMinutes: Int, destName: String) {
         val cleanMin = remainingMinutes.coerceAtLeast(0)
         if (cleanMin == activeNavEtaMinutes && destName == activeNavDestName) return
