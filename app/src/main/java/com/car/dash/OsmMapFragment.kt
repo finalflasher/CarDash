@@ -331,6 +331,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     @Volatile private var currentLon: Double = 77.4290
     @Volatile private var currentBearing: Float = 0f
     @Volatile private var currentSpeedKmh: Int = 0
+    @Volatile private var bearingAnchorLat: Double = Double.NaN
+    @Volatile private var bearingAnchorLon: Double = Double.NaN
     @Volatile private var currentLocSource: String = "GPS Locking..."
     @Volatile private var lastHotspotGpsMs: Long = 0L
     @Volatile private var lastHardwareGpsMs: Long = 0L
@@ -1955,7 +1957,79 @@ class OsmMapFragment : Fragment(), LocationListener {
             list
         }
 
-        val allRaw = arcgisSuggestDeferred.await() + photonDeferred.await() + nominatimDeferred.await()
+        // Parallel Source 4: ArcGIS Direct POI & Address Candidates biased to car's live location (catches local shops/landmarks)
+        val arcgisDirectDeferred = async(Dispatchers.IO) {
+            val list = mutableListOf<PlaceSuggestion>()
+            try {
+                val url = "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates" +
+                    "?SingleLine=$encoded&countryCode=IND&location=$biasLon,$biasLat&langCode=EN&maxLocations=8&outFields=PlaceName,Place_addr,City,Region&f=json"
+                val req = Request.Builder().url(url).header("User-Agent", ua).build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                respObj.use { resp ->
+                    if (resp.isSuccessful) {
+                        val cands = JSONObject(resp.body?.string().orEmpty()).optJSONArray("candidates")
+                        if (cands != null) {
+                            for (i in 0 until cands.length()) {
+                                val c = cands.optJSONObject(i) ?: continue
+                                val loc = c.optJSONObject("location") ?: continue
+                                val lat = loc.optDouble("y", Double.NaN)
+                                val lon = loc.optDouble("x", Double.NaN)
+                                if (lat.isNaN() || lon.isNaN()) continue
+                                val attrs = c.optJSONObject("attributes")
+                                val addr = stripDiacritics(c.optString("address")).removeSuffix(", IND").trim()
+                                val pName = stripDiacritics(attrs?.optString("PlaceName").orEmpty()).trim()
+                                val name = pName.ifBlank { addr.substringBefore(",").trim() }.ifBlank { query }
+                                val sub = stripDiacritics(attrs?.optString("Place_addr").orEmpty()).trim()
+                                    .ifBlank { addr.substringAfter(",", "").trim() }
+                                list.add(PlaceSuggestion(name, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+                            }
+                        }
+                    }
+                    Unit
+                }
+            } catch (_: Exception) {}
+            list
+        }
+
+        // Parallel Source 5: Google Maps public map search endpoint (best Indian local POIs, shops, colonies & sectors)
+        val googleMapsDeferred = async(Dispatchers.IO) {
+            val list = mutableListOf<PlaceSuggestion>()
+            try {
+                val pb = "!2i10!4m12!1m3!1d15000!2d$biasLon!3d$biasLat!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!7i10!10b1"
+                val url = "https://www.google.com/s?tbm=map&gs_ri=maps&suggest=p&authuser=0&hl=en&gl=in&q=$encoded&pb=$pb"
+                val req = Request.Builder().url(url).header("User-Agent", ua).header("Accept-Language", "en-IN,en;q=0.9").build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.fastProbeClient, req)
+                respObj.use { resp ->
+                    if (resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        val cleaned = raw.removePrefix(")]}'").trim()
+                        if (cleaned.startsWith("[")) {
+                            val rootArr = org.json.JSONArray(cleaned)
+                            val group = rootArr.optJSONArray(0)?.optJSONArray(1)
+                            if (group != null) {
+                                for (i in 0 until minOf(group.length(), 8)) {
+                                    val entry = group.optJSONArray(i) ?: continue
+                                    val meta = entry.optJSONArray(22) ?: continue
+                                    val name = stripDiacritics(meta.optString(0)).trim()
+                                    if (name.isBlank()) continue
+                                    val sub = stripDiacritics(meta.optString(1)).trim()
+                                    val coordArr = meta.optJSONArray(11)
+                                    val lat = coordArr?.optDouble(2, Double.NaN) ?: Double.NaN
+                                    val lon = coordArr?.optDouble(3, Double.NaN) ?: Double.NaN
+                                    if (!lat.isNaN() && !lon.isNaN() && lat in -90.0..90.0 && lon in -180.0..180.0) {
+                                        list.add(PlaceSuggestion(name, sub, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Unit
+                }
+            } catch (_: Exception) {}
+            list
+        }
+
+        val allRaw = googleMapsDeferred.await() + arcgisSuggestDeferred.await() + arcgisDirectDeferred.await() + photonDeferred.await() + nominatimDeferred.await()
 
         val genericWords = setOf("sector", "sec", "road", "rd", "phase", "block", "nagar", "colony", "street", "st", "lane", "near", "main", "marg", "chowk", "india", "new", "east", "west", "north", "south")
         val qTokens = foldAscii(query).split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
@@ -1975,8 +2049,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
                 if (nameFold.startsWith(tok)) score += if (isAnchor) 120.0 else 45.0
             }
-            val distPenalty = kotlin.math.ln(item.distKm.coerceAtLeast(0.5) + 1.0) * 14.0
-            return score - distPenalty
+            val localBonus = when {
+                item.distKm <= 5.0 -> 95.0
+                item.distKm <= 15.0 -> 55.0
+                item.distKm <= 40.0 -> 25.0
+                else -> 0.0
+            }
+            val distPenalty = kotlin.math.ln(item.distKm.coerceAtLeast(0.5) + 1.0) * 24.0
+            return score + localBonus - distPenalty
         }
 
         val anchorMatched = if (anchorTokens.isNotEmpty()) {
@@ -2763,6 +2843,60 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let stopMarkers = [];
                 let destCoord = $initDestJs;
                 let lastLat = $currentLat, lastLon = $currentLon, lastBearing = $currentBearing;
+                let dispLat = $currentLat, dispLon = $currentLon, dispBearing = $currentBearing;
+                let startLat = $currentLat, startLon = $currentLon, startBearing = $currentBearing;
+                let targetLat = $currentLat, targetLon = $currentLon, targetBearing = $currentBearing;
+                let targetZoom = $initZoom, dispZoom = $initZoom, startZoom = $initZoom;
+                let interpStartMs = 0, interpDurMs = 550, lastGpsFixMs = 0, interpRafId = 0;
+
+                function shortestAngleDelta(fromDeg, toDeg) {
+                  return (((toDeg - fromDeg) + 540) % 360) - 180;
+                }
+
+                function stepCarInterpolation() {
+                  interpRafId = 0;
+                  const now = performance.now();
+                  const tRaw = interpDurMs > 0 ? Math.min(1, Math.max(0, (now - interpStartMs) / interpDurMs)) : 1;
+                  // Gentle linear-ease blend so consecutive 1Hz GPS ticks flow seamlessly without stop-start pulsing
+                  const t = tRaw < 1 ? (tRaw * 0.78 + (1 - Math.pow(1 - tRaw, 2)) * 0.22) : 1;
+                  dispLat = startLat + (targetLat - startLat) * t;
+                  dispLon = startLon + (targetLon - startLon) * t;
+                  dispBearing = (startBearing + shortestAngleDelta(startBearing, targetBearing) * t + 360) % 360;
+                  dispZoom = startZoom + (targetZoom - startZoom) * t;
+
+                  if (!userExploring && !isOverviewLock && Date.now() >= presetAnimUntilMs) {
+                    const pNow = perfMode2D ? 0 : presetPitch;
+                    try {
+                      map.jumpTo({
+                        center: [dispLon, dispLat],
+                        bearing: dispBearing,
+                        zoom: dispZoom,
+                        pitch: pNow,
+                        padding: getChasePadding(pNow)
+                      });
+                    } catch (e) {}
+                  } else {
+                    map.triggerRepaint();
+                  }
+
+                  if (tRaw < 1) {
+                    interpRafId = requestAnimationFrame(stepCarInterpolation);
+                  }
+                }
+
+                function startSmoothGlide(newLat, newLon, newBearing, newZoom, durMs) {
+                  startLat = dispLat;
+                  startLon = dispLon;
+                  startBearing = dispBearing;
+                  startZoom = (typeof map.getZoom === 'function') ? map.getZoom() : dispZoom;
+                  targetLat = newLat;
+                  targetLon = newLon;
+                  targetBearing = ((newBearing % 360) + 360) % 360;
+                  targetZoom = (typeof newZoom === 'number' && isFinite(newZoom)) ? newZoom : presetZoom;
+                  interpStartMs = performance.now();
+                  interpDurMs = durMs;
+                  if (!interpRafId) interpRafId = requestAnimationFrame(stepCarInterpolation);
+                }
                 let presetZoom = $initZoom, presetPitch = $initPitch;
                 let userExploring = false, isOverviewLock = false, relockTimer = null;
                 let presetAnimUntilMs = 0;
@@ -3172,11 +3306,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                       carMeshDirty = false;
                     }
 
-                    const merc = maplibregl.MercatorCoordinate.fromLngLat([lastLon, lastLat], 0);
+                    const merc = maplibregl.MercatorCoordinate.fromLngLat([dispLon, dispLat], 0);
                     const zoomNow = (typeof map.getZoom === 'function') ? map.getZoom() : 17.5;
                     const roadScale = zoomNow >= 19.0 ? 1.52 : (zoomNow > 17.5 ? 1.15 + (zoomNow - 17.5) * 0.24 : 1.15);
                     const s = merc.meterInMercatorCoordinateUnits() * roadScale;
-                    const rad = lastBearing * Math.PI / 180.0;
+                    const rad = dispBearing * Math.PI / 180.0;
                     const cs = Math.cos(rad) * s;
                     const sn = Math.sin(rad) * s;
                     const modelMat64 = new Float64Array([
@@ -3690,8 +3824,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                   apply3DBuildingsVisibility();
                   if (typeof z === 'number' && isFinite(z)) presetZoom = z;
                   presetPitch = perfMode2D ? 0 : ((typeof p === 'number' && isFinite(p)) ? p : 50);
-                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
-                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; dispLat = lat; dispLon = lon; targetLat = lat; targetLon = lon; }
+                  if (typeof bearing === 'number' && isFinite(bearing)) { lastBearing = bearing; dispBearing = bearing; targetBearing = bearing; }
                   isOverviewLock = false;
                   userExploring = false;
                   presetAnimUntilMs = Date.now() + 700;
@@ -3854,8 +3988,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                   if (relockTimer) clearTimeout(relockTimer);
                   if (typeof z === 'number' && isFinite(z)) presetZoom = z;
                   presetPitch = perfMode2D ? 0 : ((typeof p === 'number' && isFinite(p)) ? p : presetPitch);
-                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
-                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; dispLat = lat; dispLon = lon; targetLat = lat; targetLon = lon; }
+                  if (typeof bearing === 'number' && isFinite(bearing)) { lastBearing = bearing; dispBearing = bearing; targetBearing = bearing; }
                   presetAnimUntilMs = Date.now() + 750;
                   map.easeTo({
                     center: [lastLon, lastLat],
@@ -3874,8 +4008,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                   if (relockTimer) clearTimeout(relockTimer);
                   if (typeof z === 'number' && isFinite(z)) presetZoom = z;
                   presetPitch = perfMode2D ? 0 : ((typeof p === 'number' && isFinite(p)) ? p : presetPitch);
-                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; }
-                  if (typeof bearing === 'number' && isFinite(bearing)) lastBearing = bearing;
+                  if (typeof lat === 'number' && typeof lon === 'number') { lastLat = lat; lastLon = lon; dispLat = lat; dispLon = lon; targetLat = lat; targetLon = lon; }
+                  if (typeof bearing === 'number' && isFinite(bearing)) { lastBearing = bearing; dispBearing = bearing; targetBearing = bearing; }
                   presetAnimUntilMs = Date.now() + 700;
                   map.easeTo({
                     center: [lastLon, lastLat],
@@ -3945,14 +4079,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                       lastRoadSnapAtMs = nowMs;
                       if (delta >= 4 && delta <= 88) {
                         lastBearing = chosen;
-                        const pNow = perfMode2D ? 0 : presetPitch;
-                        map.easeTo({
-                          center: [lastLon, lastLat],
-                          bearing: lastBearing,
-                          pitch: pNow,
-                          padding: getChasePadding(pNow),
-                          duration: 500
-                        });
+                        startSmoothGlide(lastLat, lastLon, lastBearing, presetZoom, 480);
                       }
                     }
                   } catch (e) {}
@@ -3963,28 +4090,35 @@ class OsmMapFragment : Fragment(), LocationListener {
                 });
 
                 window.updateCarLocation = function(lat, lon, bearing, dynZoom, spdKmh) {
+                  const nowFix = performance.now();
+                  const fixDt = lastGpsFixMs > 0 ? Math.min(1150, Math.max(380, nowFix - lastGpsFixMs)) : 520;
+                  lastGpsFixMs = nowFix;
+
+                  // Teleport cleanly if jumping > 250m (e.g. initial GPS lock)
+                  const jumpDeg = Math.hypot(lat - dispLat, lon - dispLon);
                   lastLat = lat; lastLon = lon;
                   if (typeof spdKmh === 'number' && isFinite(spdKmh)) lastSpeedKmh = spdKmh;
                   if (typeof bearing === 'number' && isFinite(bearing) && (lastSpeedKmh >= 3 || !roadAlignedOnce)) {
                     lastBearing = bearing;
                   }
                   if (lastSpeedKmh >= 4) roadAlignedOnce = false;
-                  if (!userExploring && !isOverviewLock && Date.now() >= presetAnimUntilMs) {
-                    const targetZ = (typeof dynZoom === 'number' && isFinite(dynZoom)) ? dynZoom : presetZoom;
-                    const pNow = perfMode2D ? 0 : presetPitch;
-                    map.easeTo({
-                      center: [lon, lat],
-                      bearing: lastBearing,
-                      zoom: targetZ,
-                      pitch: pNow,
-                      padding: getChasePadding(pNow),
-                      duration: perfMode2D ? 450 : 550
-                    });
-                    if (lastSpeedKmh < 4 && !roadAlignedOnce) {
-                      setTimeout(function() { tryAutoAlignToRoad(false); }, 600);
+
+                  const targetZ = (typeof dynZoom === 'number' && isFinite(dynZoom)) ? dynZoom : presetZoom;
+                  if (jumpDeg > 0.0025) {
+                    dispLat = lat; dispLon = lon; dispBearing = lastBearing; dispZoom = targetZ;
+                    startLat = lat; startLon = lon; startBearing = lastBearing; startZoom = targetZ;
+                    targetLat = lat; targetLon = lon; targetBearing = lastBearing; targetZoom = targetZ;
+                    if (!userExploring && !isOverviewLock) {
+                      const pNow = perfMode2D ? 0 : presetPitch;
+                      map.jumpTo({ center: [lon, lat], bearing: lastBearing, zoom: targetZ, pitch: pNow, padding: getChasePadding(pNow) });
                     }
+                  } else {
+                    startSmoothGlide(lat, lon, lastBearing, targetZ, Math.round(fixDt * 1.05));
                   }
-                  map.triggerRepaint();
+
+                  if (lastSpeedKmh < 4 && !roadAlignedOnce) {
+                    setTimeout(function() { tryAutoAlignToRoad(false); }, 650);
+                  }
                 };
                 window.flyToDest = function(lat, lon) {
                   destCoord = [lon, lat];
@@ -5824,12 +5958,39 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val prevLat = currentLat
         val prevLon = currentLon
+        val stepKm = haversineKm(prevLat, prevLon, lat, lon)
+        val stepM = stepKm * 1000.0
+        val movingSpeed = cleanSpeedKmh ?: currentSpeedKmh
+
+        // Anti-backtrack guard: while driving forward, reject small (<18m) backward GPS multipath jumps
+        if (movingSpeed >= 4 && stepM in 1.5..18.0 && !bearingAnchorLat.isNaN()) {
+            val stepBrg = computeBearing(prevLat, prevLon, lat, lon)
+            val backDelta = kotlin.math.abs((((stepBrg - currentBearing) + 540f) % 360f) - 180f)
+            if (backDelta > 115f) {
+                return
+            }
+        }
+
         currentLat = lat
         currentLon = lon
         currentLocSource = source
         if (cleanSpeedKmh != null) currentSpeedKmh = cleanSpeedKmh
         refreshLiveWeatherIfNeeded(lat, lon)
         syncWeatherOverlay()
+
+        if (bearingAnchorLat.isNaN() || stepM > 150.0) {
+            bearingAnchorLat = lat
+            bearingAnchorLon = lon
+        }
+        val anchorDistM = haversineKm(bearingAnchorLat, bearingAnchorLon, lat, lon) * 1000.0
+        var pathBearing: Float? = null
+        if (anchorDistM >= 8.0) {
+            pathBearing = computeBearing(bearingAnchorLat, bearingAnchorLon, lat, lon)
+            // Advance anchor smoothly so path direction always reflects real travel vector
+            bearingAnchorLat = bearingAnchorLat + (lat - bearingAnchorLat) * 0.65
+            bearingAnchorLon = bearingAnchorLon + (lon - bearingAnchorLon) * 0.65
+        }
+
         val movedFromSavedKm = if (lastSavedLocLat.isNaN()) 999.0 else haversineKm(lastSavedLocLat, lastSavedLocLon, lat, lon)
         if (now - lastSavedLocMs >= 15_000L || movedFromSavedKm >= 0.1) {
             lastSavedLocMs = now
@@ -5839,17 +6000,23 @@ class OsmMapFragment : Fragment(), LocationListener {
             AppConfig.saveLastBearing(requireContext(), currentBearing)
         }
 
-        val movedKmNow = haversineKm(prevLat, prevLon, lat, lon)
+        // Prefer clean 8m+ travel vector or hardware GPS bearing when moving; never flip from stationary jitter
         val rawBearing = when {
-            bearingDeg != null && bearingDeg > 0f && (cleanSpeedKmh == null || cleanSpeedKmh >= 3) -> bearingDeg
-            movedKmNow > 0.005 -> computeBearing(prevLat, prevLon, lat, lon)
+            pathBearing != null && movingSpeed >= 3 -> {
+                if (bearingDeg != null && bearingDeg > 0f) {
+                    val d = (((bearingDeg - pathBearing) + 540f) % 360f) - 180f
+                    if (kotlin.math.abs(d) <= 45f) ((pathBearing + d * 0.45f) + 360f) % 360f else pathBearing
+                } else pathBearing
+            }
+            bearingDeg != null && bearingDeg > 0f && movingSpeed >= 5 -> bearingDeg
+            pathBearing != null -> pathBearing
             else -> currentBearing
         }
-        // Shortest-angle smoothing while moving so car turns fluidly without GPS jitter
-        val effectiveBearing = if (movedKmNow > 0.003 || (cleanSpeedKmh != null && cleanSpeedKmh >= 3)) {
+
+        val effectiveBearing = if (pathBearing != null || (bearingDeg != null && bearingDeg > 0f && movingSpeed >= 5)) {
             val delta = (((rawBearing - currentBearing) + 540f) % 360f) - 180f
-            if (kotlin.math.abs(delta) > 75f) rawBearing
-            else ((currentBearing + delta * 0.65f) + 360f) % 360f
+            if (kotlin.math.abs(delta) > 85f) rawBearing
+            else ((currentBearing + delta * 0.55f) + 360f) % 360f
         } else {
             currentBearing
         }
