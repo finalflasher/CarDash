@@ -105,7 +105,7 @@ object WeatherManager {
                     .url(url)
                     .header("User-Agent", TurboNetwork.CHROME_MOBILE_UA)
                     .build()
-                TurboNetwork.apiClient.newCall(req).execute().use { resp ->
+                TurboNetwork.backgroundClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext cur
                     val body = resp.body?.string().orEmpty()
                     if (body.isBlank()) return@withContext cur

@@ -7463,7 +7463,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             textSize = AppConfig.sp(ctx, 12f)
             typeface = tfBold
             setTextColor(p.textPrimary)
-            background = AppConfig.roundedBg(ctx, p.surfaceVariant, 10)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
             setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 6))
             minHeight = 0
             minimumHeight = 0
@@ -7478,7 +7478,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             typeface = tfBold
             gravity = Gravity.CENTER
             setTextColor(p.textPrimary)
-            background = AppConfig.roundedBg(ctx, p.surfaceVariant, 10)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
             setOnClickListener { dlg.dismiss() }
         }
         header.addView(btnClose, LinearLayout.LayoutParams(AppConfig.dp(ctx, 34), AppConfig.dp(ctx, 34)))
@@ -7488,7 +7488,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val currentCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = AppConfig.roundedBg(ctx, p.surfaceVariant, 14)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
             setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10))
         }
         val tvBigTemp = TextView(ctx).apply {
@@ -7519,7 +7519,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         // 3D Map Weather Effects Toggle + Intensity + Preview
         val fxCard = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = AppConfig.roundedBg(ctx, p.surfaceVariant, 14)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
             setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10))
         }
         val toggleRow = LinearLayout(ctx).apply {
@@ -7659,7 +7659,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 val row = LinearLayout(ctx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = AppConfig.roundedBg(ctx, p.surfaceVariant, 10)
+                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
                     setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 7), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 7))
                 }
                 val tvDay = TextView(ctx).apply {
