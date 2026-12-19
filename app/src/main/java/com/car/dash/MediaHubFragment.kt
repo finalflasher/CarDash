@@ -1596,7 +1596,7 @@ class MediaHubFragment : Fragment() {
                 listAdapter.submit(tabCache[currentTab].orEmpty())
             }
         }.apply {
-            background = AppConfig.floatingSurfaceBg(ctx, AppConfig.palette(ctx), 999)
+            background = AppConfig.floatingSurfaceBg(ctx, AppConfig.getPalette(ctx), 999)
             setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 5, false))
         }
         activePlaylistHeaderTitle = TextView(ctx).apply {
@@ -3150,7 +3150,7 @@ class MediaHubFragment : Fragment() {
                     val storageSummary = TextView(ctx).apply {
                         text = "${OfflineMusicManager.formatBytes(stInfo.usedBytes)} used • ${OfflineMusicManager.formatBytes(stInfo.freeBytes)} free"
                         textSize = AppConfig.sp(ctx, 10.5f)
-                        typeface = tfMedium
+                        typeface = AppConfig.getTypeface(ctx, extraBold = false)
                         setTextColor(p.textSecondary)
                         maxLines = 1
                         gravity = Gravity.CENTER_VERTICAL
