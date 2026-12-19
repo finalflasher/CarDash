@@ -2852,7 +2852,7 @@ class MediaHubFragment : Fragment() {
             musicArt.layoutParams = lp
         }
         if (::btnCollapseMusic.isInitialized) {
-            btnCollapseMusic.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16)
+            btnCollapseMusic.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             btnCollapseMusic.setColorFilter(p.textPrimary)
         }
         musicTitle.setTextColor(p.textPrimary)
@@ -2865,11 +2865,11 @@ class MediaHubFragment : Fragment() {
         musicTimeCur.textSize = AppConfig.sp(ctx, 11.5f)
         musicTimeTotal.setTextColor(p.textSecondary)
         musicTimeTotal.textSize = AppConfig.sp(ctx, 11.5f)
-        btnMusicPrev.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999)
+        btnMusicPrev.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         btnMusicPrev.setColorFilter(p.textPrimary)
         btnMusicPlayPause.background = AppConfig.roundedBg(ctx, p.primary, 999)
         btnMusicPlayPause.setColorFilter(p.onPrimary)
-        btnMusicNext.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999)
+        btnMusicNext.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         btnMusicNext.setColorFilter(p.textPrimary)
         refreshShuffleLyricsBtnStyles()
 
@@ -5488,20 +5488,20 @@ class MediaHubFragment : Fragment() {
         if (!isAdded || !::btnMusicShuffle.isInitialized) return
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
-        btnMusicShuffle.background = AppConfig.roundedBg(ctx, if (isMusicShuffleEnabled) p.primary else p.surfaceContainer, 999)
+        btnMusicShuffle.background = if (isMusicShuffleEnabled) AppConfig.roundedBg(ctx, p.primary, 999) else AppConfig.floatingSurfaceBg(ctx, p, 999)
         btnMusicShuffle.setColorFilter(if (isMusicShuffleEnabled) p.onPrimary else p.textPrimary)
-        btnMusicLyrics.background = AppConfig.roundedBg(ctx, if (isLyricsPanelOpen) p.primary else p.surfaceContainer, 999)
+        btnMusicLyrics.background = if (isLyricsPanelOpen) AppConfig.roundedBg(ctx, p.primary, 999) else AppConfig.floatingSurfaceBg(ctx, p, 999)
         btnMusicLyrics.setColorFilter(if (isLyricsPanelOpen) p.onPrimary else p.textPrimary)
         val key = (currentPlayingEntry ?: previewMusicEntry)?.url.orEmpty()
         val react = AppConfig.getTrackReaction(ctx, key)
         if (::btnMusicLike.isInitialized) {
             val liked = react == 1
-            btnMusicLike.background = AppConfig.roundedBg(ctx, if (liked) p.primary else p.surfaceContainer, 999)
+            btnMusicLike.background = if (liked) AppConfig.roundedBg(ctx, p.primary, 999) else AppConfig.floatingSurfaceBg(ctx, p, 999)
             btnMusicLike.setColorFilter(if (liked) p.onPrimary else p.textPrimary)
         }
         if (::btnMusicDislike.isInitialized) {
             val disliked = react == -1
-            btnMusicDislike.background = AppConfig.roundedBg(ctx, if (disliked) 0xFFEF4444.toInt() else p.surfaceContainer, 999)
+            btnMusicDislike.background = if (disliked) AppConfig.roundedBg(ctx, 0xFFEF4444.toInt(), 999) else AppConfig.floatingSurfaceBg(ctx, p, 999)
             btnMusicDislike.setColorFilter(if (disliked) Color.WHITE else p.textPrimary)
         }
     }

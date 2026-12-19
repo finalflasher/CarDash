@@ -2313,7 +2313,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
         searchSuggestionsBox.removeAllViews()
-        searchSuggestionsBox.background = AppConfig.roundedBg(ctx, if (p.isDark) 0xF51E222A.toInt() else 0xF8F6F8FC.toInt(), 16)
+        searchSuggestionsBox.background = AppConfig.floatingSurfaceBg(ctx, p, 16)
         if (::mapRightRail.isInitialized) mapRightRail.visibility = View.INVISIBLE
         searchSuggestionsBox.setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false))
 
@@ -7877,10 +7877,9 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         val sBtnSz = AppConfig.dp(ctx, 32, false)
         val sBtnPad = AppConfig.dp(ctx, 7, false)
-        val sBtnBg = if (p.isDark) 0x26FFFFFF else 0x18000000
         for (i in 1 until searchBar.childCount) {
             (searchBar.getChildAt(i) as? ImageButton)?.apply {
-                background = AppConfig.roundedBg(ctx, sBtnBg, 999)
+                background = AppConfig.floatingSurfaceBg(ctx, p, 999)
                 setColorFilter(p.textPrimary)
                 setPadding(sBtnPad, sBtnPad, sBtnPad, sBtnPad)
                 layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {

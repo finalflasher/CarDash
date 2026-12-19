@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.6.0"
+    const val APP_VERSION = "6.6.1"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -947,17 +947,18 @@ object AppConfig {
             if (w == cachedW && h == cachedH && tint == cachedTint) return
             cachedW = w; cachedH = h; cachedTint = tint
             val baseTop: Int; val baseMid: Int; val baseBot: Int; val tr: Float
+            // 100% solid opaque baked-in frosted glass (zero transparency, zero background bleed-through)
             if (!isDark) {
-                baseTop = 0xF4F3F6FA.toInt(); baseMid = 0xECE8EEF5.toInt(); baseBot = 0xF0E2E9F2.toInt(); tr = 0.14f
+                baseTop = 0xFFF4F6FA.toInt(); baseMid = 0xFFE8EEF5.toInt(); baseBot = 0xFFE2E8F0.toInt(); tr = 0.15f
             } else if (isGrey) {
-                baseTop = if (isCard) 0xEE4A4F58.toInt() else 0xEC5A606A.toInt()
-                baseMid = if (isCard) 0xEA3B4048.toInt() else 0xE6484E58.toInt()
-                baseBot = if (isCard) 0xEE40454E.toInt() else 0xEA4E545E.toInt()
+                baseTop = if (isCard) 0xFF454B54.toInt() else 0xFF5E646E.toInt()
+                baseMid = if (isCard) 0xFF363B43.toInt() else 0xFF4A505A.toInt()
+                baseBot = if (isCard) 0xFF3C414A.toInt() else 0xFF515762.toInt()
                 tr = 0.22f
             } else {
-                baseTop = if (isCard) 0xF2242830.toInt() else 0xEE303641.toInt()
-                baseMid = if (isCard) 0xEE181B22.toInt() else 0xEA1E232B.toInt()
-                baseBot = if (isCard) 0xF01C2028.toInt() else 0xEE252A34.toInt()
+                baseTop = if (isCard) 0xFF22262E.toInt() else 0xFF313742.toInt()
+                baseMid = if (isCard) 0xFF161920.toInt() else 0xFF1E232B.toInt()
+                baseBot = if (isCard) 0xFF1B1F27.toInt() else 0xFF252A34.toInt()
                 tr = 0.24f
             }
             val c0 = mixRgb(baseTop, tint, tr)
