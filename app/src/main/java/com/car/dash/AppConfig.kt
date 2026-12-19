@@ -884,7 +884,7 @@ object AppConfig {
         val p = getPalette(ctx)
         val a = (color ushr 24) and 0xFF
         // Neutral surface/container colors -> standard solid baked frosted glass (with Day/Grey/Night + music tint)
-        if (color == p.surface || color == p.surfaceContainer || color == p.background) {
+        if (color == p.surface || color == p.surfaceContainer) {
             return floatingSurfaceBg(ctx, p, effR)
         }
         // Colored / primary / status buttons -> tinted solid baked frosted glass with soft corner specular sheen
