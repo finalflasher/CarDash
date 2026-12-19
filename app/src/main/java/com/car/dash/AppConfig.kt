@@ -26,7 +26,8 @@ import kotlin.math.roundToInt
 enum class ThemeMode(val id: Int, val label: String) {
     AUTO(0, "Auto"),
     DARK(1, "Dark"),
-    LIGHT(2, "Light");
+    LIGHT(2, "Light"),
+    GREY(3, "Grey");
 
     companion object {
         fun fromId(id: Int) = entries.firstOrNull { it.id == id } ?: AUTO
@@ -128,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "5.9.3"
+    const val APP_VERSION = "6.0.0"
     const val CURRENT_CHANGELOG =
         "• Always Highest Music Audio Quality: Removed artificial MP4 bitrate bias so YouTube Music always picks the highest-fidelity stream (256 kbps Opus/AAC when signed in, 160 kbps 48kHz Opus otherwise, non-DRC full dynamic range) across Innertube, Piped, Invidious & NewPipe\n" +
         "• Zero-Stutter Audio During Panel Resize: Deferred heavy WebGL map resize until drag settle, throttled drag relayout, and stopped ExoPlayer track re-selection while playing music\n" +
@@ -652,9 +653,29 @@ object AppConfig {
         walk(root)
     }
 
+    fun isGreyNow(ctx: Context): Boolean = getThemeMode(ctx) == ThemeMode.GREY
+
+    /**
+     * Exact ping-pong cycle: Day -> Grey -> Night -> Grey -> Day
+     */
+    fun cycleDayGreyNight(ctx: Context): ThemeMode {
+        val cur = getThemeMode(ctx)
+        val dir = prefs(ctx).getInt("grey_cycle_dir", 1) // 1 = towards Night, -1 = towards Day
+        val (next, nextDir) = when (cur) {
+            ThemeMode.LIGHT -> ThemeMode.GREY to 1
+            ThemeMode.DARK -> ThemeMode.GREY to -1
+            ThemeMode.GREY -> if (dir >= 0) ThemeMode.DARK to -1 else ThemeMode.LIGHT to 1
+            ThemeMode.AUTO -> if (isNightNow(ctx)) ThemeMode.GREY to -1 else ThemeMode.GREY to 1
+        }
+        prefs(ctx).edit().putInt("grey_cycle_dir", nextDir).apply()
+        setThemeMode(ctx, next)
+        return next
+    }
+
     fun isNightNow(ctx: Context): Boolean {
         return when (getThemeMode(ctx)) {
             ThemeMode.DARK -> true
+            ThemeMode.GREY -> true
             ThemeMode.LIGHT -> false
             ThemeMode.AUTO -> {
                 if (illHeadlightsActive && isHeadlightAutoNightEnabled(ctx)) return true
@@ -671,12 +692,50 @@ object AppConfig {
     }
 
     fun getPalette(ctx: Context): Palette {
+        val grey = isGreyNow(ctx)
         val dark = isNightNow(ctx)
         val cp = getColorPalette(ctx)
         val style = getUiStyle(ctx)
-        val key = (if (dark) 1000 else 0) + style.id * 20 + cp.id
+        val key = (if (grey) 2000 else if (dark) 1000 else 0) + style.id * 20 + cp.id
         cachedPaletteVal?.let { if (cachedPaletteKey == key) return it }
-        val built = if (dark) {
+        val built = if (grey) {
+            val (primary, onPrimary) = when (cp) {
+                ColorPalette.EMERALD_MINT -> 0xFF34D399.toInt() to 0xFF062519.toInt()
+                ColorPalette.SUNSET_AMBER -> 0xFFFBBF24.toInt() to 0xFF261702.toInt()
+                ColorPalette.CRIMSON_GT -> 0xFFF87171.toInt() to 0xFFFFFFFF.toInt()
+                ColorPalette.VIOLET_DUSK -> 0xFFA78BFA.toInt() to 0xFFFFFFFF.toInt()
+                ColorPalette.OCEAN_CYAN -> 0xFF22D3EE.toInt() to 0xFF06232B.toInt()
+                ColorPalette.NEON_ROSE -> 0xFFF472B6.toInt() to 0xFFFFFFFF.toInt()
+                ColorPalette.OLED_MONO -> 0xFFF1F5F9.toInt() to 0xFF0F172A.toInt()
+                else -> 0xFF3B82F6.toInt() to 0xFFFFFFFF.toInt()
+            }
+            val bgRoot = when (style) {
+                UiStyle.MATERIAL_YOU -> blendColors(0xFF222832.toInt(), primary, 0.08f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xFF202731.toInt()
+                else -> 0xFF232933.toInt()
+            }
+            val surface = when (style) {
+                UiStyle.MATERIAL_YOU -> blendColors(0xFF2D3542.toInt(), primary, 0.10f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xCC2C3544.toInt()
+                else -> 0xFF2E3644.toInt()
+            }
+            val surfaceContainer = when (style) {
+                UiStyle.MATERIAL_YOU -> blendColors(0xFF384252.toInt(), primary, 0.12f)
+                UiStyle.IOS_LIQUID_GLASS -> 0xC4394456.toInt()
+                else -> 0xFF3A4454.toInt()
+            }
+            Palette(
+                isDark = true,
+                bgRoot = bgRoot,
+                surface = surface,
+                surfaceContainer = surfaceContainer,
+                primary = primary,
+                onPrimary = onPrimary,
+                textPrimary = 0xFFF8FAFC.toInt(),
+                textSecondary = 0xFFCBD5E1.toInt(),
+                outline = 0x38FFFFFF
+            )
+        } else if (dark) {
             val isOled = (cp == ColorPalette.OLED_MONO)
             val (primary, onPrimary) = when (cp) {
                 ColorPalette.EMERALD_MINT -> 0xFF30D158.toInt() to 0xFF042312.toInt()

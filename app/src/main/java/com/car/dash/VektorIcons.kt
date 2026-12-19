@@ -376,6 +376,11 @@ object VektorIcons {
                     drawShape(cloud)
                 }
 
+                R.drawable.ic_theme_grey -> {
+                    canvas.drawCircle(12f, 12f, 8.5f, stroke)
+                    val half = android.graphics.RectF(3.5f, 3.5f, 20.5f, 20.5f)
+                    canvas.drawArc(half, -90f, 180f, true, fill)
+                }
                 R.drawable.ic_theme_sun -> {
                     drawCircleShape(12f, 12f, 4.2f)
                     for (i in 0 until 8) {

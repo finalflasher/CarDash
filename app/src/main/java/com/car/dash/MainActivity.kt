@@ -233,7 +233,7 @@ class MainActivity : AppCompatActivity() {
             val splash = BootSplashOverlay(this)
             bootSplash = splash
             (rootFrame as? ViewGroup)?.addView(splash, FrameLayout.LayoutParams(-1, -1))
-            handler.postDelayed({ bootSplash?.dismissSmoothly() }, 1150L)
+            handler.postDelayed({ bootSplash?.dismissSmoothly() }, 300L)
         }
 
         // Native No-OBD Topway TS9 Headunit Sensors (12V Voltage, ILL Headlights, ACC, Reverse Duck, Thermal, G-Force)

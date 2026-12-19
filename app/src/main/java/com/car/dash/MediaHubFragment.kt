@@ -373,8 +373,8 @@ class MediaHubFragment : Fragment() {
         synchronized(MediaHubFragment::class.java) {
             if (sharedMediaCache != null) return sharedMediaCache
             return try {
-                val dir = File(ctx.applicationContext.cacheDir, "vektor_media_cache")
-                val evictor = LeastRecentlyUsedCacheEvictor(250L * 1024L * 1024L)
+                val dir = File(ctx.applicationContext.filesDir, "vektor_media_cache").apply { if (!exists()) mkdirs() }
+                val evictor = LeastRecentlyUsedCacheEvictor(600L * 1024L * 1024L)
                 val db = StandaloneDatabaseProvider(ctx.applicationContext)
                 SimpleCache(dir, evictor, db).also { sharedMediaCache = it }
             } catch (_: Exception) {
@@ -639,6 +639,7 @@ class MediaHubFragment : Fragment() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        lifecycleScope.launch(Dispatchers.IO) { getOrCreateMediaCache(ctx.applicationContext) }
         player = ExoPlayer.Builder(ctx)
             .setLoadControl(fastLoadControl)
             .setAudioAttributes(exoAudioAttrs, false)
@@ -5155,10 +5156,10 @@ class MediaHubFragment : Fragment() {
             if (parsedManifest != null) {
                 DashMediaSource.Factory(dsf).createMediaSource(parsedManifest)
             } else {
-                DashMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(resolved.url))
+                DashMediaSource.Factory(dsf).createMediaSource(MediaItem.Builder().setUri(resolved.url).setCustomCacheKey("kino_${entry.id}").build())
             }
         } else {
-            ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(resolved.url))
+            ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.Builder().setUri(resolved.url).setCustomCacheKey("kino_${entry.id}").build())
         }
 
         val qTag = activeVer?.qualityLabel?.ifBlank { null } ?: "HD"
@@ -5214,11 +5215,16 @@ class MediaHubFragment : Fragment() {
             val mediaSource = when {
                 stream.isHls -> HlsMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(stream.videoUrl))
                 !stream.audioUrl.isNullOrBlank() -> {
-                    val vSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(stream.videoUrl))
-                    val aSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(stream.audioUrl))
+                    val vItem = MediaItem.Builder().setUri(stream.videoUrl).setCustomCacheKey("yt_v_${entry.id}_${stream.qualityLabel}").build()
+                    val aItem = MediaItem.Builder().setUri(stream.audioUrl).setCustomCacheKey("yt_a_${entry.id}").build()
+                    val vSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(vItem)
+                    val aSrc = ProgressiveMediaSource.Factory(dsf).createMediaSource(aItem)
                     MergingMediaSource(vSrc, aSrc)
                 }
-                else -> ProgressiveMediaSource.Factory(dsf).createMediaSource(MediaItem.fromUri(stream.videoUrl))
+                else -> {
+                    val mItem = MediaItem.Builder().setUri(stream.videoUrl).setCustomCacheKey("yt_m_${entry.id}_${entry.sourceType.name}").build()
+                    ProgressiveMediaSource.Factory(dsf).createMediaSource(mItem)
+                }
             }
 
             currentPlayingUrl = entry.url
@@ -5886,7 +5892,7 @@ class MediaHubFragment : Fragment() {
             scope.launch(Dispatchers.IO) {
                 var bmp: Bitmap? = null
                 try {
-                    val thumbDir = java.io.File(appCtx.cacheDir, "vektor_thumbs").apply { if (!exists()) mkdirs() }
+                    val thumbDir = java.io.File(appCtx.filesDir, "vektor_thumbs").apply { if (!exists()) mkdirs() }
                     val keyHash = java.security.MessageDigest.getInstance("SHA-256")
                         .digest(url.toByteArray())
                         .joinToString("") { "%02x".format(it) }

@@ -1017,13 +1017,21 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         btnThemeToggle = makeIconBtn(
             ctx,
-            if (AppConfig.isNightNow(ctx)) R.drawable.ic_theme_moon else R.drawable.ic_theme_sun,
-            "Toggle Day/Night Theme"
+            when {
+                AppConfig.isGreyNow(ctx) -> R.drawable.ic_theme_grey
+                AppConfig.isNightNow(ctx) -> R.drawable.ic_theme_moon
+                else -> R.drawable.ic_theme_sun
+            },
+            "Cycle Day / Grey / Night Theme"
         ) {
-            val nextMode = if (AppConfig.isNightNow(ctx)) ThemeMode.LIGHT else ThemeMode.DARK
-            AppConfig.setThemeMode(ctx, nextMode)
+            val nextMode = AppConfig.cycleDayGreyNight(ctx)
             (activity as? MainActivity)?.applyGlobalAppearance(rebuildSettings = true)
-            Toast.makeText(ctx, if (nextMode == ThemeMode.LIGHT) "Day Theme" else "Night Theme", Toast.LENGTH_SHORT).show()
+            val lbl = when (nextMode) {
+                ThemeMode.LIGHT -> "Day Mode"
+                ThemeMode.GREY -> "Grey Mode"
+                else -> "Night Mode"
+            }
+            Toast.makeText(ctx, lbl, Toast.LENGTH_SHORT).show()
         }
 
         btnWeather = makeIconBtn(ctx, R.drawable.ic_weather, "Live Weather & 7-Day Forecast") {
@@ -2218,6 +2226,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun loadOpenFreeMapHtml(wv: WebView) {
         val ctx = requireContext()
+        val grey = AppConfig.isGreyNow(ctx)
         val dark = AppConfig.isNightNow(ctx)
         val trafficOn = AppConfig.isTrafficLayerEnabled(ctx)
         val perfMode = AppConfig.isMapPerformanceMode(ctx)
@@ -2242,7 +2251,8 @@ class OsmMapFragment : Fragment(), LocationListener {
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
               <style>
-                html,body,#map,#canvas2d{margin:0;padding:0;width:100%;height:100%;background:${if (dark) "#0b0f17" else "#e2e8f0"};overflow:hidden;touch-action:none;}
+                html,body,#map,#canvas2d{margin:0;padding:0;width:100%;height:100%;background:${if (grey) "#232a35" else if (dark) "#0b0f17" else "#e2e8f0"};overflow:hidden;touch-action:none;}
+                #map.grey-mode{filter:brightness(1.36) contrast(0.86) saturate(0.76);}
                 #canvas2d{position:fixed;left:0;top:0;display:none;z-index:2;}
                 .maplibregl-ctrl-attrib,.maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left,.maplibregl-ctrl-logo{display:none!important;visibility:hidden!important;pointer-events:none!important;}
               </style>
@@ -2820,6 +2830,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                 window.__bootMapLibre = function() {
                 if (typeof maplibregl === 'undefined') { window.__startZeroWebGl2D(); return; }
                 let currentDarkStyle = $dark;
+                let currentGreyMode = $grey;
+                try {
+                  const mapElInit = document.getElementById('map');
+                  if (mapElInit) mapElInit.classList.toggle('grey-mode', currentGreyMode);
+                } catch (e) {}
                 let perfMode2D = $perfMode;
                 let carHeadlightBeam = ${AppConfig.getEffectiveHeadlightBeam(ctx)};
                 const map = new maplibregl.Map({
@@ -3551,6 +3566,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 let areaSelectLock = false;
                 function bringCustomLayersToTop() {
                   try {
+                    if (map.getLayer('vektor-route-glow')) map.moveLayer('vektor-route-glow');
                     if (map.getLayer('vektor-route-casing')) map.moveLayer('vektor-route-casing');
                     if (map.getLayer('vektor-route-line')) map.moveLayer('vektor-route-line');
                     if (map.getLayer('vektor-speedcams-circle')) map.moveLayer('vektor-speedcams-circle');
@@ -3647,6 +3663,20 @@ class OsmMapFragment : Fragment(), LocationListener {
                     } else {
                       map.getSource('vektor-route').setData(pendingRouteGeoJson);
                     }
+                    if (!map.getLayer('vektor-route-glow')) {
+                      map.addLayer({
+                        id: 'vektor-route-glow',
+                        type: 'line',
+                        source: 'vektor-route',
+                        layout: { 'line-join': 'round', 'line-cap': 'round' },
+                        paint: {
+                          'line-color': '#38BDF8',
+                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 16, 13, 24, 17, 32],
+                          'line-blur': 6,
+                          'line-opacity': currentDarkStyle ? 0.42 : 0.28
+                        }
+                      });
+                    }
                     if (!map.getLayer('vektor-route-casing')) {
                       map.addLayer({
                         id: 'vektor-route-casing',
@@ -3654,9 +3684,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                         source: 'vektor-route',
                         layout: { 'line-join': 'round', 'line-cap': 'round' },
                         paint: {
-                          'line-color': currentDarkStyle ? '#0f172a' : '#ffffff',
-                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 6.4, 13, 10.2, 17, 13.8],
-                          'line-opacity': 0.95
+                          'line-color': currentDarkStyle ? '#FFFFFF' : '#0F172A',
+                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 10.5, 13, 16.0, 17, 21.5],
+                          'line-opacity': 0.96
                         }
                       });
                     }
@@ -3667,8 +3697,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                         source: 'vektor-route',
                         layout: { 'line-join': 'round', 'line-cap': 'round' },
                         paint: {
-                          'line-color': ['coalesce', ['get', 'color'], '#1A73E8'],
-                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 4.2, 13, 7.2, 17, 9.8]
+                          'line-color': ['coalesce', ['get', 'color'], '#2563EB'],
+                          'line-width': ['interpolate', ['linear'], ['zoom'], 8, 7.2, 13, 11.4, 17, 15.6]
                         }
                       });
                     }
@@ -3840,15 +3870,23 @@ class OsmMapFragment : Fragment(), LocationListener {
                   map.triggerRepaint();
                 };
 
-                window.setMapDarkTheme = function(isDark) {
+                window.setMapDarkTheme = function(isDark, isGrey) {
                   const wantDark = !!isDark;
-                  if (wantDark === currentDarkStyle) return;
-                  currentDarkStyle = wantDark;
-                  const bg = wantDark ? '#0b0f17' : '#e2e8f0';
+                  const wantGrey = !!isGrey;
+                  currentGreyMode = wantGrey;
+                  const bg = wantGrey ? '#232a35' : (wantDark ? '#0b0f17' : '#e2e8f0');
                   document.documentElement.style.background = bg;
                   document.body.style.background = bg;
                   const el = document.getElementById('map');
-                  if (el) el.style.background = bg;
+                  if (el) {
+                    el.style.background = bg;
+                    el.classList.toggle('grey-mode', wantGrey);
+                  }
+                  if (wantDark === currentDarkStyle) {
+                    try { map.triggerRepaint(); } catch (e) {}
+                    return;
+                  }
+                  currentDarkStyle = wantDark;
                   const nextUrl = wantDark
                     ? 'https://tiles.openfreemap.org/styles/dark'
                     : 'https://tiles.openfreemap.org/styles/liberty';
@@ -3897,11 +3935,16 @@ class OsmMapFragment : Fragment(), LocationListener {
                   } catch (err) {}
                 });
 
-                const NORMAL_TRAFFIC_OPACITY = ['interpolate', ['linear'], ['zoom'], 8, 0.22, 11, 0.34, 13.5, 0.56, 16, 0.78];
+                const NORMAL_TRAFFIC_OPACITY = ['interpolate', ['linear'], ['zoom'], 8, 0.20, 11, 0.32, 13.5, 0.50, 16, 0.72];
+                const NAV_DIM_TRAFFIC_OPACITY = ['interpolate', ['linear'], ['zoom'], 8, 0.10, 13, 0.18, 16, 0.26];
+                function hasActiveRouteNow() {
+                  return !!(pendingRouteGeoJson && pendingRouteGeoJson.features && pendingRouteGeoJson.features.length > 0);
+                }
                 function applyTrafficOpacity(overview) {
                   try {
                     if (map.getLayer('google-traffic-layer')) {
-                      map.setPaintProperty('google-traffic-layer', 'raster-opacity', overview ? 0.18 : NORMAL_TRAFFIC_OPACITY);
+                      const op = overview ? 0.10 : (hasActiveRouteNow() ? NAV_DIM_TRAFFIC_OPACITY : NORMAL_TRAFFIC_OPACITY);
+                      map.setPaintProperty('google-traffic-layer', 'raster-opacity', op);
                     }
                   } catch (e) {}
                 }
@@ -3935,7 +3978,12 @@ class OsmMapFragment : Fragment(), LocationListener {
                 window.setTrafficRoute = function(geojsonObj) {
                   pendingRouteGeoJson = geojsonObj || { type: 'FeatureCollection', features: [] };
                   const src = map.getSource('vektor-route');
-                  if (src) src.setData(pendingRouteGeoJson);
+                  if (src) {
+                    src.setData(pendingRouteGeoJson);
+                  } else {
+                    attachCustomLayers();
+                  }
+                  applyTrafficOpacity(isOverviewLock);
                   bringCustomLayersToTop();
                   map.triggerRepaint();
                 };
@@ -3955,29 +4003,42 @@ class OsmMapFragment : Fragment(), LocationListener {
                 window.showRouteOverview = function(minLon, minLat, maxLon, maxLat, bottomFrac, topFrac) {
                   isOverviewLock = true;
                   userExploring = true;
-                  applyTrafficOpacity(true);
+                  if (interpRafId) { cancelAnimationFrame(interpRafId); interpRafId = 0; }
                   if (relockTimer) clearTimeout(relockTimer);
                   try {
-                    // CRITICAL: Clear persistent 28% chase-camera top padding first so fitBounds centers dead-middle in the empty area!
+                    const rSrc = map.getSource('vektor-route');
+                    if (rSrc && pendingRouteGeoJson) rSrc.setData(pendingRouteGeoJson);
+                    else attachCustomLayers();
+                  } catch (e) {}
+                  applyTrafficOpacity(true);
+                  bringCustomLayersToTop();
+                  try {
                     try { map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 }); } catch (e) {}
                     const spanLon = Math.max(Math.abs(maxLon - minLon), 0.003);
                     const spanLat = Math.max(Math.abs(maxLat - minLat), 0.003);
-                    const padLon = spanLon * 0.025;
-                    const padLat = spanLat * 0.025;
+                    const padLon = spanLon * 0.08;
+                    const padLat = spanLat * 0.08;
                     const vh = window.innerHeight || 720;
-                    const tPad = (typeof topFrac === 'number' && topFrac > 0 && topFrac < 0.40)
+                    const tRaw = (typeof topFrac === 'number' && topFrac > 0 && topFrac < 0.36)
                       ? Math.round(vh * topFrac) + 18
                       : 78;
-                    const bRaw = (typeof bottomFrac === 'number' && bottomFrac > 0.04 && bottomFrac < 0.82)
+                    const tPad = Math.min(tRaw, Math.round(vh * 0.26));
+                    const bRaw = (typeof bottomFrac === 'number' && bottomFrac > 0.04 && bottomFrac < 0.72)
                       ? Math.round(vh * bottomFrac) + 18
-                      : Math.round(vh * 0.54);
-                    const bPad = Math.min(bRaw, Math.max(48, vh - tPad - 76));
+                      : Math.round(vh * 0.34);
+                    const bPad = Math.min(bRaw, Math.max(54, Math.round(vh * 0.38)));
                     map.fitBounds(
                       [[minLon - padLon, minLat - padLat], [maxLon + padLon, maxLat + padLat]],
-                      { padding: { top: tPad, bottom: bPad, left: 26, right: 44 }, pitch: 0, bearing: 0, maxZoom: 16.5, duration: 550 }
+                      { padding: { top: tPad, bottom: bPad, left: 42, right: 64 }, pitch: 0, bearing: 0, maxZoom: 16.0, duration: 520 }
                     );
+                    setTimeout(function() {
+                      if (isOverviewLock) {
+                        bringCustomLayersToTop();
+                        try { map.triggerRepaint(); } catch (e) {}
+                      }
+                    }, 560);
                   } catch (e) {
-                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 550 });
+                    map.easeTo({ center: [lastLon, lastLat], zoom: 12.5, pitch: 0, bearing: 0, duration: 520 });
                   }
                   map.triggerRepaint();
                 };
@@ -7316,9 +7377,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         val tf = AppConfig.getTypeface(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
 
+        val grey = AppConfig.isGreyNow(ctx)
         val dark = AppConfig.isNightNow(ctx)
         if (::btnThemeToggle.isInitialized) {
-            VektorIcons.set(btnThemeToggle, if (dark) R.drawable.ic_theme_moon else R.drawable.ic_theme_sun)
+            val themeIcon = when {
+                grey -> R.drawable.ic_theme_grey
+                dark -> R.drawable.ic_theme_moon
+                else -> R.drawable.ic_theme_sun
+            }
+            VektorIcons.set(btnThemeToggle, themeIcon)
             btnThemeToggle.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
             btnThemeToggle.setColorFilter(p.textPrimary)
         }
@@ -7332,7 +7399,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val pushRouteAfterTheme = if (lastTrafficRouteGeoJson.isNotBlank()) {
             "window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);"
         } else ""
-        webMapView?.evaluateJavascript(pushRouteAfterTheme + "window.setMapDarkTheme && window.setMapDarkTheme($dark);", null)
+        webMapView?.evaluateJavascript(pushRouteAfterTheme + "window.setMapDarkTheme && window.setMapDarkTheme($dark, $grey);", null)
 
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
