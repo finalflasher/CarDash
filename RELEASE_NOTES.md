@@ -1,5 +1,6 @@
-## Vektor v3.9.2 — Always-Highest Music Audio Quality, Zero-Stutter Resize & Speed Engine
+## Vektor v6.11.0 — Apple Liquid Frosted Glass Cockpit & Inline Frosted Back Pill
 
-- **Always Highest Music Audio Quality**: Removed the legacy MP4 scoring bias across Innertube, Piped, Invidious, and NewPipe so music always locks onto the highest-fidelity audio stream (`256 kbps` Opus/AAC when available, `160 kbps 48kHz Opus` over `128 kbps AAC`, avoiding loudness-compressed DRC tracks), prioritizes `ANDROID_MUSIC` & `ANDROID_VR` for music, and removes all ExoPlayer audio bitrate ceilings.
-- **Zero-Stutter Music While Resizing Panels**: Deferred heavy MapLibre WebGL `map.resize()` until drag settle, throttled live divider drag to 30fps, and prevented ExoPlayer `trackSelectionParameters` resets during audio-only music playback.
-- **Hardened Audio Pipeline & App-Wide Speed Engine**: Tuned Media3 buffer (`15s–50s` + `5s` back-buffer) + `WAKE_MODE_NETWORK` + `largeHeap`, added in-memory caches for `Typeface`, `Palette`, UI scales, and 60s DNS TTL, added 2-pass `BitmapFactory` `inSampleSize` thumbnail downsampling + URL deduplication, and throttled GPS/Map WebView IPC overhead.
+- **Apple Liquid Frosted Glass Cockpit Redesign**: Upgraded speedometer cluster overlay with frosted glass surfaces and Day/Grey/Night harmony.
+- **Inline Frosted Back Pill**: Replaced media filter chips with an inline frosted glass "← Back" pill inside Downloads & Playlists.
+- **Ola Maps Vector Tiles & Cache**: Day & Grey/Night vector tiles with RAM/Disk tile cache.
+- **Music & Driving UX**: Official tracks priority, vocal-synced LRC lyrics, 2x Music header buttons, auto-minimize on chip tap, driving gestures, and TTS volume ducking.
