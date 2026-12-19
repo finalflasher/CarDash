@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.6.1"
+    const val APP_VERSION = "6.7.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -913,12 +913,17 @@ object AppConfig {
     }
 
     // Baked-in Liquid Frosted Glass (soft top-left & bottom-right specular edge glow, Day/Grey/Night + album-art tint, 0ms blur cost!)
+    // Shared GPU Shader Pool: zero-allocation shader reuse across identical-size frosted buttons/cards
+    private val frostedShaderPool = android.util.LruCache<Long, Pair<android.graphics.Shader, android.graphics.Shader>>(72)
+
     private class FrostedGlassDrawable(
         private val isDark: Boolean,
         private val isGrey: Boolean,
         private val radiusPx: Float,
         private val rimWidthPx: Float,
-        private val isCard: Boolean = false
+        private val isCard: Boolean = false,
+        private val forcedAccentColor: Int = 0,
+        private val rimOnly: Boolean = false
     ) : Drawable() {
         private val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.FILL
@@ -944,11 +949,24 @@ object AppConfig {
         }
 
         private fun ensureShaders(w: Int, h: Int, tint: Int) {
-            if (w == cachedW && h == cachedH && tint == cachedTint) return
-            cachedW = w; cachedH = h; cachedTint = tint
+            val effTint = if (forcedAccentColor != 0) forcedAccentColor else tint
+            if (w == cachedW && h == cachedH && effTint == cachedTint) return
+            cachedW = w; cachedH = h; cachedTint = effTint
+            val modeBits = (if (isDark) 1 else 0) or (if (isGrey) 2 else 0) or (if (isCard) 4 else 0) or (if (forcedAccentColor != 0) 8 else 0) or (if (rimOnly) 16 else 0)
+            val poolKey = ((w.toLong() and 0xFFF) shl 44) or ((h.toLong() and 0xFFF) shl 32) or ((modeBits.toLong() and 0x1F) shl 24) or (effTint.toLong() and 0xFFFFFF)
+            val hit = frostedShaderPool.get(poolKey)
+            if (hit != null) {
+                fillPaint.shader = hit.first
+                rimPaint.shader = hit.second
+                return
+            }
             val baseTop: Int; val baseMid: Int; val baseBot: Int; val tr: Float
-            // 100% solid opaque baked-in frosted glass (zero transparency, zero background bleed-through)
-            if (!isDark) {
+            if (forcedAccentColor != 0) {
+                baseTop = mixRgb(forcedAccentColor, 0xFFFFFFFF.toInt(), 0.16f)
+                baseMid = forcedAccentColor
+                baseBot = mixRgb(forcedAccentColor, 0xFF000000.toInt(), 0.14f)
+                tr = 0f
+            } else if (!isDark) {
                 baseTop = 0xFFF4F6FA.toInt(); baseMid = 0xFFE8EEF5.toInt(); baseBot = 0xFFE2E8F0.toInt(); tr = 0.15f
             } else if (isGrey) {
                 baseTop = if (isCard) 0xFF454B54.toInt() else 0xFF5E646E.toInt()
@@ -961,30 +979,35 @@ object AppConfig {
                 baseBot = if (isCard) 0xFF1B1F27.toInt() else 0xFF252A34.toInt()
                 tr = 0.24f
             }
-            val c0 = mixRgb(baseTop, tint, tr)
-            val c1 = mixRgb(baseMid, tint, tr * 0.85f)
-            val c2 = mixRgb(baseBot, tint, tr * 1.05f)
-            fillPaint.shader = android.graphics.LinearGradient(
+            val c0 = mixRgb(baseTop, effTint, tr)
+            val c1 = mixRgb(baseMid, effTint, tr * 0.85f)
+            val c2 = mixRgb(baseBot, effTint, tr * 1.05f)
+            val fShader = android.graphics.LinearGradient(
                 0f, 0f, w.toFloat(), h.toFloat(),
                 intArrayOf(c0, c1, c2), floatArrayOf(0f, 0.52f, 1f),
                 android.graphics.Shader.TileMode.CLAMP
             )
-            // Baked-in liquid glass specular glow concentrated at top-left & bottom-right corners
             val hi = when {
+                rimOnly -> 0x88FFFFFF.toInt()
+                forcedAccentColor != 0 -> 0xA8FFFFFF.toInt()
                 !isDark -> 0xD4FFFFFF.toInt()
                 isGrey -> 0x98FFFFFF.toInt()
                 else -> 0x76FFFFFF.toInt()
             }
             val lo = when {
+                rimOnly -> 0x0AFFFFFF
                 !isDark -> 0x24FFFFFF
                 isGrey -> 0x16FFFFFF
                 else -> 0x10FFFFFF
             }
-            rimPaint.shader = android.graphics.SweepGradient(
+            val rShader = android.graphics.SweepGradient(
                 w * 0.5f, h * 0.5f,
                 intArrayOf(lo, hi, lo, lo, hi, lo),
                 floatArrayOf(0.0f, 0.13f, 0.34f, 0.50f, 0.63f, 1.0f)
             )
+            frostedShaderPool.put(poolKey, fShader to rShader)
+            fillPaint.shader = fShader
+            rimPaint.shader = rShader
         }
 
         override fun draw(canvas: android.graphics.Canvas) {
@@ -994,15 +1017,31 @@ object AppConfig {
             ensureShaders(w, h, activeMusicTintColor)
             val r = minOf(radiusPx, minOf(w, h) * 0.5f)
             rectF.set(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
-            canvas.drawRoundRect(rectF, r, r, fillPaint)
+            if (!rimOnly) canvas.drawRoundRect(rectF, r, r, fillPaint)
             val inset = rimWidthPx * 0.55f
             rectF.inset(inset, inset)
             canvas.drawRoundRect(rectF, (r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f), rimPaint)
         }
         override fun setAlpha(alpha: Int) { fillPaint.alpha = alpha; rimPaint.alpha = alpha }
         override fun setColorFilter(cf: android.graphics.ColorFilter?) { fillPaint.colorFilter = cf }
-        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = if (rimOnly) android.graphics.PixelFormat.TRANSLUCENT else android.graphics.PixelFormat.OPAQUE
     }
+
+    fun tintedFrostedBg(ctx: Context, accentColor: Int, radiusDp: Int = 999): Drawable = FrostedGlassDrawable(
+        isDark = true,
+        isGrey = false,
+        radiusPx = if (radiusDp >= 500) 999f else dp(ctx, effectiveRadiusDp(ctx, radiusDp), applyUiScale = false).toFloat(),
+        rimWidthPx = dp(ctx, 1, false).toFloat().coerceAtLeast(1.4f),
+        forcedAccentColor = accentColor
+    )
+
+    fun posterGlassRimDrawable(ctx: Context, radiusDp: Int = 14): Drawable = FrostedGlassDrawable(
+        isDark = true,
+        isGrey = false,
+        radiusPx = dp(ctx, radiusDp, applyUiScale = false).toFloat(),
+        rimWidthPx = dp(ctx, 1, false).toFloat().coerceAtLeast(1.3f),
+        rimOnly = true
+    )
 
     fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 999): Drawable {
         val style = getUiStyle(ctx)

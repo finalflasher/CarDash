@@ -1400,11 +1400,12 @@ class MediaHubFragment : Fragment() {
             layoutManager = LinearLayoutManager(ctx)
             adapter = listAdapter
             setHasFixedSize(true)
-            setItemViewCacheSize(30)
+            setItemViewCacheSize(40)
+            overScrollMode = View.OVER_SCROLL_NEVER
             isNestedScrollingEnabled = false
             itemAnimator = null
-            recycledViewPool.setMaxRecycledViews(0, 36)
-            recycledViewPool.setMaxRecycledViews(1, 24)
+            recycledViewPool.setMaxRecycledViews(0, 48)
+            recycledViewPool.setMaxRecycledViews(1, 32)
         }
 
         driveFitBox = LinearLayout(ctx).apply {
@@ -5954,6 +5955,7 @@ class MediaHubFragment : Fragment() {
                 val m = AppConfig.dp(ctx, 5, false)
                 val card = FrameLayout(parent.context).apply {
                     clipToOutline = true
+                    foreground = AppConfig.posterGlassRimDrawable(ctx, 14)
                     layoutParams = RecyclerView.LayoutParams(-1, AppConfig.dp(ctx, 174, false)).apply {
                         setMargins(m, m, m, m)
                     }
@@ -5964,7 +5966,7 @@ class MediaHubFragment : Fragment() {
                 val scrim = View(parent.context).apply {
                     background = GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
-                        intArrayOf(0x18000000, 0x22000000, 0xE6070B14.toInt())
+                        intArrayOf(0x0E000000, 0x1E0D1118, 0xEB0B0F17.toInt())
                     )
                 }
                 val badgeTv = TextView(parent.context).apply {

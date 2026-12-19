@@ -5013,12 +5013,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         val label = customOriginName?.takeIf { it.isNotBlank() } ?: "Current Location (GPS)"
         btnOriginPill.text = "● From: $label"
         btnOriginPill.setTextColor(p.textPrimary)
-        val pillFill = if (customOriginPt != null) p.surface else p.surfaceContainer
-        val pillStroke = if (customOriginPt != null) p.primary else p.outline
-        btnOriginPill.background = AppConfig.roundedBg(ctx, pillFill, 14, pillStroke)
+        btnOriginPill.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         if (::btnSwapOriginDest.isInitialized) {
             btnSwapOriginDest.setTextColor(p.textPrimary)
-            btnSwapOriginDest.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
+            btnSwapOriginDest.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
         }
     }
 
@@ -7754,9 +7752,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewTitle.typeface = tfBold
         previewMeta.setTextColor(p.textSecondary)
         previewMeta.textSize = AppConfig.sp(ctx, 12.5f)
-        btnStartNav.background = AppConfig.roundedBg(ctx, 0xFF16A34A.toInt(), 999)
+        btnStartNav.background = AppConfig.tintedFrostedBg(ctx, 0xFF16A34A.toInt(), 999)
         btnStartNav.typeface = tfBold
-        btnClosePreview.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
+        btnClosePreview.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         btnClosePreview.setTextColor(p.textPrimary)
 
         searchInput.setTextColor(p.textPrimary)

@@ -612,6 +612,70 @@ object VektorIcons {
                     drawCircleShape(16.3f, 15f, 2.3f)
                 }
 
+                R.drawable.ic_shuffle -> {
+                    val p1 = Path().apply {
+                        moveTo(4f, 7f); lineTo(8.5f, 7f); lineTo(15.5f, 17f); lineTo(20f, 17f)
+                    }
+                    val p2 = Path().apply {
+                        moveTo(4f, 17f); lineTo(8.5f, 17f); lineTo(15.5f, 7f); lineTo(20f, 7f)
+                    }
+                    canvas.drawPath(p1, strokePaint)
+                    canvas.drawPath(p2, strokePaint)
+                    // Arrowheads
+                    val a1 = Path().apply { moveTo(17.2f, 4.5f); lineTo(20f, 7f); lineTo(17.2f, 9.5f) }
+                    val a2 = Path().apply { moveTo(17.2f, 14.5f); lineTo(20f, 17f); lineTo(17.2f, 19.5f) }
+                    canvas.drawPath(a1, strokePaint)
+                    canvas.drawPath(a2, strokePaint)
+                }
+
+                R.drawable.ic_lyrics -> {
+                    // Clean synced-lyrics text lines + small note dot
+                    canvas.drawLine(4.5f, 6.5f, 19.5f, 6.5f, strokePaint)
+                    canvas.drawLine(4.5f, 11.5f, 16.5f, 11.5f, strokePaint)
+                    canvas.drawLine(4.5f, 16.5f, 12.5f, 16.5f, strokePaint)
+                    drawCircleShape(17.5f, 16.5f, 2.1f)
+                }
+
+                R.drawable.ic_thumb_up -> {
+                    val cuff = Path().apply {
+                        moveTo(4.5f, 10.5f); lineTo(7.8f, 10.5f); lineTo(7.8f, 19.5f); lineTo(4.5f, 19.5f); close()
+                    }
+                    val hand = Path().apply {
+                        moveTo(8.5f, 10.5f)
+                        lineTo(12.2f, 4.5f)
+                        quadTo(14.6f, 4.5f, 14.2f, 7.6f)
+                        lineTo(13.6f, 10f)
+                        lineTo(18.2f, 10f)
+                        quadTo(20f, 10f, 19.6f, 12.2f)
+                        lineTo(18.5f, 17.8f)
+                        quadTo(18.1f, 19.5f, 16.2f, 19.5f)
+                        lineTo(8.5f, 19.5f)
+                        close()
+                    }
+                    drawShape(cuff)
+                    drawShape(hand)
+                }
+
+                R.drawable.ic_thumb_down -> {
+                    val cuff = Path().apply {
+                        moveTo(19.5f, 13.5f); lineTo(16.2f, 13.5f); lineTo(16.2f, 4.5f); lineTo(19.5f, 4.5f); close()
+                    }
+                    val hand = Path().apply {
+                        moveTo(15.5f, 13.5f)
+                        lineTo(11.8f, 19.5f)
+                        quadTo(9.4f, 19.5f, 9.8f, 16.4f)
+                        lineTo(10.4f, 14f)
+                        lineTo(5.8f, 14f)
+                        quadTo(4f, 14f, 4.4f, 11.8f)
+                        lineTo(5.5f, 6.2f)
+                        quadTo(5.9f, 4.5f, 7.8f, 4.5f)
+                        lineTo(15.5f, 4.5f)
+                        close()
+                    }
+                    drawShape(cuff)
+                    drawShape(hand)
+                }
+
                 else -> {
                     drawCircleShape(12f, 12f, 6f)
                 }

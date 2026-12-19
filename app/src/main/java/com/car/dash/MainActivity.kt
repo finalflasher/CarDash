@@ -229,14 +229,8 @@ class MainActivity : AppCompatActivity() {
         applySplitState()
         applyGlobalAppearance()
 
-        // Minimal cool cold-boot animation (once per process start, never on Home/RAM resume)
-        if (savedInstanceState == null && !coldBootPlayed) {
-            coldBootPlayed = true
-            val splash = BootSplashOverlay(this)
-            bootSplash = splash
-            (rootFrame as? ViewGroup)?.addView(splash, FrameLayout.LayoutParams(-1, -1))
-            handler.postDelayed({ bootSplash?.dismissSmoothly() }, 160L)
-        }
+        // Zero-delay instant cold boot (car silhouette splash removed for fastest startup)
+        coldBootPlayed = true
 
         // Native No-OBD Topway TS9 Headunit Sensors (12V Voltage, ILL Headlights, ACC, Reverse Duck, Thermal, G-Force)
         headunitSensors = HeadunitSensors(
@@ -925,12 +919,12 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
             setTextColor(p.primary)
             typeface = tfBold
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
-            setPadding(10, 4, 10, 4)
+            background = AppConfig.floatingSurfaceBg(ctx, p, 999)
+            setPadding(12, 4, 12, 4)
         }
         val btnClose = ImageButton(ctx).apply {
             VektorIcons.set(this, R.drawable.ic_close)
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12)
+            background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             setColorFilter(p.textPrimary)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setOnClickListener { closeSettingsPanel() }
@@ -963,7 +957,7 @@ class MainActivity : AppCompatActivity() {
         fun addCard(parent: LinearLayout, title: String? = null): LinearLayout {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = AppConfig.roundedBg(ctx, p.surfaceContainer, 16, p.outline)
+                background = AppConfig.surfaceBg(ctx, p, 16)
                 val cp = AppConfig.dp(ctx, 12, false)
                 setPadding(cp, cp, cp, cp)
             }
@@ -1141,7 +1135,7 @@ class MainActivity : AppCompatActivity() {
                 val cur = AppConfig.getHeadlightBeamMode(ctx)
                 hlBtns.forEach { (m, btn) ->
                     val sel = m == cur
-                    btn.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12, if (sel) 0 else p.outline)
+                    btn.background = if (sel) AppConfig.roundedBg(ctx, p.primary, 12) else AppConfig.floatingSurfaceBg(ctx, p, 12)
                     btn.setTextColor(if (sel) p.onPrimary else p.textPrimary)
                 }
             }
@@ -1193,7 +1187,7 @@ class MainActivity : AppCompatActivity() {
                 text = "Clear"
                 isAllCaps = false
                 typeface = tfBold
-                background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+                background = AppConfig.floatingSurfaceBg(ctx, p, 12)
                 setTextColor(p.textPrimary)
                 setOnClickListener {
                     OfflineMapManager.clearAllOfflineMaps(ctx)
@@ -1286,7 +1280,7 @@ class MainActivity : AppCompatActivity() {
                     text = lbl
                     isAllCaps = false
                     typeface = tfBold
-                    background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12, if (sel) 0 else p.outline)
+                    background = if (sel) AppConfig.roundedBg(ctx, p.primary, 12) else AppConfig.floatingSurfaceBg(ctx, p, 12)
                     setTextColor(if (sel) p.onPrimary else p.textPrimary)
                     setOnClickListener {
                         AppConfig.setAutoGalaStrength(ctx, idx)
@@ -1529,12 +1523,7 @@ class MainActivity : AppCompatActivity() {
                     val sel = st == curStyle
                     val tile = LinearLayout(ctx).apply {
                         orientation = LinearLayout.VERTICAL
-                        background = AppConfig.roundedBg(
-                            ctx,
-                            if (sel) p.primary else p.surface,
-                            12,
-                            if (sel) 0 else p.outline
-                        )
+                        background = if (sel) AppConfig.roundedBg(ctx, p.primary, 12) else AppConfig.floatingSurfaceBg(ctx, p, 12)
                         val padH = AppConfig.dp(ctx, 10, false)
                         val padV = AppConfig.dp(ctx, 8, false)
                         setPadding(padH, padV, padH, padV)
@@ -1578,12 +1567,7 @@ class MainActivity : AppCompatActivity() {
                     val tile = LinearLayout(ctx).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        background = AppConfig.roundedBg(
-                            ctx,
-                            if (sel) p.primary else p.surface,
-                            12,
-                            if (sel) 0 else p.outline
-                        )
+                        background = if (sel) AppConfig.roundedBg(ctx, p.primary, 12) else AppConfig.floatingSurfaceBg(ctx, p, 12)
                         val padH = AppConfig.dp(ctx, 9, false)
                         val padV = AppConfig.dp(ctx, 8, false)
                         setPadding(padH, padV, padH, padV)
