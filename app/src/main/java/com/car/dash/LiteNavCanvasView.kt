@@ -122,7 +122,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             postInvalidateOnAnimation()
         }
 
-        val p = AppConfig.palette(ctx)
+        val p = AppConfig.getPalette(ctx)
         val isDark = p.isDark
         val isGrey = AppConfig.isGreyNow(ctx)
 
@@ -299,7 +299,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         // Subtle "⚡ LITE 60 FPS" badge in top-right below status area (when no route)
         if (pts.isEmpty()) {
             textPaint.textSize = 11f * dp1
-            textPaint.color = if (isDark) 0x6694A3B8 else 0x88475569
+            textPaint.color = if (isDark) 0x6694A3B8.toInt() else 0x88475569.toInt()
             val headingStr = when (((dispBearing + 22.5f) % 360f).toInt() / 45) {
                 0 -> "N"
                 1 -> "NE"

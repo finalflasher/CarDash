@@ -278,7 +278,7 @@ class SpeedometerClusterOverlay(
     }
 
     private fun frostedGlassBg(radiusDp: Int = 999): android.graphics.drawable.Drawable {
-        val darkP = AppConfig.palette(ctx).copy(isDark = true)
+        val darkP = AppConfig.getPalette(ctx).copy(isDark = true)
         return AppConfig.floatingSurfaceBg(ctx, darkP, radiusDp)
     }
 
