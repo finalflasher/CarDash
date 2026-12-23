@@ -70,22 +70,7 @@ class GlCar3DView(
         }
         renderer = CarGlRenderer(context.applicationContext)
         setRenderer(renderer)
-        renderMode = RENDERMODE_WHEN_DIRTY
-        updateRenderMode()
-    }
-
-    private fun needsContinuousRender(): Boolean {
-        return isDragging || abs(yawVel) > 0.04f || autoRotateEnabled || speedKmh > 0.3f
-    }
-
-    private fun updateRenderMode() {
-        val want = if (needsContinuousRender()) RENDERMODE_CONTINUOUSLY else RENDERMODE_WHEN_DIRTY
-        if (renderMode != want) {
-            renderMode = want
-        }
-        if (want == RENDERMODE_WHEN_DIRTY) {
-            requestRender()
-        }
+        renderMode = RENDERMODE_CONTINUOUSLY
     }
 
     fun syncState(
@@ -108,13 +93,11 @@ class GlCar3DView(
         exhaustSmokeEnabled = exhaustSmoke
         beamOffset = beamHeightOffset
         isDarkTheme = darkTheme
-        updateRenderMode()
     }
 
     fun resetAngle() {
         yawDeg = 28f
         yawVel = 0f
-        updateRenderMode()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -126,7 +109,6 @@ class GlCar3DView(
                 downTouchX = event.x
                 totalDragDist = 0f
                 parent?.requestDisallowInterceptTouchEvent(true)
-                updateRenderMode()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -144,7 +126,6 @@ class GlCar3DView(
                 if (event.actionMasked == MotionEvent.ACTION_UP && totalDragDist < 14f) {
                     onCleanTap?.invoke()
                 }
-                updateRenderMode()
                 return true
             }
         }
@@ -263,8 +244,6 @@ class GlCar3DView(
                     yawVel = 0f
                     if (autoRotateEnabled) {
                         yawDeg = (yawDeg + dt * 5.5f) % 360f
-                    } else if (speedKmh <= 0.3f && renderMode == RENDERMODE_CONTINUOUSLY) {
-                        post { updateRenderMode() }
                     }
                 }
             }

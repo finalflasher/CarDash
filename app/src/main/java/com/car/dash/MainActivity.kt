@@ -1475,6 +1475,37 @@ class MainActivity : AppCompatActivity() {
                 })
             })
 
+            val navEngineCard = addCard(rightPane, "Map & Navigation Engine")
+            navEngineCard.addView(TextView(ctx).apply {
+                text = "Google Maps Vault: AES-256-GCM Encrypted ✓ (Switch between Google, Ola, or Free OSM anytime)"
+                textSize = 11.5f
+                setTextColor(p.textSecondary)
+                setPadding(0, 0, 0, 8)
+            })
+            val provRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val providers = listOf("Google API" to "google", "Ola Maps" to "ola", "Free OSM" to "osm")
+            val curProv = AppConfig.getNavApiProvider(ctx)
+            providers.forEachIndexed { idx, (label, id) ->
+                val sel = curProv == id
+                val b = Button(ctx).apply {
+                    text = label
+                    isAllCaps = false
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12, if (sel) 0 else p.outline)
+                    setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                    setOnClickListener {
+                        AppConfig.setNavApiProvider(ctx, id)
+                        applyGlobalAppearance(rebuildSettings = true)
+                    }
+                }
+                provRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = if (idx < 2) 6 else 0 })
+            }
+            navEngineCard.addView(provRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 })
+            addToggle(navEngineCard, "⚡ Lite 60 FPS Native Map (Zero WebView Lag)", AppConfig.isLiteNavMapEnabled(ctx)) { on ->
+                AppConfig.setLiteNavMapEnabled(ctx, on)
+                mapFragment()?.applyMapRenderMode()
+            }
+
             val gpsCard = addCard(rightPane, "iPhone NMEA GPS Bridge")
             gpsCard.addView(TextView(ctx).apply {
                 text = "iPhone GPS2IP NMEA bridge (port 11123) overrides headunit GPS when enabled."

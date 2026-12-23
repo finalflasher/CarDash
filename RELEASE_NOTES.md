@@ -1,7 +1,5 @@
-## Vektor v6.12.0 — Peak Performance Engine (Android 9 Topway TS9 Tuned)
+## Vektor v3.9.2 — Always-Highest Music Audio Quality, Zero-Stutter Resize & Speed Engine
 
-- **Zero Idle WebGL Repaint Storm**: Added dirty-state gating on `syncCarDynamicStateToMap()` & `updateHeadunitTelemetry()`, plus G-force delta filtering (`>= 0.06g`) so parked/idle CPU & GPU drop to near zero.
-- **Zero SELinux `avc: denied` Kernel Spam**: Permanently caches denied/missing sysfs voltage & thermal paths, caches `SystemProperties` reflection once, and moves sensor polling off the main thread with adaptive 10s–30s backoff.
-- **Single-Fetch Map Tile Cache**: Eliminated 2x duplicate cold-miss tile downloads, precompiled URL regexes, zero-alloc hex SHA-1 keys, and trimmed RAM tile cache to 16 MB for leaner PSS.
-- **30 FPS Smooth MapLibre & Clipped Weather Overlay**: Paced MapLibre interpolation to 30 FPS (eliminating high input latency backlog), clipped sky-only fog/cloud invalidation to top 38%, and added 4 FPS parked idle throttling.
-- **Faster Cold Start & On-Demand 3D Car**: Deferred WebView HTML bootstrap by 1 frame, moved `YtExtractor.refreshAuth()` off the main thread, backed off idle media ticks to 4s, and switched `GlCar3DView` to adaptive `RENDERMODE_WHEN_DIRTY`.
+- **Always Highest Music Audio Quality**: Removed the legacy MP4 scoring bias across Innertube, Piped, Invidious, and NewPipe so music always locks onto the highest-fidelity audio stream (`256 kbps` Opus/AAC when available, `160 kbps 48kHz Opus` over `128 kbps AAC`, avoiding loudness-compressed DRC tracks), prioritizes `ANDROID_MUSIC` & `ANDROID_VR` for music, and removes all ExoPlayer audio bitrate ceilings.
+- **Zero-Stutter Music While Resizing Panels**: Deferred heavy MapLibre WebGL `map.resize()` until drag settle, throttled live divider drag to 30fps, and prevented ExoPlayer `trackSelectionParameters` resets during audio-only music playback.
+- **Hardened Audio Pipeline & App-Wide Speed Engine**: Tuned Media3 buffer (`15s–50s` + `5s` back-buffer) + `WAKE_MODE_NETWORK` + `largeHeap`, added in-memory caches for `Typeface`, `Palette`, UI scales, and 60s DNS TTL, added 2-pass `BitmapFactory` `inSampleSize` thumbnail downsampling + URL deduplication, and throttled GPS/Map WebView IPC overhead.

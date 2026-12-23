@@ -133,6 +133,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private lateinit var mapRoot: FrameLayout
     private var webMapView: WebView? = null
+    private var liteNavView: LiteNavCanvasView? = null
     private var cachedI20GlbBase64: String? = null
     private var usingZeroWebGlEngine: Boolean = false
     private lateinit var speedText: TextView
@@ -364,51 +365,37 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (parts.isNotEmpty()) {
                 val ctx = requireContext()
                 val p = AppConfig.getPalette(ctx)
-                val nextText = parts.joinToString(" • ")
+                hwTelemetryPill.text = parts.joinToString(" • ")
+                hwTelemetryPill.textSize = AppConfig.sp(ctx, 11f)
+                hwTelemetryPill.typeface = AppConfig.getTypeface(ctx, extraBold = true)
                 val warnCol = when {
                     (volts != null && volts < 11.8f) || lastThermalHot -> 0xFFEF4444.toInt()
                     volts != null && volts >= 13.1f -> 0xFF22C55E.toInt()
                     else -> p.textPrimary
                 }
-                if (nextText != lastHwPillText || warnCol != lastHwPillColor || !hwTelemetryPill.isVisible) {
-                    lastHwPillText = nextText
-                    lastHwPillColor = warnCol
-                    hwTelemetryPill.text = nextText
-                    hwTelemetryPill.textSize = AppConfig.sp(ctx, 11f)
-                    hwTelemetryPill.typeface = AppConfig.getTypeface(ctx, extraBold = true)
-                    hwTelemetryPill.setTextColor(warnCol)
-                    hwTelemetryPill.isVisible = true
-                    if (::telemetrySep3.isInitialized) telemetrySep3.setTextColor(p.textSecondary)
-                    updateTelemetryBarVisibility()
-                }
+                hwTelemetryPill.setTextColor(warnCol)
+                hwTelemetryPill.isVisible = true
+                if (::telemetrySep3.isInitialized) telemetrySep3.setTextColor(p.textSecondary)
+                updateTelemetryBarVisibility()
             }
         }
         syncCarDynamicStateToMap()
     }
 
-    private var lastHwPillText: String = ""
-    private var lastHwPillColor: Int = 0
-    private var lastPushedCarBeam: Int = -1
-    private var lastPushedCarSpeed: Int = -1
-    private var lastPushedCarBrake: Boolean = false
-
     fun getCurrentSpeedKmh(): Int = currentSpeedKmh
     fun getCurrentSpeedLimitKmh(): Int = 60
     fun getCurrentTripKm(): Double = tripDistanceMeters / 1000.0
 
-    fun syncCarDynamicStateToMap(force: Boolean = false) {
+    fun syncCarDynamicStateToMap() {
         if (!isAdded) return
         val beam = AppConfig.getEffectiveHeadlightBeam(requireContext())
         val spd = currentSpeedKmh
         val brk = liveHardBraking
-        if (!force && beam == lastPushedCarBeam && spd == lastPushedCarSpeed && brk == lastPushedCarBrake) return
-        lastPushedCarBeam = beam
-        lastPushedCarSpeed = spd
-        lastPushedCarBrake = brk
         webMapView?.evaluateJavascript(
             "window.setCarHeadlights && window.setCarHeadlights($beam, $spd, $brk);",
             null
         )
+
     }
 
     fun syncExhaustSmokeSetting(enabled: Boolean) {
@@ -488,13 +475,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             webViewClient = object : android.webkit.WebViewClient() {
                 private val tileClient = TurboNetwork.playbackClient
                 private val mapDiskCacheDir = java.io.File(ctx.filesDir, "vektor_map_cache").apply { mkdirs() }
-                private val diskWriteExec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-                    Thread(r, "VektorTileDisk").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
-                }
-                private val apiKeyStripRegex = Regex("([?&])api_key=[^&]*")
-                private val osmTileRegex = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png")
-                private val hexChars = "0123456789abcdef".toCharArray()
-                private val ramTileCache = object : android.util.LruCache<String, ByteArray>(16 * 1024 * 1024) {
+                private val diskWriteExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+                private val bgTilePrefetchExec = java.util.concurrent.Executors.newFixedThreadPool(3)
+                private val inflightTiles = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+                private val ramTileCache = object : android.util.LruCache<String, ByteArray>(24 * 1024 * 1024) {
                     override fun sizeOf(key: String, value: ByteArray): Int = value.size
                 }
                 private var diskTrimCounter = 0
@@ -502,13 +486,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 private fun cacheKey(url: String): String {
                     val md = java.security.MessageDigest.getInstance("SHA-1")
                     val d = md.digest(url.toByteArray(Charsets.UTF_8))
-                    val out = CharArray(d.size * 2)
-                    for (i in d.indices) {
-                        val v = d[i].toInt() and 0xFF
-                        out[i * 2] = hexChars[v ushr 4]
-                        out[i * 2 + 1] = hexChars[v and 0x0F]
-                    }
-                    return String(out)
+                    val sb = StringBuilder(d.size * 2)
+                    for (b in d) sb.append(String.format("%02x", b))
+                    return sb.toString()
                 }
 
                 private fun guessVectorMime(url: String): Pair<String, String?> {
@@ -568,11 +548,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                             resp
                         } catch (_: Exception) { null }
                     }
-                    // Hyper-fast single-fetch RAM (16 MB) + persistent Disk (120 MB) cache for Ola Maps & OpenFreeMap vector tiles, styles, glyphs & sprites
+                    // Hyper-fast dual-tier RAM (24 MB) + persistent Disk (120 MB) cache for Ola Maps & OpenFreeMap vector tiles, styles, glyphs & sprites
                     val isCacheableVector = (u.startsWith("https://tiles.openfreemap.org/") || u.startsWith("https://api.olamaps.io/tiles/"))
                     if (isCacheableVector && (request?.method == null || request.method.equals("GET", ignoreCase = true))) {
                         val (mime, enc) = guessVectorMime(u)
-                        val key = cacheKey(apiKeyStripRegex.replace(u, "$1"))
+                        val key = cacheKey(u.replace(Regex("([?&])api_key=[^&]*"), "$1"))
                         val corsHeaders = mapOf(
                             "Access-Control-Allow-Origin" to "*",
                             "Cache-Control" to "public, max-age=604800"
@@ -593,31 +573,34 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 return r
                             } catch (_: Exception) {}
                         }
-                        // Single-fetch via OkHttp HTTP/2 pool on WebView's IO thread (eliminates 2x duplicate tile downloads!)
-                        if (AppConfig.isNetworkOnline(ctx)) {
-                            try {
-                                val req = okhttp3.Request.Builder()
-                                    .url(u)
-                                    .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
-                                    .build()
-                                val resp = tileClient.newCall(req).execute()
-                                if (resp.isSuccessful) {
-                                    val bytes = resp.body?.bytes()
-                                    resp.close()
-                                    if (bytes != null && bytes.isNotEmpty()) {
-                                        if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
-                                        scheduleDiskWrite(diskFile, bytes)
-                                        val r = android.webkit.WebResourceResponse(mime, enc, java.io.ByteArrayInputStream(bytes))
-                                        r.responseHeaders = corsHeaders
-                                        return r
+                        // ZERO IO-thread stall: on cold cache miss, let Chromium's multi-socket C++ stack fetch in parallel
+                        // while our background pool silently warms RAM + Disk for <1ms instant loads next time!
+                        if (AppConfig.isNetworkOnline(ctx) && inflightTiles.add(key)) {
+                            bgTilePrefetchExec.execute {
+                                try {
+                                    val req = okhttp3.Request.Builder()
+                                        .url(u)
+                                        .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                                        .build()
+                                    val resp = tileClient.newCall(req).execute()
+                                    if (resp.isSuccessful) {
+                                        val bytes = resp.body?.bytes()
+                                        resp.close()
+                                        if (bytes != null && bytes.isNotEmpty()) {
+                                            if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
+                                            scheduleDiskWrite(diskFile, bytes)
+                                        }
+                                    } else {
+                                        resp.close()
                                     }
-                                } else {
-                                    resp.close()
+                                } catch (_: Exception) {
+                                } finally {
+                                    inflightTiles.remove(key)
                                 }
-                            } catch (_: Exception) {}
+                            }
                         }
                     }
-                    val m = osmTileRegex.find(u)
+                    val m = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
                     if (m != null) {
                         val z = m.groupValues[1].toIntOrNull() ?: return null
                         val x = m.groupValues[2].toIntOrNull() ?: return null
@@ -704,6 +687,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
         mapRoot.addView(webMapView, FrameLayout.LayoutParams(-1, -1))
+        liteNavView = LiteNavCanvasView(ctx).apply {
+            visibility = if (AppConfig.isLiteNavMapEnabled(ctx)) View.VISIBLE else View.GONE
+        }
+        mapRoot.addView(liteNavView, FrameLayout.LayoutParams(-1, -1))
         weatherOverlay = MapWeatherOverlayView(ctx).apply {
             visibility = View.GONE
             elevation = 0f
@@ -761,7 +748,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             })
         }
         mapRoot.addView(pinPickerOverlay, FrameLayout.LayoutParams(-1, -1))
-        webMapView?.post { if (isAdded) webMapView?.let { loadOpenFreeMapHtml(it) } }
+        loadOpenFreeMapHtml(webMapView!!)
 
         // Top Search Bar (zero-elevation for 60fps Android 9 HWUI compositing over WebView)
         searchBar = LinearLayout(ctx).apply {
@@ -1472,6 +1459,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         )
 
         applyAppearance()
+        applyMapRenderMode()
         updateTrafficChipLabel()
         updateViewModeChipStyle()
         startHardwareGpsUpdates()
@@ -1486,6 +1474,25 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     // ==================== CAMERA PRESETS & PERFORMANCE MODE (2D / 3D) ====================
+
+    fun applyMapRenderMode() {
+        if (!isAdded) return
+        val lite = AppConfig.isLiteNavMapEnabled(requireContext())
+        liteNavView?.visibility = if (lite) View.VISIBLE else View.GONE
+        if (lite) {
+            webMapView?.onPause()
+            webMapView?.visibility = View.GONE
+            liteNavView?.updateCarState(currentLat, currentLon, currentBearing, currentSpeedKmh.toFloat())
+            val r = pendingRoute
+            if (r != null) {
+                val nextPt = r.steps.getOrNull(activeStepIdx)?.point
+                liteNavView?.updateRoute(r.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, r.destPoint.latitude to r.destPoint.longitude)
+            }
+        } else {
+            webMapView?.visibility = View.VISIBLE
+            webMapView?.onResume()
+        }
+    }
 
     fun setLeftDockHidden(hidden: Boolean) {
         if (::mapTimePill.isInitialized) {
@@ -2280,7 +2287,59 @@ class OsmMapFragment : Fragment(), LocationListener {
             list
         }
 
-        val allRaw = googleMapsDeferred.await() + arcgisSuggestDeferred.await() + arcgisDirectDeferred.await() + photonDeferred.await() + nominatimDeferred.await()
+        // Official Google Places API (New) — minimal Pro field mask (displayName, formattedAddress, location)
+        val officialGooglePlacesDeferred = async(Dispatchers.IO) {
+            val list = mutableListOf<PlaceSuggestion>()
+            try {
+                val ctx = context ?: return@async list
+                if (AppConfig.getNavApiProvider(ctx) != "google") return@async list
+                val gKey = AppConfig.getGoogleMapsApiKey(ctx)
+                if (gKey.isBlank()) return@async list
+                val bodyJson = JSONObject().apply {
+                    put("textQuery", query)
+                    put("languageCode", "en")
+                    put("regionCode", "IN")
+                    put("maxResultCount", minOf(limit, 8))
+                    put("locationBias", JSONObject().apply {
+                        put("circle", JSONObject().apply {
+                            put("center", JSONObject().apply {
+                                put("latitude", biasLat)
+                                put("longitude", biasLon)
+                            })
+                            put("radius", 30000.0)
+                        })
+                    })
+                }.toString()
+                val req = Request.Builder()
+                    .url("https://places.googleapis.com/v1/places:searchText")
+                    .post(okhttp3.RequestBody.create(okhttp3.MediaType.parse("application/json; charset=utf-8"), bodyJson))
+                    .header("X-Goog-Api-Key", gKey)
+                    .header("X-Goog-FieldMask", "places.displayName,places.formattedAddress,places.location")
+                    .build()
+                val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                respObj.use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("places")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                val loc = item.optJSONObject("location") ?: continue
+                                val lat = loc.optDouble("latitude", Double.NaN)
+                                val lon = loc.optDouble("longitude", Double.NaN)
+                                if (lat.isNaN() || lon.isNaN()) continue
+                                val name = item.optJSONObject("displayName")?.optString("text").orEmpty().trim()
+                                val addr = item.optString("formattedAddress").trim()
+                                if (name.isBlank()) continue
+                                list.add(PlaceSuggestion(name, addr, lat, lon, haversineKm(currentLat, currentLon, lat, lon)))
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            list
+        }
+
+        val allRaw = officialGooglePlacesDeferred.await() + googleMapsDeferred.await() + arcgisSuggestDeferred.await() + arcgisDirectDeferred.await() + photonDeferred.await() + nominatimDeferred.await()
 
         val genericWords = setOf("sector", "sec", "road", "rd", "phase", "block", "nagar", "colony", "street", "st", "lane", "near", "main", "marg", "chowk", "india", "new", "east", "west", "north", "south")
         val qTokens = foldAscii(query).split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
@@ -3154,7 +3213,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 function stepCarInterpolation() {
                   interpRafId = 0;
                   const now = performance.now();
-                  if (lastInterpDrawMs > 0 && (now - lastInterpDrawMs) < 32) {
+                  if (lastInterpDrawMs > 0 && (now - lastInterpDrawMs) < 15) {
                     interpRafId = requestAnimationFrame(stepCarInterpolation);
                     return;
                   }
@@ -4943,6 +5002,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         val routes = previewRoutes
         if (routes.isEmpty()) return
         val active = routes[selectedRouteIndex.coerceIn(0, routes.lastIndex)]
+        val nextPt = active.steps.getOrNull(activeStepIdx)?.point
+        liteNavView?.updateRoute(active.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, active.destPoint.latitude to active.destPoint.longitude)
         val initialSegments = listOf(active.points to 0xFF1A73E8.toInt())
         pushRouteToMap(initialSegments)
         refreshActiveRouteTrafficOverlay(active)
@@ -5412,7 +5473,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         lifecycleScope.launch {
             val origin = customOriginPt ?: MapPt(currentLat, currentLon)
             val waypoints = activeStops.map { it.point }
-            val routes = fetchOsrmRoutesWithSteps(origin, waypoints, destPt, destName, destSubtitle)
+            val useGoogleRoutes = isAdded && AppConfig.getNavApiProvider(requireContext()) == "google" && AppConfig.getGoogleMapsApiKey(requireContext()).isNotBlank()
+            val googleRoutes = if (useGoogleRoutes) fetchGoogleRoutesWithSteps(origin, waypoints, destPt, destName, destSubtitle) else emptyList()
+            val routes = if (googleRoutes.isNotEmpty()) googleRoutes else fetchOsrmRoutesWithSteps(origin, waypoints, destPt, destName, destSubtitle)
             if (!isAdded) return@launch
 
             if (routes.isNotEmpty()) {
@@ -5458,6 +5521,128 @@ class OsmMapFragment : Fragment(), LocationListener {
                 webMapView?.evaluateJavascript("window.flyToDest && window.flyToDest(${destPt.latitude}, ${destPt.longitude});", null)
             }
         }
+    }
+
+    private fun decodeGooglePolyline(encoded: String): List<MapPt> {
+        val poly = ArrayList<MapPt>()
+        var index = 0
+        val len = encoded.length
+        var lat = 0
+        var lng = 0
+        while (index < len) {
+            var b: Int
+            var shift = 0
+            var result = 0
+            do {
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+            } while (b >= 0x20 && index < len)
+            val dlat = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            lat += dlat
+            shift = 0
+            result = 0
+            while (index < len) {
+                b = encoded[index++].code - 63
+                result = result or ((b and 0x1f) shl shift)
+                shift += 5
+                if (b < 0x20) break
+            }
+            val dlng = if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
+            lng += dlng
+            poly.add(MapPt(lat / 1E5, lng / 1E5))
+        }
+        return poly
+    }
+
+    private suspend fun fetchGoogleRoutesWithSteps(
+        origin: MapPt,
+        waypoints: List<MapPt>,
+        destPt: MapPt,
+        destName: String,
+        destSubtitle: String
+    ): List<ActiveRouteData> = withContext(Dispatchers.IO) {
+        val out = ArrayList<ActiveRouteData>()
+        try {
+            val ctx = context ?: return@withContext out
+            val gKey = AppConfig.getGoogleMapsApiKey(ctx)
+            if (gKey.isBlank()) return@withContext out
+            fun wpObj(pt: MapPt) = JSONObject().apply {
+                put("location", JSONObject().apply {
+                    put("latLng", JSONObject().apply {
+                        put("latitude", pt.latitude)
+                        put("longitude", pt.longitude)
+                    })
+                })
+            }
+            val payload = JSONObject().apply {
+                put("origin", wpObj(origin))
+                put("destination", wpObj(destPt))
+                if (waypoints.isNotEmpty()) {
+                    val inter = org.json.JSONArray()
+                    waypoints.forEach { inter.put(wpObj(it)) }
+                    put("intermediates", inter)
+                }
+                put("travelMode", "DRIVE")
+                put("routingPreference", "TRAFFIC_AWARE")
+                put("computeAlternativeRoutes", waypoints.isEmpty())
+                put("languageCode", "en-IN")
+                put("units", "METRIC")
+            }.toString()
+            val req = Request.Builder()
+                .url("https://routes.googleapis.com/directions/v2:computeRoutes")
+                .post(okhttp3.RequestBody.create(okhttp3.MediaType.parse("application/json; charset=utf-8"), payload))
+                .header("X-Goog-Api-Key", gKey)
+                .header("X-Goog-FieldMask", "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.description,routes.legs.steps.distanceMeters,routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation")
+                .build()
+            val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+            respObj.use { resp ->
+                if (!resp.isSuccessful) return@withContext out
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val routesArr = root.optJSONArray("routes") ?: return@withContext out
+                for (i in 0 until minOf(routesArr.length(), 3)) {
+                    val r = routesArr.optJSONObject(i) ?: continue
+                    val encPoly = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
+                    val pts = if (encPoly.isNotBlank()) decodeGooglePolyline(encPoly) else emptyList()
+                    if (pts.size < 2) continue
+                    val distKm = r.optDouble("distanceMeters", 0.0) / 1000.0
+                    val durSecStr = r.optString("duration", "60s").removeSuffix("s")
+                    val durMin = ((durSecStr.toDoubleOrNull() ?: 60.0) / 60.0).roundToInt().coerceAtLeast(1)
+                    val summary = r.optString("description").trim()
+                    val stepsList = ArrayList<NavStep>()
+                    val legs = r.optJSONArray("legs")
+                    if (legs != null) {
+                        for (lIdx in 0 until legs.length()) {
+                            val stepsArr = legs.optJSONObject(lIdx)?.optJSONArray("steps") ?: continue
+                            for (sIdx in 0 until stepsArr.length()) {
+                                val st = stepsArr.optJSONObject(sIdx) ?: continue
+                                val instr = st.optJSONObject("navigationInstruction")?.optString("instructions").orEmpty().trim()
+                                if (instr.isBlank()) continue
+                                val sl = st.optJSONObject("startLocation")?.optJSONObject("latLng")
+                                val sLat = sl?.optDouble("latitude", Double.NaN) ?: Double.NaN
+                                val sLon = sl?.optDouble("longitude", Double.NaN) ?: Double.NaN
+                                val sPt = if (!sLat.isNaN() && !sLon.isNaN()) MapPt(sLat, sLon) else pts.first()
+                                val sDist = st.optDouble("distanceMeters", 0.0)
+                                stepsList.add(NavStep(instr, instr, sPt, sDist))
+                            }
+                        }
+                    }
+                    out.add(
+                        ActiveRouteData(
+                            destName = destName,
+                            destSubtitle = destSubtitle,
+                            destPoint = destPt,
+                            points = pts,
+                            totalDistKm = distKm,
+                            totalDurMin = durMin,
+                            steps = stepsList,
+                            summaryRoad = summary.ifBlank { "Google Traffic Route" }
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+        out
     }
 
     private suspend fun fetchOsrmRoutesWithSteps(
@@ -6094,6 +6279,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun clearRouteAndPreview() {
+        liteNavView?.clearRoute()
         customOriginPt = null
         customOriginName = null
         pendingRoute = null
@@ -6381,6 +6567,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         currentLat = lat
         currentLon = lon
         currentLocSource = source
+        liteNavView?.updateCarState(lat, lon, bearingDeg ?: currentBearing, (cleanSpeedKmh ?: currentSpeedKmh).toFloat())
         if (cleanSpeedKmh != null) currentSpeedKmh = cleanSpeedKmh
         refreshLiveWeatherIfNeeded(lat, lon)
         syncWeatherOverlay()
@@ -8483,12 +8670,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (active) {
             wv.onResume()
             wv.resumeTimers()
-            syncWeatherOverlay()
         } else {
             wv.onPause()
-            if (::weatherOverlay.isInitialized) {
-                weatherOverlay.updateState(WeatherEffectKind.NONE, 0.45f, 0, true, false)
-            }
         }
     }
 
