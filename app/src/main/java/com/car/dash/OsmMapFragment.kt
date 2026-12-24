@@ -1302,7 +1302,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isAdded) return
         if (isNavigating && isOverviewMode) {
             isOverviewMode = false
-            btnRouteOverview.text = "Overview"
+            btnRouteOverview.text = "Map"
             applyCameraPreset(activeCamPresetIdx, showToast = true)
             return
         }
@@ -3633,7 +3633,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         overviewAltRefreshJob?.cancel()
         if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
         isOverviewMode = false
-        btnRouteOverview.text = "Overview"
+        btnRouteOverview.text = "Map"
         activeStepIdx = 0
         lastSpokenKey = ""
         previewCard.isVisible = false
@@ -3789,7 +3789,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isNavigating) return
         if (!isOverviewMode) {
             isOverviewMode = true
-            btnRouteOverview.text = "Resume"
+            btnRouteOverview.text = "Drive"
             liteNavView?.fitRouteOverview(bottomInsetFraction = 0.28f)
             addStopPanel.isVisible = false
             renderOverviewAltRouteCards()
@@ -3834,7 +3834,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             isOverviewMode = false
             userExploringMap = false
             autoRelockHandler.removeCallbacks(clearExploreRunnable)
-            btnRouteOverview.text = "Overview"
+            btnRouteOverview.text = "Map"
             liteNavView?.exitOverview()
             if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
             val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
@@ -3856,7 +3856,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         overviewAltRefreshJob?.cancel()
         if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
         isOverviewMode = false
-        btnRouteOverview.text = "Overview"
+        btnRouteOverview.text = "Map"
         navBannerCard.isVisible = false
         btnAddStopNav.isVisible = false
         addStopPanel.isVisible = false
@@ -3956,7 +3956,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         overviewAltRefreshJob?.cancel()
         if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
         isOverviewMode = false
-        btnRouteOverview.text = "Overview"
+        btnRouteOverview.text = "Map"
         routeTrafficJob?.cancel()
         routeTrafficRefreshJob?.cancel()
         lastTrafficRouteGeoJson = ""
@@ -4313,7 +4313,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         autoRelockHandler.removeCallbacks(clearExploreRunnable)
         if (isNavigating && isOverviewMode) {
             isOverviewMode = false
-            btnRouteOverview.text = "Overview"
+            btnRouteOverview.text = "Map"
         }
         applyCameraPreset(activeCamPresetIdx, showToast = false)
         if (showSourceToast && isAdded) {

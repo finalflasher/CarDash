@@ -1011,74 +1011,7 @@ class MainActivity : AppCompatActivity() {
             }
             refreshModelBtns()
 
-            // Preset Paint Color Swatches (Original Livery + 8 Custom Paint Colors)
-            val colorCard = addCard(rightPane)
-            val colorTitle = TextView(ctx).apply {
-                text = "Paint Color: ${AppConfig.getCarPaintColor(ctx).label}"
-                textSize = AppConfig.sp(ctx, 13.5f)
-                setTextColor(p.textPrimary)
-                typeface = tfBold
-                setPadding(0, 0, 0, AppConfig.dp(ctx, 8, false))
-            }
-            colorCard.addView(colorTitle)
 
-            val swatchViews = mutableListOf<Pair<CarPaintColor, TextView>>()
-            val swatchScroll = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = false }
-            val swatchRow = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(4, 4, 4, 4)
-            }
-            fun refreshSwatches() {
-                val cur = AppConfig.getCarPaintColor(ctx)
-                colorTitle.text = "Paint Color: ${cur.label}"
-                swatchViews.forEach { (c, v) ->
-                    val sel = c == cur
-                    v.background = GradientDrawable().apply {
-                        shape = if (c.isStock) GradientDrawable.RECTANGLE else GradientDrawable.OVAL
-                        if (c.isStock) cornerRadius = AppConfig.dp(ctx, 17, false).toFloat()
-                        setColor(if (c.isStock) (if (sel) p.primary else p.surface) else c.hex)
-                        setStroke(
-                            AppConfig.dp(ctx, if (sel) 3 else 1, false),
-                            if (sel) Color.WHITE else p.outline
-                        )
-                    }
-                    if (c.isStock) {
-                        v.setTextColor(if (sel) p.onPrimary else p.textPrimary)
-                    }
-                    v.scaleX = if (sel) 1.12f else 1.0f
-                    v.scaleY = if (sel) 1.12f else 1.0f
-                }
-            }
-            val swSz = AppConfig.dp(ctx, 34, false)
-            CarPaintColor.entries.forEach { paint ->
-                val sw = TextView(ctx).apply {
-                    contentDescription = paint.label
-                    gravity = Gravity.CENTER
-                    if (paint.isStock) {
-                        text = "Stock"
-                        textSize = 11f
-                        typeface = tfBold
-                        setPadding(AppConfig.dp(ctx, 11, false), 0, AppConfig.dp(ctx, 11, false), 0)
-                    }
-                    setOnClickListener {
-                        AppConfig.setCarPaintColor(ctx, paint)
-                        refreshSwatches()
-                        preview3D.updateVehicle(AppConfig.getCarAvatarStyle(ctx), paint)
-                        mapFragment()?.reloadCarAvatar()
-                    }
-                }
-                swatchViews.add(paint to sw)
-                swatchRow.addView(
-                    sw,
-                    LinearLayout.LayoutParams(if (paint.isStock) -2 else swSz, swSz).apply {
-                        marginEnd = AppConfig.dp(ctx, 8, false)
-                    }
-                )
-            }
-            refreshSwatches()
-            swatchScroll.addView(swatchRow)
-            colorCard.addView(swatchScroll)
 
         }
 
@@ -1381,10 +1314,7 @@ class MainActivity : AppCompatActivity() {
                 provRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = if (idx < 2) 6 else 0 })
             }
             navEngineCard.addView(provRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8 })
-            addToggle(navEngineCard, "⚡ Lite 60 FPS Native Map (Zero WebView Lag)", AppConfig.isLiteNavMapEnabled(ctx)) { on ->
-                AppConfig.setLiteNavMapEnabled(ctx, on)
-                mapFragment()?.applyMapRenderMode()
-            }
+
 
             val gpsCard = addCard(rightPane, "iPhone NMEA GPS Bridge")
             gpsCard.addView(TextView(ctx).apply {
@@ -1429,147 +1359,6 @@ class MainActivity : AppCompatActivity() {
                 applyGlobalAppearance()
             }
 
-            // UI Design Theme Styles (Vektor Minimal, Android Material, Windows 8 Metro, iOS Liquid Glass, OEM Sport)
-            val styleCard = addCard(rightPane, "UI Theme Style")
-            val curStyle = AppConfig.getUiStyle(ctx)
-            UiStyle.entries.chunked(2).forEach { rowStyles ->
-                val sRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                rowStyles.forEach { st ->
-                    val sel = st == curStyle
-                    val tile = LinearLayout(ctx).apply {
-                        orientation = LinearLayout.VERTICAL
-                        background = if (sel) AppConfig.roundedBg(ctx, p.primary, 12) else AppConfig.floatingSurfaceBg(ctx, p, 12)
-                        val padH = AppConfig.dp(ctx, 10, false)
-                        val padV = AppConfig.dp(ctx, 8, false)
-                        setPadding(padH, padV, padH, padV)
-                        setOnClickListener {
-                            AppConfig.setUiStyle(ctx, st)
-                            applyGlobalAppearance(rebuildSettings = true)
-                        }
-                    }
-                    tile.addView(TextView(ctx).apply {
-                        text = st.label
-                        textSize = AppConfig.sp(ctx, 12f)
-                        typeface = tfBold
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setTextColor(if (sel) p.onPrimary else p.textPrimary)
-                    })
-                    tile.addView(TextView(ctx).apply {
-                        text = st.tagline
-                        textSize = AppConfig.sp(ctx, 10f)
-                        typeface = tf
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setTextColor(if (sel) p.onPrimary else p.textSecondary)
-                        alpha = if (sel) 0.88f else 1f
-                    })
-                    sRow.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
-                }
-                if (rowStyles.size == 1) {
-                    sRow.addView(View(ctx), LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
-                }
-                styleCard.addView(sRow)
-            }
-
-            // Icon Family Presets (unified icon language across entire app)
-            val iconFamCard = addCard(rightPane, "Icon Family")
-            val curFam = AppConfig.getIconFamily(ctx)
-            IconFamily.entries.chunked(2).forEach { rowFams ->
-                val fRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                rowFams.forEach { fam ->
-                    val sel = fam == curFam
-                    val tile = LinearLayout(ctx).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        background = if (sel) AppConfig.roundedBg(ctx, p.primary, 12) else AppConfig.floatingSurfaceBg(ctx, p, 12)
-                        val padH = AppConfig.dp(ctx, 9, false)
-                        val padV = AppConfig.dp(ctx, 8, false)
-                        setPadding(padH, padV, padH, padV)
-                        setOnClickListener {
-                            AppConfig.setIconFamily(ctx, fam)
-                            applyGlobalAppearance(rebuildSettings = true)
-                        }
-                    }
-                    val prevIcon = ImageView(ctx).apply {
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                        setImageDrawable(VektorIcons.drawableForFamily(R.drawable.ic_gps, fam))
-                        setColorFilter(if (sel) p.onPrimary else p.textPrimary)
-                    }
-                    val txtCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-                    txtCol.addView(TextView(ctx).apply {
-                        text = fam.label
-                        textSize = AppConfig.sp(ctx, 11.5f)
-                        typeface = tfBold
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setTextColor(if (sel) p.onPrimary else p.textPrimary)
-                    })
-                    txtCol.addView(TextView(ctx).apply {
-                        text = fam.tagline
-                        textSize = AppConfig.sp(ctx, 9.5f)
-                        typeface = tf
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                        setTextColor(if (sel) p.onPrimary else p.textSecondary)
-                        alpha = if (sel) 0.88f else 1f
-                    })
-                    val icoSz = AppConfig.dp(ctx, 20, false)
-                    tile.addView(prevIcon, LinearLayout.LayoutParams(icoSz, icoSz).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
-                    tile.addView(txtCol, LinearLayout.LayoutParams(0, -2, 1f))
-                    fRow.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
-                }
-                if (rowFams.size == 1) {
-                    fRow.addView(View(ctx), LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
-                }
-                iconFamCard.addView(fRow)
-            }
-
-            // UI Accent Colors (8 curated automotive accent swatches)
-            val paletteCard = addCard(rightPane, "UI Accent Color")
-            val curPal = AppConfig.getColorPalette(ctx)
-            ColorPalette.entries.chunked(2).forEach { rowItems ->
-                val pRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-                rowItems.forEach { pal ->
-                    val sel = pal == curPal
-                    val chip = LinearLayout(ctx).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        background = AppConfig.roundedBg(
-                            ctx,
-                            if (sel) p.primary else p.surface,
-                            12,
-                            if (sel) 0 else p.outline
-                        )
-                        val cp = AppConfig.dp(ctx, 8, false)
-                        setPadding(cp, cp, cp, cp)
-                        setOnClickListener {
-                            AppConfig.setColorPalette(ctx, pal)
-                            applyGlobalAppearance(rebuildSettings = true)
-                        }
-                    }
-                    val dotSz = AppConfig.dp(ctx, 14, false)
-                    val dot = View(ctx).apply {
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(pal.swatchHex)
-                            setStroke(AppConfig.dp(ctx, 1, false), if (sel) p.onPrimary else p.outline)
-                        }
-                    }
-                    val lbl = TextView(ctx).apply {
-                        text = pal.label
-                        textSize = 11.5f
-                        typeface = tfBold
-                        maxLines = 1
-                        setTextColor(if (sel) p.onPrimary else p.textPrimary)
-                    }
-                    chip.addView(dot, LinearLayout.LayoutParams(dotSz, dotSz).apply { marginEnd = AppConfig.dp(ctx, 7, false) })
-                    chip.addView(lbl, LinearLayout.LayoutParams(0, -2, 1f))
-                    pRow.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(3, 3, 3, 3) })
-                }
-                paletteCard.addView(pRow)
-            }
-
             val dockCard = addCard(rightPane, "Layout & Animations")
             addToggle(dockCard, "Auto-Hide Left Dock", AppConfig.isDockAutoHide(ctx)) { checked ->
                 AppConfig.setDockAutoHide(ctx, checked)
@@ -1609,58 +1398,6 @@ class MainActivity : AppCompatActivity() {
                     override fun onStopTrackingTouch(s: SeekBar?) {}
                 })
             })
-
-            val simpleCard = addCard(rightPane, "Apple CarPlay Clean Mode")
-            fun addSimpleToggle(title: String, hint: String, initVal: Boolean, onChange: (Boolean) -> Unit) {
-                val row = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 4, false))
-                }
-                val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-                col.addView(TextView(ctx).apply {
-                    text = title
-                    textSize = AppConfig.sp(ctx, 13f)
-                    typeface = tfBold
-                    setTextColor(p.textPrimary)
-                })
-                col.addView(TextView(ctx).apply {
-                    text = hint
-                    textSize = AppConfig.sp(ctx, 11f)
-                    typeface = tf
-                    setTextColor(p.textSecondary)
-                })
-                row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(Switch(ctx).apply {
-                    isChecked = initVal
-                    setOnCheckedChangeListener { _, checked -> onChange(checked) }
-                })
-                simpleCard.addView(row)
-            }
-            addSimpleToggle(
-                "Simplified Map Panel",
-                "CarPlay-clean map: hides telemetry bar & collapses side tools behind •••",
-                AppConfig.isCarPlaySimpleMap(ctx)
-            ) { on ->
-                AppConfig.setCarPlaySimpleMap(ctx, on)
-                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyAppearance()
-            }
-            addSimpleToggle(
-                "Simplified Media Panel",
-                "CarPlay-clean music & video: hides extra shelf pills for spacious layout",
-                AppConfig.isCarPlaySimpleMedia(ctx)
-            ) { on ->
-                AppConfig.setCarPlaySimpleMedia(ctx, on)
-                (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.applyAppearance()
-            }
-            addSimpleToggle(
-                "Traffic Delay Pill",
-                "Show yellow traffic delay banner above turn-by-turn card (OFF by default)",
-                AppConfig.isTrafficDelayPillEnabled(ctx)
-            ) { on ->
-                AppConfig.setTrafficDelayPillEnabled(ctx, on)
-                (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.applyAppearance()
-            }
 
             val scaleCard = addCard(rightPane, "Display Sizing")
             fun addSlider(labelInit: String, maxVal: Int, initProg: Int, onProg: (Int, TextView) -> Unit) {

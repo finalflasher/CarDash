@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "9.0.0"
+    const val APP_VERSION = "10.0.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -400,9 +400,9 @@ object AppConfig {
     fun setSpeedZoomMaxKmh(ctx: Context, kmh: Int) = prefs(ctx).edit().putInt("speed_zoom_max_kmh", kmh.coerceIn(50, 140)).apply()
 
     // Apple CarPlay Minimal UI Toggles (default ON for uncluttered look)
-    fun isCarPlaySimpleMap(ctx: Context): Boolean = prefs(ctx).getBoolean("carplay_simple_map", true)
+    fun isCarPlaySimpleMap(@Suppress("UNUSED_PARAMETER") ctx: Context): Boolean = true
     fun setCarPlaySimpleMap(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("carplay_simple_map", enabled).apply()
-    fun isCarPlaySimpleMedia(ctx: Context): Boolean = prefs(ctx).getBoolean("carplay_simple_media", true)
+    fun isCarPlaySimpleMedia(@Suppress("UNUSED_PARAMETER") ctx: Context): Boolean = true
     fun setCarPlaySimpleMedia(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("carplay_simple_media", enabled).apply()
     // Yellow traffic delay pill above green nav banner (default OFF for cleaner Apple Maps HUD)
     fun isTrafficDelayPillEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("traffic_delay_pill_enabled", false)

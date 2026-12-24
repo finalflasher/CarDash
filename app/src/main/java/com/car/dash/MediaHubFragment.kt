@@ -1826,38 +1826,33 @@ class MediaHubFragment : Fragment() {
         }
 
         // Clipping slide wrappers for true physical swipe-up / swipe-down motion (zero fade/disappear!)
+        val uniformGap = AppConfig.dp(ctx, 6, false)
         collapsibleHeaderWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = true
             clipToPadding = true
-            addView(searchBar, LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = AppConfig.dp(ctx, 4, false)
-                bottomMargin = AppConfig.dp(ctx, 6, false)
-            })
-            addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
-            addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
-            addView(activePlaylistHeaderRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+            addView(searchBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
+            addView(suggestBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
+            addView(playlistChipsScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
+            addView(activePlaylistHeaderRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
         }
         collapsibleShelfWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = true
             clipToPadding = true
             addView(statusText, LinearLayout.LayoutParams(-1, -2))
-            addView(shelfPillsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
-            addView(driveFitBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
-            addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+            addView(shelfPillsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
+            addView(driveFitBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
+            addView(continueWatchingBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
         }
 
-        mediaRoot.addView(tabBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
-        mediaRoot.addView(musicModeRow, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = AppConfig.dp(ctx, 2, false)
-            bottomMargin = AppConfig.dp(ctx, 4, false)
-        })
+        mediaRoot.addView(tabBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
+        mediaRoot.addView(musicModeRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
         mediaRoot.addView(collapsibleHeaderWrap, LinearLayout.LayoutParams(-1, -2))
-        mediaRoot.addView(compactRestoreChip, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
-        mediaRoot.addView(compactPlayerCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
-        mediaRoot.addView(videoContainer, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 210, false)))
-        mediaRoot.addView(musicControlCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })
+        mediaRoot.addView(compactRestoreChip, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
+        mediaRoot.addView(compactPlayerCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
+        mediaRoot.addView(videoContainer, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 210, false)).apply { bottomMargin = uniformGap })
+        mediaRoot.addView(musicControlCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = uniformGap })
         statusText.isVisible = false
         mediaRoot.addView(collapsibleShelfWrap, LinearLayout.LayoutParams(-1, -2))
         mediaRoot.addView(kinoBreadcrumbRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6, false) })

@@ -1,7 +1,7 @@
-# Vektor v9.0.0 (Pure Native Lite Nav + Elite i20 OS)
+# Vektor v10.0.0 — True 3D Orbit Car, Instant Cold-Start Roads & Minimal UI Polish
 
-- **100% Native Map (Zero Chromium WebView):** Removed MapLibre GL WebView (`maplibre-gl.js`, `maplibre-gl.css`, `i20.glb`, `ensureWebMapInitialized`, and 2,100+ lines of HTML/JS map bridge) plus the obsolete `⚡` Lite/Full toggle button.
-- **Hyundai Elite i20 Multi-Angle Sprite on Native Map:** Baked 3-angle transparent sprites (`0°` top-down, `35°` mid, `64°` 3D rear-chase) directly from `i20.glb` — rotates with heading and switches angle with 2-finger 3D tilt at 60 FPS with 0 OpenGL overhead.
-- **Fixed Semantic Route Colors:** Active navigation route stays crisp Nav Blue (clear), Amber (slow), Red (jam), and Green (turn beacon) regardless of dynamic media monotone theme shifts.
-- **Minimal Monotone Turn Pill:** Replaced the bulky green turn banner with a clean flat monotone pill matching the active media palette, with compact `Map` + `✕` actions.
-- **Dead Settings Stripped:** Removed WebView-only Exhaust Smoke, Headlight Beam, and Offline MapLibre Tile Downloader cards.
+- **True 12-Angle 3D Car Orbit + Road-Matched Scale:** Twisting the map in 3D tilt now orbits smoothly around the Hyundai Elite i20 across 12 baked 3D angles (every 30°) without ever flipping upside down, and scales proportionally to road width.
+- **Instant Cold-Start Map Roads:** Local disk cache (`lite_roads_cache.json`) draws roads and places on Frame 1 in `<10 ms`, refreshing silently in the background.
+- **Minimal Flat App Logo & Boot Splash:** Replaced the glossy blue 3D icon with a crisp flat white geometric `V` on `#0D1117` charcoal.
+- **Cleaner Settings:** Removed Paint Color, dead Lite Map toggle, UI Theme Style, Icon Family, UI Accent Color (monotone auto-accent), and Apple CarPlay Clean Mode toggles (simplified mode locked ON by default). Fixed Vehicle Preview to show the actual Elite i20 with drag-to-orbit.
+- **Uniform Media Panel Spacing & Compact Turn Pill:** Unified vertical gaps across Music/YouTube/Kino header rows to 6dp, locked turn pill button to `"Map"` / `"Drive"`, and stripped `X-Requested-With` header for better Android 9 headunit Google Sign-In compatibility.

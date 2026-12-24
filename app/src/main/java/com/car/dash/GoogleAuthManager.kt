@@ -297,6 +297,8 @@ object GoogleAuthManager {
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.userAgentString = CLEAN_MOBILE_CHROME_UA
+            settings.javaScriptCanOpenWindowsAutomatically = true
+            settings.setSupportMultipleWindows(false)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString().orEmpty()
@@ -363,13 +365,13 @@ object GoogleAuthManager {
                 mainHandler.post {
                     try { cm.flush() } catch (_: Exception) {}
                     if (d.isShowing && webViewRef != null) {
-                        wv.loadUrl(if (forceSwitchAccount) SWITCH_ACCOUNT_URL else LOGIN_URL)
+                        wv.loadUrl(if (forceSwitchAccount) SWITCH_ACCOUNT_URL else LOGIN_URL, mapOf("X-Requested-With" to ""))
                         mainHandler.postDelayed(pollTask, 2200L)
                     }
                 }
             }
         } else {
-            wv.loadUrl(LOGIN_URL)
+            wv.loadUrl(LOGIN_URL, mapOf("X-Requested-With" to ""))
             mainHandler.postDelayed(pollTask, 2200L)
         }
     }

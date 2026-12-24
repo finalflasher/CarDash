@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -145,8 +146,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private val spriteDst = RectF()
     private var i20SpritesLoaded = false
     private var i20Bmp2D: Bitmap? = null
-    private var i20BmpMid: Bitmap? = null
-    private var i20Bmp3D: Bitmap? = null
+    private val i20Bmps3D = arrayOfNulls<Bitmap>(12)
+    @Volatile private var diskCacheLoaded = false
 
     private fun ensureI20Sprites() {
         if (i20SpritesLoaded) return
@@ -155,8 +156,28 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             ctx.assets.open(path).use { BitmapFactory.decodeStream(it) }
         } catch (_: Exception) { null }
         i20Bmp2D = loadAsset("cars/i20_2d.png")
-        i20BmpMid = loadAsset("cars/i20_mid.png")
-        i20Bmp3D = loadAsset("cars/i20_3d.png")
+        for (i in 0 until 12) {
+            i20Bmps3D[i] = loadAsset("cars/i20_3d_${i}.png")
+        }
+    }
+
+    private fun loadDiskVectorCacheAsync() {
+        if (diskCacheLoaded) return
+        diskCacheLoaded = true
+        vectorExec.execute {
+            try {
+                val f = File(ctx.cacheDir, "lite_roads_cache.json")
+                if (!f.exists() || f.length() < 32L) return@execute
+                val raw = f.readText(Charsets.UTF_8)
+                val (roads, places) = parseOverpassJson(raw)
+                if (cachedRoads.isEmpty() && (roads.isNotEmpty() || places.isNotEmpty())) {
+                    cachedRoads = roads
+                    cachedPlaces = places
+                    postInvalidate()
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
     private val placedLabels = ArrayList<RectF>(48)
 
@@ -470,6 +491,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     }
 
     private fun maybeFetchNearbyVectors() {
+        if (!diskCacheLoaded) loadDiskVectorCacheAsync()
         if (visibility != VISIBLE) return
         val (cLat, cLon) = currentViewCenter()
         val now = System.currentTimeMillis()
@@ -537,7 +559,16 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
         }
         if (jsonStr.isNullOrBlank()) return emptyList<VectorRoad>() to emptyList()
+        val parsed = parseOverpassJson(jsonStr)
+        if (parsed.first.isNotEmpty()) {
+            try {
+                File(ctx.cacheDir, "lite_roads_cache.json").writeText(jsonStr, Charsets.UTF_8)
+            } catch (_: Exception) {}
+        }
+        return parsed
+    }
 
+    private fun parseOverpassJson(jsonStr: String): Pair<List<VectorRoad>, List<VectorPlace>> {
         val root = JSONObject(jsonStr)
         val elements = root.optJSONArray("elements") ?: return emptyList<VectorRoad>() to emptyList()
         val roads = ArrayList<VectorRoad>(320)
@@ -868,25 +899,25 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             drawMapLabel(canvas, rName, rx, ry, 10f * dp1, isDark, isHighlight = false, dp1 = dp1)
         }
 
-        // 6. Hyundai Elite i20 Multi-Angle Sprite (0° / 35° / 64° tilt-matched) or Minimal Arrow
+        // 6. Hyundai Elite i20 True 12-Angle 3D Orbit Sprite (never flips upside down) + Road-Matched Scale
         val (carX, carY) = project(dispLat, dispLon)
         val chevronRot = ((dispBearing - effectiveDisplayBearingDeg()) % 360f + 360f) % 360f
         val useArrowOnly = AppConfig.getCarAvatarStyle(ctx) == CarAvatarStyle.ARROW
         ensureI20Sprites()
-        val carBmp = if (useArrowOnly) null else when {
-            effTilt < 0.28f -> i20Bmp2D
-            effTilt < 0.64f -> i20BmpMid
-            else -> i20Bmp3D
-        }
+        val is3DTilt = effTilt >= 0.25f
+        val orbitIdx = ((chevronRot / 30f).roundToInt() % 12 + 12) % 12
+        val carBmp = if (useArrowOnly) null else if (is3DTilt) (i20Bmps3D[orbitIdx] ?: i20Bmp2D) else i20Bmp2D
         if (carBmp != null) {
+            val roadScale = (pxPerMeter / 0.8f).coerceIn(0.45f, 2.2f)
+            val carHalf = (19f * dp1 * roadScale).coerceIn(13f * dp1, 34f * dp1)
             accentPaint.style = Paint.Style.FILL
-            accentPaint.color = (0x26 shl 24) or (activeAccent and 0xFFFFFF)
-            canvas.drawCircle(carX, carY + 2f * dp1, 28f * dp1, accentPaint)
+            accentPaint.color = (0x24 shl 24) or (activeAccent and 0xFFFFFF)
+            canvas.drawCircle(carX, carY + 1.5f * dp1, carHalf * 0.84f, accentPaint)
 
-            val carHalf = (34f * dp1 * (0.85f + 0.18f * (pxPerMeter / 0.8f).coerceIn(0.6f, 1.35f)))
             canvas.save()
             canvas.translate(carX, carY)
-            if (abs(chevronRot) > 0.5f) canvas.rotate(chevronRot)
+            // In 3D tilt, 12 baked yaw orbit sprites handle full 360° rotation cleanly without flipping upside-down!
+            if (!is3DTilt && abs(chevronRot) > 0.5f) canvas.rotate(chevronRot)
             spriteDst.set(-carHalf, -carHalf, carHalf, carHalf)
             canvas.drawBitmap(carBmp, null, spriteDst, spritePaint)
             canvas.restore()

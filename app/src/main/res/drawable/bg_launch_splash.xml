@@ -1,22 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Deep obsidian studio background visible from Frame 0 (zero black gap) -->
     <item>
         <shape android:shape="rectangle">
-            <gradient
-                android:type="radial"
-                android:gradientRadius="520dp"
-                android:centerX="0.5"
-                android:centerY="0.48"
-                android:startColor="#0E1729"
-                android:centerColor="#070B13"
-                android:endColor="#05070C" />
+            <solid android:color="#0D1117" />
         </shape>
     </item>
-    <!-- Centered Vektor vector emblem -->
     <item
-        android:width="156dp"
-        android:height="156dp"
+        android:width="144dp"
+        android:height="144dp"
         android:drawable="@drawable/ic_launcher_foreground"
         android:gravity="center" />
 </layer-list>

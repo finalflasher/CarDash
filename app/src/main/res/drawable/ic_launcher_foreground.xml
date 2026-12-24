@@ -1,40 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Pure flat minimal geometric V emblem -->
     <path
-        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z"
-        android:strokeWidth="1.4"
-        android:strokeColor="#28FFFFFF"
-        android:fillColor="#00000000"/>
-    <path android:pathData="M31,34 L43.5,34 L54,64 L47.5,76 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="31"
-                android:startY="34"
-                android:endX="54"
-                android:endY="76"
-                android:startColor="#FFFFFF"
-                android:endColor="#94A3B8"/>
-        </aapt:attr>
-    </path>
-    <path android:pathData="M77,34 L64.5,34 L54,64 L47.5,76 L54,76 L60.5,76 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="77"
-                android:startY="34"
-                android:endX="54"
-                android:endY="76"
-                android:startColor="#38BDF8"
-                android:endColor="#0A84FF"/>
-        </aapt:attr>
-    </path>
-    <path
-        android:pathData="M54,43 L58.2,49.5 L54,47.8 L49.8,49.5 Z"
-        android:fillColor="#F8FAFC"/>
+        android:pathData="M30,33 L41,33 L54,66 L67,33 L78,33 L58.5,77 L49.5,77 Z"
+        android:fillColor="#FFFFFF"/>
 </vector>
