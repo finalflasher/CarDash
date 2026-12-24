@@ -70,6 +70,38 @@ object OfflineMusicManager {
 
     fun isDownloaded(ctx: Context, videoId: String): Boolean = getLocalFile(ctx, videoId) != null
 
+    fun getLocalThumbFile(ctx: Context, videoId: String): File? {
+        if (videoId.isBlank()) return null
+        val f = File(musicDir(ctx), "${safeKey(videoId)}.jpg")
+        return if (f.exists() && f.length() > 256L) f else null
+    }
+
+    fun saveLocalThumb(ctx: Context, videoId: String, thumbUrl: String): File? {
+        if (videoId.isBlank()) return null
+        val outF = File(musicDir(ctx), "${safeKey(videoId)}.jpg")
+        if (outF.exists() && outF.length() > 256L) return outF
+        val candidates = ArrayList<String>(2)
+        if (thumbUrl.startsWith("http")) candidates.add(thumbUrl)
+        if (videoId.length == 11 && videoId.matches(Regex("[a-zA-Z0-9_-]{11}"))) {
+            candidates.add("https://i.ytimg.com/vi/$videoId/hqdefault.jpg")
+        }
+        for (u in candidates) {
+            try {
+                val req = Request.Builder().url(u).header("User-Agent", TurboNetwork.CHROME_MOBILE_UA).build()
+                TurboNetwork.backgroundClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bytes = resp.body?.bytes()
+                        if (bytes != null && bytes.size > 256) {
+                            outF.writeBytes(bytes)
+                            return outF
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
     fun getStorageInfo(ctx: Context): StorageInfo {
         val dir = musicDir(ctx)
         val files = dir.listFiles()?.filter {
@@ -107,7 +139,10 @@ object OfflineMusicManager {
                         subtitle = o.optString("subtitle", "Offline") + " • Offline Audio (${formatBytes(localF.length())})",
                         url = o.optString("origUrl", localF.absolutePath),
                         sourceType = MediaSourceType.YT_MUSIC,
-                        thumbUrl = o.optString("thumbUrl", ""),
+                        thumbUrl = getLocalThumbFile(ctx, vid)?.let { "file://${it.absolutePath}" }
+                            ?: o.optString("thumbUrl", "").ifBlank {
+                                if (vid.length == 11) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else ""
+                            },
                         durationMs = o.optLong("durationMs", 0L),
                         durationLabel = o.optString("durationLabel", "")
                     )
@@ -150,6 +185,7 @@ object OfflineMusicManager {
         val dir = musicDir(ctx)
         File(dir, "$key.m4a").delete()
         File(dir, "$key.webm").delete()
+        File(dir, "$key.jpg").delete()
         val idxF = indexFile(ctx)
         if (!idxF.exists()) return
         try {
@@ -260,6 +296,7 @@ object OfflineMusicManager {
                 File(dir, "$key.webm").delete()
                 val target = File(dir, "$key.$ext")
                 tmp.renameTo(target)
+                saveLocalThumb(ctx, vid, entry.thumbUrl)
                 upsertIndex(ctx, entry)
                 true
             } else {

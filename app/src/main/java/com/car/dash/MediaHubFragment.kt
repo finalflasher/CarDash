@@ -5151,9 +5151,55 @@ class MediaHubFragment : Fragment() {
         }
         lifecycleScope.launch(Dispatchers.IO) {
             try {
+                val appCtx = context?.applicationContext
                 val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
-                val rawBmp = URL(thumbUrl).openStream().use { BitmapFactory.decodeStream(it, null, opts) }
-                    ?: URL(thumbUrl.replace("sddefault.jpg", "hqdefault.jpg")).openStream().use { BitmapFactory.decodeStream(it, null, opts) }
+                var loadedBmp: Bitmap? = null
+                if (thumbUrl.startsWith("file://")) {
+                    val lf = java.io.File(thumbUrl.removePrefix("file://"))
+                    if (lf.exists()) loadedBmp = BitmapFactory.decodeFile(lf.absolutePath, opts)
+                } else {
+                    val activeVid = currentPlayingEntry?.let { OfflineMusicManager.keyFor(it) } ?: ""
+                    if (appCtx != null && activeVid.isNotBlank()) {
+                        OfflineMusicManager.getLocalThumbFile(appCtx, activeVid)?.let { lf ->
+                            loadedBmp = BitmapFactory.decodeFile(lf.absolutePath, opts)
+                        }
+                    }
+                    if (loadedBmp == null && appCtx != null) {
+                        val artDir = java.io.File(appCtx.filesDir, "vektor_thumbs").apply { if (!exists()) mkdirs() }
+                        val kh = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(thumbUrl.toByteArray()).joinToString("") { "%02x".format(it) }
+                        val df = java.io.File(artDir, "$kh.img")
+                        if (df.exists() && df.length() > 128L) {
+                            loadedBmp = BitmapFactory.decodeFile(df.absolutePath, opts)
+                        }
+                        if (loadedBmp == null) {
+                            val urlsToTry = listOf(thumbUrl, thumbUrl.replace("sddefault.jpg", "hqdefault.jpg")).distinct()
+                            for (u in urlsToTry) {
+                                try {
+                                    val req = Request.Builder().url(u).header("User-Agent", TurboNetwork.CHROME_DESKTOP_UA).build()
+                                    TurboNetwork.backgroundClient.newCall(req).execute().use { resp ->
+                                        if (resp.isSuccessful) {
+                                            val bytes = resp.body?.bytes()
+                                            if (bytes != null && bytes.size > 128) {
+                                                val dec = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                                                if (dec != null) {
+                                                    loadedBmp = dec
+                                                    runCatching { df.writeBytes(bytes) }
+                                                    if (activeVid.isNotBlank() && OfflineMusicManager.isDownloaded(appCtx, activeVid)) {
+                                                        val safe = activeVid.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64)
+                                                        runCatching { java.io.File(java.io.File(appCtx.filesDir, "offline_music"), "$safe.jpg").writeBytes(bytes) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (loadedBmp != null) break
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+                val rawBmp = loadedBmp
                 if (rawBmp != null) {
                     val side = minOf(rawBmp.width, (rawBmp.height * 0.75f).toInt().coerceAtLeast(1))
                     val x = ((rawBmp.width - side) / 2).coerceAtLeast(0)
@@ -6457,6 +6503,13 @@ class MediaHubFragment : Fragment() {
             scope.launch(Dispatchers.IO) {
                 var bmp: Bitmap? = null
                 try {
+                    if (url.startsWith("file://")) {
+                        val lf = java.io.File(url.removePrefix("file://"))
+                        if (lf.exists() && lf.length() > 128L) {
+                            bmp = decodeDownsampledRgb565(lf.readBytes(), maxDim)
+                            bmp?.let { cache.put(url, it) }
+                        }
+                    } else {
                     val thumbDir = java.io.File(appCtx.filesDir, "vektor_thumbs").apply { if (!exists()) mkdirs() }
                     val keyHash = java.security.MessageDigest.getInstance("SHA-256")
                         .digest(url.toByteArray())
@@ -6487,6 +6540,7 @@ class MediaHubFragment : Fragment() {
                                 }
                             }
                         }
+                    }
                     }
                 } catch (_: Exception) {
                 } finally {

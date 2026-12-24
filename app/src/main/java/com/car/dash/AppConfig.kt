@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "10.5.2"
+    const val APP_VERSION = "10.5.3"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +

@@ -4162,9 +4162,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
         val locEnabled = try { lm?.isLocationEnabled ?: true } catch (_: Exception) { true }
         val now = System.currentTimeMillis()
-        val hasFreshNmea = (now - lastHotspotGpsMs) < 10_000L
-        val hasFreshHwGps = (now - lastHardwareGpsMs) < 12_000L
-        val hasFreshNet = (now - lastNonHwGpsMs) < 30_000L
+        val hasFreshNmea = (now - lastHotspotGpsMs) < 25_000L
+        val hasFreshHwGps = (now - lastHardwareGpsMs) < 35_000L
+        val hasFreshNet = (now - lastNonHwGpsMs) < 60_000L
+        val hasActiveDriveLock = (gnssSatUsed >= 4) || (currentSpeedKmh >= 4 && (now - lastHardwareGpsMs) < 90_000L)
         when {
             hasFreshNmea -> {
                 applyGpsBadgeState("iPhone NMEA", visible = false, dotCol = 0xFF22C55E.toInt())
@@ -4172,7 +4173,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             !locEnabled -> {
                 applyGpsBadgeState("Location OFF • Tap", visible = true, dotCol = 0xFFEF4444.toInt(), textCol = 0xFFEF4444.toInt())
             }
-            hasFreshHwGps -> {
+            hasFreshHwGps || hasActiveDriveLock -> {
                 val accStr = if (lastGpsAccuracyM < 200f) "${lastGpsAccuracyM.roundToInt()}m" else ""
                 val satStr = if (gnssSatUsed > 0) "${gnssSatUsed} sat" else accStr
                 applyGpsBadgeState(if (satStr.isNotBlank()) "GPS • $satStr" else "GPS Lock", visible = false, dotCol = 0xFF22C55E.toInt())
@@ -5934,7 +5935,8 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         when {
             prov == LocationManager.GPS_PROVIDER -> {
-                if (acc > 150f) return
+                val maxGpsAcc = if (location.hasSpeed() && location.speed > 1.2f) 300f else 150f
+                if (acc > maxGpsAcc) return
                 val rawKmh = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt().coerceAtLeast(0) else 0
                 val kmh = if (rawKmh < 3) 0 else rawKmh
                 applyCapturedLocation(

@@ -87,6 +87,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     // Background OSM Vector Roads + Places snapshot (lock-free reads on UI thread)
     @Volatile private var cachedRoads: List<VectorRoad> = emptyList()
     @Volatile private var cachedPlaces: List<VectorPlace> = emptyList()
+    @Volatile private var bundledOfflinePlaces: List<VectorPlace> = emptyList()
     @Volatile private var lastFetchLat: Double = Double.NaN
     @Volatile private var lastFetchLon: Double = Double.NaN
     @Volatile private var lastFetchMs: Long = 0L
@@ -184,6 +185,23 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         if (diskCacheLoaded) return
         diskCacheLoaded = true
         vectorExec.execute {
+            try {
+                val rawPlaces = ctx.assets.open("places_india.json").bufferedReader().use { it.readText() }
+                val arr = org.json.JSONArray(rawPlaces)
+                val loaded = ArrayList<VectorPlace>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val n = o.optString("n", "").trim()
+                    if (n.isNotEmpty()) {
+                        loaded.add(VectorPlace(n, o.optInt("k", 1), o.optDouble("a"), o.optDouble("o")))
+                    }
+                }
+                if (loaded.isNotEmpty()) {
+                    bundledOfflinePlaces = loaded
+                    postInvalidate()
+                }
+            } catch (_: Exception) {
+            }
             try {
                 val f = File(ctx.cacheDir, "lite_roads_cache.json")
                 if (!f.exists() || f.length() < 32L) return@execute
@@ -639,7 +657,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         lastFetchMs = now
         vectorExec.execute {
             try {
-                val (roads, places) = fetchOverpassVectors(cLat, cLon, bucket)
+                val (ofmR, ofmP) = OpenFreeMapVectors.fetchVectors(ctx, cLat, cLon, bucket)
+                val (roads, places) = if (ofmR.isNotEmpty() || ofmP.isNotEmpty()) {
+                    ofmR.map { VectorRoad(it.name, it.tier, it.pts, it.hash) } to
+                        ofmP.map { VectorPlace(it.name, it.kind, it.lat, it.lon) }
+                } else {
+                    fetchOverpassVectors(cLat, cLon, bucket)
+                }
                 if (roads.isNotEmpty() || places.isNotEmpty()) {
                     val keptRoads = if (roads.isNotEmpty()) roads else cachedRoads
                     val keptPlaces = mergePlacesKeepingExisting(places, cachedPlaces)
@@ -1129,7 +1153,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         drawnPlaceNamesPool.clear()
         // Always show major offline regional cities/towns in Overview, Far, or Zoom Out (0ms Frame-1 labels!)
         if (isOverviewMode || activeCamPresetIdx >= 2 || pxPerMeter < 0.95f) {
-            for (city in offlineRegionalCities) {
+            val regionalList = if (bundledOfflinePlaces.isNotEmpty()) bundledOfflinePlaces else offlineRegionalCities
+            for (city in regionalList) {
                 val norm = city.name.trim().lowercase()
                 if (norm in drawnPlaceNamesPool) continue
                 val (cx, cy) = project(city.lat, city.lon)
