@@ -66,8 +66,8 @@ object GoogleAuthManager {
             val cleaned = raw
                 .replace("; wv)", ")")
                 .replace("; wv;", ";")
-                .replace(Regex("Version/[0-9.]+\s*"), "")
-                .replace(Regex("\s{2,}"), " ")
+                .replace(Regex("""Version/[0-9.]+\s*"""), "")
+                .replace(Regex("""\s{2,}"""), " ")
                 .trim()
             if (cleaned.contains("Chrome/")) cleaned else CLEAN_MOBILE_CHROME_UA
         } catch (_: Exception) {
