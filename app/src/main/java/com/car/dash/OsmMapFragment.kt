@@ -5619,9 +5619,11 @@ class OsmMapFragment : Fragment(), LocationListener {
             lp.height = scaledTopH
             searchBar.layoutParams = lp
         }
-        (speedCluster.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-            lp.height = scaledTopH
-            speedCluster.layoutParams = lp
+        (speedCard.parent as? View)?.let { sc ->
+            (sc.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.height = scaledTopH
+                sc.layoutParams = lp
+            }
         }
 
         speedCard.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false))
