@@ -969,18 +969,6 @@ class MainActivity : AppCompatActivity() {
             }
             previewCard.addView(preview3D, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 132, false)))
 
-            // 3D Garage Model Selector (18 Sketchfab 3D Models + 3D Arrow in clean 3-column grid)
-            val effectsCard = addCard(rightPane, "3D Car Effects & Motion")
-            addToggle(
-                effectsCard,
-                "Exhaust Smoke Particles (When Moving)",
-                AppConfig.isExhaustSmokeEnabled(ctx)
-            ) { on ->
-                AppConfig.setExhaustSmokeEnabled(ctx, on)
-                mapFragment()?.syncExhaustSmokeSetting(on)
-                Toast.makeText(ctx, if (on) "Exhaust Smoke ON" else "Exhaust Smoke OFF", Toast.LENGTH_SHORT).show()
-            }
-
             val modelCard = addCard(rightPane, "3D Car Garage (${CarAvatarStyle.entries.size} Models)")
             val modelButtons = mutableListOf<Pair<CarAvatarStyle, Button>>()
             fun refreshModelBtns() {
@@ -1092,78 +1080,10 @@ class MainActivity : AppCompatActivity() {
             swatchScroll.addView(swatchRow)
             colorCard.addView(swatchScroll)
 
-            val hlCard = addCard(rightPane, "Car Headlights (Low / High Beam)")
-            val hlRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-            val hlBtns = mutableListOf<Pair<HeadlightBeamMode, Button>>()
-            fun refreshHlBtns() {
-                val cur = AppConfig.getHeadlightBeamMode(ctx)
-                hlBtns.forEach { (m, btn) ->
-                    val sel = m == cur
-                    btn.background = if (sel) AppConfig.roundedBg(ctx, p.primary, 12) else AppConfig.floatingSurfaceBg(ctx, p, 12)
-                    btn.setTextColor(if (sel) p.onPrimary else p.textPrimary)
-                }
-            }
-            HeadlightBeamMode.entries.forEach { mode ->
-                val b = Button(ctx).apply {
-                    text = mode.label
-                    isAllCaps = false
-                    textSize = AppConfig.sp(ctx, 11.5f)
-                    typeface = tfBold
-                    setOnClickListener {
-                        AppConfig.setHeadlightBeamMode(ctx, mode)
-                        refreshHlBtns()
-                        preview3D.invalidate()
-                        mapFragment()?.syncCarDynamicStateToMap()
-                    }
-                }
-                hlBtns.add(mode to b)
-                hlRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 6 })
-            }
-            refreshHlBtns()
-            hlCard.addView(hlRow)
         }
 
         // ---- TAB 1: NAVIGATION & GPS ----
         fun renderNavigationTab() {
-            val offlineMapCard = addCard(rightPane, "Offline Maps (Select Area & Download)")
-            val regs = OfflineMapManager.listRegions(ctx)
-            val usedBytes = OfflineMapManager.getTotalTilesBytes(ctx)
-            val freeBytes = OfflineMapManager.getFreeBytes(ctx)
-            offlineMapCard.addView(TextView(ctx).apply {
-                text = "Saved Regions: ${regs.size} • Offline Map Size: ${OfflineMapManager.formatBytes(usedBytes)} • Free Storage: ${OfflineMapManager.formatBytes(freeBytes)}"
-                textSize = AppConfig.sp(ctx, 12f)
-                setTextColor(p.textSecondary)
-                setPadding(0, 0, 0, AppConfig.dp(ctx, 8, false))
-            })
-            val omRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-            val btnSelArea = Button(ctx).apply {
-                text = "Select & Download Map Area"
-                isAllCaps = false
-                typeface = tfBold
-                background = AppConfig.roundedBg(ctx, p.primary, 12)
-                setTextColor(p.onPrimary)
-                setOnClickListener {
-                    closeSettingsPanel()
-                    (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.openOfflineMapDownloaderOverlay()
-                }
-            }
-            val btnClearMaps = Button(ctx).apply {
-                text = "Clear"
-                isAllCaps = false
-                typeface = tfBold
-                background = AppConfig.floatingSurfaceBg(ctx, p, 12)
-                setTextColor(p.textPrimary)
-                setOnClickListener {
-                    OfflineMapManager.clearAllOfflineMaps(ctx)
-                    Toast.makeText(ctx, "Offline map tiles cleared", Toast.LENGTH_SHORT).show()
-                    closeSettingsPanel()
-                    showSettingsDialog(1)
-                }
-            }
-            omRow.addView(btnSelArea, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 8 })
-            omRow.addView(btnClearMaps, LinearLayout.LayoutParams(-2, -2))
-            offlineMapCard.addView(omRow)
-
             val perfCard = addCard(rightPane, "Map View & Performance")
             addToggle(
                 perfCard,

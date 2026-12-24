@@ -141,6 +141,23 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private val routePath = Path()
     private val roadPath = Path()
     private val carPath = Path()
+    private val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val spriteDst = RectF()
+    private var i20SpritesLoaded = false
+    private var i20Bmp2D: Bitmap? = null
+    private var i20BmpMid: Bitmap? = null
+    private var i20Bmp3D: Bitmap? = null
+
+    private fun ensureI20Sprites() {
+        if (i20SpritesLoaded) return
+        i20SpritesLoaded = true
+        fun loadAsset(path: String): Bitmap? = try {
+            ctx.assets.open(path).use { BitmapFactory.decodeStream(it) }
+        } catch (_: Exception) { null }
+        i20Bmp2D = loadAsset("cars/i20_2d.png")
+        i20BmpMid = loadAsset("cars/i20_mid.png")
+        i20Bmp3D = loadAsset("cars/i20_3d.png")
+    }
     private val placedLabels = ArrayList<RectF>(48)
 
     private val scaleDetector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -749,18 +766,19 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val pts = routePoints
         val tSegs = trafficRouteSegments
         if (pts.size >= 2) {
-            // Outer base halo for entire route
+            // Fixed semantic navigation route color (never altered by media monotone accent)
+            val navRouteBlue = if (isDark) 0xFF2589FF.toInt() else 0xFF0066CC.toInt()
             routePath.reset()
             for (k in pts.indices) {
                 val (px, py) = project(pts[k].first, pts[k].second)
                 if (k == 0) routePath.moveTo(px, py) else routePath.lineTo(px, py)
             }
             roadBasePaint.strokeWidth = 22f * dp1
-            roadBasePaint.color = (0x34 shl 24) or (activeAccent and 0xFFFFFF)
+            roadBasePaint.color = (0x36 shl 24) or (navRouteBlue and 0xFFFFFF)
             canvas.drawPath(routePath, roadBasePaint)
 
             if (isTrafficVisible && tSegs.isNotEmpty()) {
-                // Draw live traffic-colored segments (Blue/Green normal, Amber slow, Red jam)
+                // Semantic live traffic segments: Nav Blue (smooth), Amber (slow), Red (jam)
                 roadGlowPaint.strokeWidth = 12.5f * dp1
                 for ((segPts, segColor) in tSegs) {
                     if (segPts.size < 2) continue
@@ -769,14 +787,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                         val (sx, sy) = project(segPts[k].first, segPts[k].second)
                         if (k == 0) roadPath.moveTo(sx, sy) else roadPath.lineTo(sx, sy)
                     }
-                    // Replace default plain Google blue with active secondary accent on smooth segments, keep Amber/Red traffic alerts vivid
                     val isDefaultBlue = (segColor and 0xFFFFFF) == 0x1A73E8 || (segColor and 0xFFFFFF) == 0x0A84FF
-                    roadGlowPaint.color = if (isDefaultBlue) activeAccent else segColor
+                    roadGlowPaint.color = if (isDefaultBlue) navRouteBlue else segColor
                     canvas.drawPath(roadPath, roadGlowPaint)
                 }
             } else {
                 roadGlowPaint.strokeWidth = 12.5f * dp1
-                roadGlowPaint.color = activeAccent
+                roadGlowPaint.color = navRouteBlue
                 canvas.drawPath(routePath, roadGlowPaint)
             }
 
@@ -851,35 +868,52 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             drawMapLabel(canvas, rName, rx, ry, 10f * dp1, isDark, isHighlight = false, dp1 = dp1)
         }
 
-        // 6. Crisp Glowing Navigation Puck / Car Arrow (accent-synced!)
+        // 6. Hyundai Elite i20 Multi-Angle Sprite (0° / 35° / 64° tilt-matched) or Minimal Arrow
         val (carX, carY) = project(dispLat, dispLon)
-        accentPaint.style = Paint.Style.FILL
-        accentPaint.color = (0x38 shl 24) or (activeAccent and 0xFFFFFF)
-        canvas.drawCircle(carX, carY, 22f * dp1, accentPaint)
-
-        accentPaint.color = activeAccent
-        canvas.drawCircle(carX, carY, 14f * dp1, accentPaint)
-
-        accentPaint.style = Paint.Style.STROKE
-        accentPaint.strokeWidth = 2.2f * dp1
-        accentPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawCircle(carX, carY, 14f * dp1, accentPaint)
-
-        // Forward chevron rotated by relative bearing (tracks manual 2-finger rotation accurately!)
-        canvas.save()
-        canvas.translate(carX, carY)
         val chevronRot = ((dispBearing - effectiveDisplayBearingDeg()) % 360f + 360f) % 360f
-        if (abs(chevronRot) > 0.5f) canvas.rotate(chevronRot)
-        carPath.reset()
-        carPath.moveTo(0f, -8f * dp1)
-        carPath.lineTo(6f * dp1, 6f * dp1)
-        carPath.lineTo(0f, 2.6f * dp1)
-        carPath.lineTo(-6f * dp1, 6f * dp1)
-        carPath.close()
-        accentPaint.style = Paint.Style.FILL
-        accentPaint.color = p.onPrimary
-        canvas.drawPath(carPath, accentPaint)
-        canvas.restore()
+        val useArrowOnly = AppConfig.getCarAvatarStyle(ctx) == CarAvatarStyle.ARROW_3D
+        ensureI20Sprites()
+        val carBmp = if (useArrowOnly) null else when {
+            effTilt < 0.28f -> i20Bmp2D
+            effTilt < 0.64f -> i20BmpMid
+            else -> i20Bmp3D
+        }
+        if (carBmp != null) {
+            accentPaint.style = Paint.Style.FILL
+            accentPaint.color = (0x26 shl 24) or (activeAccent and 0xFFFFFF)
+            canvas.drawCircle(carX, carY + 2f * dp1, 28f * dp1, accentPaint)
+
+            val carHalf = (34f * dp1 * (0.85f + 0.18f * (pxPerMeter / 0.8f).coerceIn(0.6f, 1.35f)))
+            canvas.save()
+            canvas.translate(carX, carY)
+            if (abs(chevronRot) > 0.5f) canvas.rotate(chevronRot)
+            spriteDst.set(-carHalf, -carHalf, carHalf, carHalf)
+            canvas.drawBitmap(carBmp, null, spriteDst, spritePaint)
+            canvas.restore()
+        } else {
+            accentPaint.style = Paint.Style.FILL
+            accentPaint.color = (0x38 shl 24) or (activeAccent and 0xFFFFFF)
+            canvas.drawCircle(carX, carY, 22f * dp1, accentPaint)
+            accentPaint.color = activeAccent
+            canvas.drawCircle(carX, carY, 14f * dp1, accentPaint)
+            accentPaint.style = Paint.Style.STROKE
+            accentPaint.strokeWidth = 2.2f * dp1
+            accentPaint.color = 0xFFFFFFFF.toInt()
+            canvas.drawCircle(carX, carY, 14f * dp1, accentPaint)
+            canvas.save()
+            canvas.translate(carX, carY)
+            if (abs(chevronRot) > 0.5f) canvas.rotate(chevronRot)
+            carPath.reset()
+            carPath.moveTo(0f, -8f * dp1)
+            carPath.lineTo(6f * dp1, 6f * dp1)
+            carPath.lineTo(0f, 2.6f * dp1)
+            carPath.lineTo(-6f * dp1, 6f * dp1)
+            carPath.close()
+            accentPaint.style = Paint.Style.FILL
+            accentPaint.color = p.onPrimary
+            canvas.drawPath(carPath, accentPaint)
+            canvas.restore()
+        }
 
         // Live 2-finger tilt angle HUD readout (auto-fades after 1.1s)
         if (System.currentTimeMillis() - lastTiltTouchMs < 1100L) {

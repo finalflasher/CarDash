@@ -11,8 +11,8 @@ android {
         applicationId = "com.car.dash"
         minSdk = 28
         targetSdk = 34
-        versionCode = 96
-        versionName = "8.0.0"
+        versionCode = 97
+        versionName = "9.0.0"
     }
 
     signingConfigs {

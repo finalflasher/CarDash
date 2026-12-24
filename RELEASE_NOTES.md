@@ -1,6 +1,7 @@
-# Vektor v8.0.0 (Monotone Minimal Lite OS)
+# Vektor v9.0.0 (Pure Native Lite Nav + Elite i20 OS)
 
-- **Bloat Stripped (6 Heavy Modules Deleted):** Removed Cockpit/Speedometer panel (`SpeedometerClusterOverlay`), 3D OpenGL Car (`GlCar3DView`, `CarAvatarRenderer`), duplicate `ObdTelemetryManager`, and Weather particle overlay/fetcher (`MapWeatherOverlayView`, `WeatherManager`) + Dock/Map buttons.
-- **Pure Flat Minimalistic UI (Zero Frosted Glass):** Removed `FrostedGlassDrawable` and GPU `frostedShaderPool` completely; every panel (Map, Media, Dock, App Drawer, Settings) now uses ultra-fast flat `GradientDrawable` surfaces with subtle `1dp` tonal hairline borders and zero elevation shadows.
-- **Dynamic Media-Accent Monotone Theme:** Automatically extracts the dominant hue from the playing media thumbnail and shifts the entire app (Root, Dock, Lite Vector Map, Roads, Route, Media, Settings) into one cohesive monotone tonal palette in Night, Grey, and Day modes (reverts to crisp slate-blue when idle).
-- **Maximum Speed:** Zero per-frame `LinearGradient` allocations in `LiteNavCanvasView`, 100% lazy `WebView` with auto-destroy in Lite Mode, and zero background weather network calls.
+- **100% Native Map (Zero Chromium WebView):** Removed MapLibre GL WebView (`maplibre-gl.js`, `maplibre-gl.css`, `i20.glb`, `ensureWebMapInitialized`, and 2,100+ lines of HTML/JS map bridge) plus the obsolete `⚡` Lite/Full toggle button.
+- **Hyundai Elite i20 Multi-Angle Sprite on Native Map:** Baked 3-angle transparent sprites (`0°` top-down, `35°` mid, `64°` 3D rear-chase) directly from `i20.glb` — rotates with heading and switches angle with 2-finger 3D tilt at 60 FPS with 0 OpenGL overhead.
+- **Fixed Semantic Route Colors:** Active navigation route stays crisp Nav Blue (clear), Amber (slow), Red (jam), and Green (turn beacon) regardless of dynamic media monotone theme shifts.
+- **Minimal Monotone Turn Pill:** Replaced the bulky green turn banner with a clean flat monotone pill matching the active media palette, with compact `Map` + `✕` actions.
+- **Dead Settings Stripped:** Removed WebView-only Exhaust Smoke, Headlight Beam, and Offline MapLibre Tile Downloader cards.
