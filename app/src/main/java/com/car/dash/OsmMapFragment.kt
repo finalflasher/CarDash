@@ -2525,7 +2525,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         Toast.makeText(requireContext(), "Routing Engine: $providerLabel", Toast.LENGTH_SHORT).show()
         val r = pendingRoute
         if (r != null) {
-            previewRouteToPoint(r.destPt, r.destName, r.destSubtitle, autoResumeNav = isNavigating)
+            previewRouteToPoint(r.destPoint, r.destName, r.destSubtitle, autoResumeNav = isNavigating)
         }
     }
 
