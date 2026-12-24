@@ -88,6 +88,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     @Volatile private var cachedRoads: List<VectorRoad> = emptyList()
     @Volatile private var cachedPlaces: List<VectorPlace> = emptyList()
     @Volatile private var bundledOfflinePlaces: List<VectorPlace> = emptyList()
+    @Volatile private var cachedPolys: List<LiteVectorPoly> = emptyList()
+    private val polyZoneCache = LinkedHashMap<String, List<LiteVectorPoly>>(8, 0.75f, true)
+    private val polyFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val polyStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.0f }
+    private val polyPath = Path()
     @Volatile private var lastFetchLat: Double = Double.NaN
     @Volatile private var lastFetchLon: Double = Double.NaN
     @Volatile private var lastFetchMs: Long = 0L
@@ -154,7 +159,6 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     @Volatile private var i20SpritesLoading = false
     @Volatile private var i20Bmp2D: Bitmap? = null
     private val i20Bmps3D = arrayOfNulls<Bitmap>(12)
-    private val i20Bmps3DLow = arrayOfNulls<Bitmap>(12)
     private val i20Bmps3DMid = arrayOfNulls<Bitmap>(12)
     private var activeCamPresetIdx: Int = 1
     private val drawnPlaceNamesPool = HashSet<String>(64)
@@ -174,7 +178,6 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             i20Bmp2D = loadAsset("cars/i20_2d.png")
             for (i in 0 until 12) {
                 i20Bmps3D[i] = loadAsset("cars/i20_3d_${i}.png")
-                i20Bmps3DLow[i] = loadAsset("cars/i20_3d_low_${i}.png")
                 i20Bmps3DMid[i] = loadAsset("cars/i20_3d_mid_${i}.png")
             }
             postInvalidate()
@@ -635,6 +638,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 if (lastFetchZoomBucket != bucket || cachedRoads.isEmpty()) {
                     cachedRoads = if (r.isNotEmpty()) r else cachedRoads
                     cachedPlaces = mergePlacesKeepingExisting(pl, cachedPlaces)
+                    polyZoneCache[key]?.let { if (it.isNotEmpty()) cachedPolys = it }
                     lastFetchLat = cLat
                     lastFetchLon = cLon
                     lastFetchZoomBucket = bucket
@@ -657,12 +661,16 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         lastFetchMs = now
         vectorExec.execute {
             try {
-                val (ofmR, ofmP) = OpenFreeMapVectors.fetchVectors(ctx, cLat, cLon, bucket)
-                val (roads, places) = if (ofmR.isNotEmpty() || ofmP.isNotEmpty()) {
-                    ofmR.map { VectorRoad(it.name, it.tier, it.pts, it.hash) } to
-                        ofmP.map { VectorPlace(it.name, it.kind, it.lat, it.lon) }
+                val ofm = OpenFreeMapVectors.fetchVectors(ctx, cLat, cLon, bucket)
+                val (roads, places) = if (ofm.roads.isNotEmpty() || ofm.places.isNotEmpty()) {
+                    ofm.roads.map { VectorRoad(it.name, it.tier, it.pts, it.hash) } to
+                        ofm.places.map { VectorPlace(it.name, it.kind, it.lat, it.lon) }
                 } else {
                     fetchOverpassVectors(cLat, cLon, bucket)
+                }
+                if (ofm.polys.isNotEmpty()) {
+                    synchronized(vectorZoneCache) { polyZoneCache[key] = ofm.polys }
+                    cachedPolys = ofm.polys
                 }
                 if (roads.isNotEmpty() || places.isNotEmpty()) {
                     val keptRoads = if (roads.isNotEmpty()) roads else cachedRoads
@@ -990,23 +998,60 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
         }
 
+        // 2.5 Flat 2D Landuse, Park, Water & Building Footprint Blocks (Google Dark-Mode Style)
+        val polys = cachedPolys
+        if (!isOverviewMode && polys.isNotEmpty()) {
+            val colLanduse = if (isDark) 0x16FFFFFF else 0x12000000
+            val colPark = if (isDark) 0x2622C55E else 0x2416A34A
+            val colWater = if (isDark) 0x3638BDF8 else 0x320284C7
+            val colBuilding = if (isDark) 0x2A94A3B8 else 0x2264748B
+            val colBuildingStroke = if (isDark) 0x36CBD5E1 else 0x2A475569
+            for (poly in polys) {
+                if (poly.kind == 3 && pxPerMeter < 0.28f) continue
+                polyPath.reset()
+                var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+                var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+                for (k in poly.pts.indices) {
+                    val (px, py) = project(poly.pts[k].first, poly.pts[k].second)
+                    if (k == 0) polyPath.moveTo(px, py) else polyPath.lineTo(px, py)
+                    if (px < minX) minX = px; if (px > maxX) maxX = px
+                    if (py < minY) minY = py; if (py > maxY) maxY = py
+                }
+                if (maxX < -60f || minX > w + 60f || maxY < -60f || minY > h + 60f) continue
+                if ((maxX - minX) < 2.2f && (maxY - minY) < 2.2f) continue
+                polyPath.close()
+                polyFillPaint.color = when (poly.kind) {
+                    3 -> colBuilding
+                    2 -> colWater
+                    1 -> colPark
+                    else -> colLanduse
+                }
+                canvas.drawPath(polyPath, polyFillPaint)
+                if (poly.kind == 3 && pxPerMeter >= 0.45f) {
+                    polyStrokePaint.color = colBuildingStroke
+                    canvas.drawPath(polyPath, polyStrokePaint)
+                }
+            }
+        }
+
         // 3. Draw Real Nearby Vector Roads + Crisp Live Traffic Overlay (Zero-GC pooled)
         val roads = cachedRoads
         placedLabelCount = 0
         namedRoadCandidatesPool.clear()
         val namedRoadCandidates = namedRoadCandidatesPool
         val trafficBucket = (System.currentTimeMillis() / 300_000L).toInt()
-        val roadCol3 = AppConfig.blendColors(p.surfaceContainer, p.primary, if (isDark) 0.42f else 0.36f)
-        val roadCol2 = AppConfig.blendColors(p.surfaceContainer, p.primary, if (isDark) 0.24f else 0.20f)
-        val roadCol1 = AppConfig.blendColors(p.surface, p.surfaceContainer, 0.85f)
-        val roadCol0 = AppConfig.blendColors(p.bgRoot, p.surfaceContainer, 0.65f)
+        val roadCol3 = if (isDark) 0xFF64748B.toInt() else 0xFF475569.toInt()
+        val roadCol2 = if (isDark) 0xFF4B5563.toInt() else 0xFF64748B.toInt()
+        val roadCol1 = if (isDark) 0xFF3A414D.toInt() else 0xFF94A3B8.toInt()
+        val roadCol0 = if (isDark) 0xFF2E343E.toInt() else 0xFFCBD5E1.toInt()
 
         if (!isOverviewMode) for (road in roads) {
             if (road.tier == 0 && pxPerMeter < 0.22f) continue
-            if (road.tier == 1 && pxPerMeter < 0.10f) continue
+            if (road.tier == 1 && pxPerMeter < 0.08f) continue
 
             roadPath.reset()
-            var anyOnScreen = false
+            var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+            var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
             var midX = 0f
             var midY = 0f
             val midIdx = road.pts.size / 2
@@ -1017,9 +1062,10 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     midX = rx
                     midY = ry
                 }
-                if (rx in -80f..(w + 80f) && ry in -80f..(h + 80f)) anyOnScreen = true
+                if (rx < minX) minX = rx; if (rx > maxX) maxX = rx
+                if (ry < minY) minY = ry; if (ry > maxY) maxY = ry
             }
-            if (!anyOnScreen) continue
+            if (maxX < -80f || minX > w + 80f || maxY < -80f || minY > h + 80f) continue
 
             val zoomScale = (pxPerMeter / 0.8f).coerceIn(0.45f, 2.2f)
             val roadW = when (road.tier) {
@@ -1204,7 +1250,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val orbitIdx = ((chevronRot / 30f).roundToInt() % 12 + 12) % 12
         val carBmp = if (useArrowOnly) null else if (is3DTilt) {
             val ring = when {
-                activeCamPresetIdx == 0 -> i20Bmps3DLow[orbitIdx]
+                activeCamPresetIdx <= 1 -> i20Bmps3DMid[orbitIdx]
                 activeCamPresetIdx == 1 -> i20Bmps3DMid[orbitIdx]
                 else -> i20Bmps3D[orbitIdx]
             }
