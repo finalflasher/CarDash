@@ -1,7 +1,5 @@
-## Vektor v10.5.1
+## Vektor v10.5.2
 
-- **Instant Full-Viewport Places (Split Overpass Engine):** Separated Overpass `node["place"]` (including villages/sectors) from `way["highway"]` into two independent parallel requests so heavy NCR road queries never time out place labels; added immediate fetch on camera preset switch and doubled label pool (48 → 96).
-- **Clean Car Avatar:** Removed the tinted halo circle behind the Hyundai Elite i20 avatar so only its crisp baked shadow renders.
-- **OTA Version Sync Fixed:** Synced `AppConfig.APP_VERSION` with `10.5.1` to stop repeat update popups.
-- **Slimmer Proportional Left Dock & Live Preview:** Slimmed left dock base width (`68dp` → `52dp`) to match search bar & rail scaling; dragging the UI Scale slider temporarily unhides the left dock and resumes auto-hide on release.
-- **3D Vehicle Top-First in Appearance:** Moved 3D Vehicle Preview & Car Garage to the top of Settings → Appearance.
+- **3-Tier 3D Tilt i20 Sprites:** Added 12 mid-tilt (36°) sprites (`i20_3d_mid_0..11.png`) between max-tilt (21° Close) and high-tilt (52° Far/Zoom-Out) for smooth progression across every camera preset.
+- **Full Sector & Colony Coverage (`nwr["place"]` + `out center;`):** Fetches both point nodes and polygon centroids so Noida & Greater Noida West sectors/societies load across all 4 corners.
+- **Zero Road Disappearance:** Guarded `cachedRoads` & zone cache so slow/empty road fetches never wipe already-loaded roads.

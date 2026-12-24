@@ -154,6 +154,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     @Volatile private var i20Bmp2D: Bitmap? = null
     private val i20Bmps3D = arrayOfNulls<Bitmap>(12)
     private val i20Bmps3DLow = arrayOfNulls<Bitmap>(12)
+    private val i20Bmps3DMid = arrayOfNulls<Bitmap>(12)
     private var activeCamPresetIdx: Int = 1
     private val drawnPlaceNamesPool = HashSet<String>(64)
     @Volatile private var diskCacheLoaded = false
@@ -173,6 +174,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             for (i in 0 until 12) {
                 i20Bmps3D[i] = loadAsset("cars/i20_3d_${i}.png")
                 i20Bmps3DLow[i] = loadAsset("cars/i20_3d_low_${i}.png")
+                i20Bmps3DMid[i] = loadAsset("cars/i20_3d_mid_${i}.png")
             }
             postInvalidate()
         }
@@ -639,9 +641,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             try {
                 val (roads, places) = fetchOverpassVectors(cLat, cLon, bucket)
                 if (roads.isNotEmpty() || places.isNotEmpty()) {
-                    synchronized(vectorZoneCache) { vectorZoneCache[key] = roads to places }
-                    cachedRoads = roads
-                    cachedPlaces = places
+                    val keptRoads = if (roads.isNotEmpty()) roads else cachedRoads
+                    val keptPlaces = mergePlacesKeepingExisting(places, cachedPlaces)
+                    synchronized(vectorZoneCache) { vectorZoneCache[key] = keptRoads to keptPlaces }
+                    cachedRoads = keptRoads
+                    cachedPlaces = keptPlaces
                     lastFetchLat = cLat
                     lastFetchLon = cLon
                     lastFetchZoomBucket = bucket
@@ -710,24 +714,24 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             2 -> """
                 [out:json][timeout:8];
                 (
-                  node["place"~"^(city|town|suburb)$"](around:38000,$lat,$lon);
-                  node["place"~"^(neighbourhood|locality|quarter|village)$"](around:16000,$lat,$lon);
+                  nwr["place"~"^(city|town|suburb)$"](around:38000,$lat,$lon);
+                  nwr["place"~"^(neighbourhood|locality|quarter|village)$"](around:16000,$lat,$lon);
                 );
-                out body;
+                out center;
             """.trimIndent()
             1 -> """
                 [out:json][timeout:8];
-                node["place"~"^(city|town|suburb|neighbourhood|locality|quarter|village)$"](around:14000,$lat,$lon);
-                out body;
+                nwr["place"~"^(city|town|suburb|neighbourhood|locality|quarter|village)$"](around:14000,$lat,$lon);
+                out center;
             """.trimIndent()
             else -> """
                 [out:json][timeout:8];
                 (
-                  node["place"~"^(city|town|suburb|neighbourhood|locality|quarter|village)$"](around:5500,$lat,$lon);
+                  nwr["place"~"^(city|town|suburb|neighbourhood|locality|quarter|village)$"](around:5500,$lat,$lon);
                   node["amenity"~"^(hospital|fuel)$"](around:2200,$lat,$lon);
                   node["railway"="station"](around:3500,$lat,$lon);
                 );
-                out body;
+                out center;
             """.trimIndent()
         }
         // Independent lean Roads query (fast tight radius to avoid HTTP 504)
@@ -813,7 +817,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val el = elements.optJSONObject(i) ?: continue
             val type = el.optString("type")
             val tags = el.optJSONObject("tags") ?: continue
-            if (type == "way") {
+            if (type == "way" && tags.has("highway")) {
                 val hw = tags.optString("highway")
                 val tier = when (hw) {
                     "motorway", "trunk" -> 3
@@ -831,11 +835,12 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 val name = tags.optString("name", "").trim()
                 val hCode = el.optLong("id", i.toLong()).hashCode()
                 if (pts.size >= 2) roads.add(VectorRoad(name, tier, pts, hCode))
-            } else if (type == "node") {
+            } else if (type == "node" || tags.has("place")) {
                 val name = tags.optString("name", "").trim()
                 if (name.isBlank()) continue
-                val nLat = el.optDouble("lat", Double.NaN)
-                val nLon = el.optDouble("lon", Double.NaN)
+                val center = el.optJSONObject("center")
+                val nLat = if (center != null) center.optDouble("lat", Double.NaN) else el.optDouble("lat", Double.NaN)
+                val nLon = if (center != null) center.optDouble("lon", Double.NaN) else el.optDouble("lon", Double.NaN)
                 if (nLat.isNaN() || nLon.isNaN()) continue
                 val place = tags.optString("place")
                 val kind = when {
@@ -929,8 +934,9 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             return sx to sy
         }
 
-        // 2. Subtle Monotone World-Anchored Reference Grid
-        gridPaint.color = ((if (isDark) 0x1A else 0x14) shl 24) or (p.primary and 0xFFFFFF)
+        // 2. Subtle Monotone World-Anchored Reference Grid (with smooth 3D horizon fade)
+        val gridBaseAlpha = if (isDark) 0x1A else 0x14
+        val gridRgb = p.primary and 0xFFFFFF
         val gridStepM = when {
             pxPerMeter < 0.08f -> 2000.0
             pxPerMeter < 0.25f -> 600.0
@@ -945,6 +951,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val lonB = ((baseEastIdx + halfSpan) * gridStepM) / metersPerDegLon
             val (x1, y1) = project(lineLat, lonA)
             val (x2, y2) = project(lineLat, lonB)
+            val fade = (1f - (abs(i).toFloat() / (halfSpan + 1f))).coerceIn(0.08f, 1f)
+            gridPaint.color = (((gridBaseAlpha * fade).toInt().coerceIn(2, 255)) shl 24) or gridRgb
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
         }
         for (j in -halfSpan..halfSpan) {
@@ -953,6 +961,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val latB = ((baseNorthIdx + halfSpan) * gridStepM) / metersPerDegLat
             val (x1, y1) = project(latA, lineLon)
             val (x2, y2) = project(latB, lineLon)
+            val fade = (1f - (abs(j).toFloat() / (halfSpan + 1f))).coerceIn(0.08f, 1f)
+            gridPaint.color = (((gridBaseAlpha * fade).toInt().coerceIn(2, 255)) shl 24) or gridRgb
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
         }
 
@@ -1167,8 +1177,14 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         ensureI20Sprites()
         val is3DTilt = effTilt >= 0.25f
         val orbitIdx = ((chevronRot / 30f).roundToInt() % 12 + 12) % 12
-        val useLowTilt3D = is3DTilt && (activeCamPresetIdx <= 1 || pxPerMeter >= 0.95f)
-        val carBmp = if (useArrowOnly) null else if (is3DTilt) ((if (useLowTilt3D) i20Bmps3DLow[orbitIdx] else i20Bmps3D[orbitIdx]) ?: i20Bmps3D[orbitIdx] ?: i20Bmp2D) else i20Bmp2D
+        val carBmp = if (useArrowOnly) null else if (is3DTilt) {
+            val ring = when {
+                activeCamPresetIdx == 0 -> i20Bmps3DLow[orbitIdx]
+                activeCamPresetIdx == 1 -> i20Bmps3DMid[orbitIdx]
+                else -> i20Bmps3D[orbitIdx]
+            }
+            ring ?: i20Bmps3D[orbitIdx] ?: i20Bmp2D
+        } else i20Bmp2D
         if (carBmp != null) {
             val roadScale = (pxPerMeter / 0.8f).coerceIn(0.45f, 2.2f)
             val carHalf = (19f * dp1 * roadScale).coerceIn(13f * dp1, 34f * dp1)
