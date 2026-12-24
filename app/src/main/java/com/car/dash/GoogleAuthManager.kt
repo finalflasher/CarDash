@@ -6,6 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
+import android.widget.EditText
+import android.app.AlertDialog
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -47,8 +54,26 @@ object GoogleAuthManager {
     private const val SWITCH_ACCOUNT_URL =
         "https://accounts.google.com/AccountChooser?service=youtube&uilel=3&hl=en&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
+        private const val EMBEDDED_LOGIN_URL =
+        "https://accounts.google.com/EmbeddedSetup?hl=en"
+
     private const val CLEAN_MOBILE_CHROME_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    private fun buildCleanChromeUa(ctx: Context): String {
+        return try {
+            val raw = WebSettings.getDefaultUserAgent(ctx)
+            val cleaned = raw
+                .replace("; wv)", ")")
+                .replace("; wv;", ";")
+                .replace(Regex("Version/[0-9.]+\s*"), "")
+                .replace(Regex("\s{2,}"), " ")
+                .trim()
+            if (cleaned.contains("Chrome/")) cleaned else CLEAN_MOBILE_CHROME_UA
+        } catch (_: Exception) {
+            CLEAN_MOBILE_CHROME_UA
+        }
+    }
 
     private val MICROG_PACKAGES = listOf(
         "app.revanced.android.gms" to "ReVanced microG (GmsCore)",
@@ -247,6 +272,79 @@ object GoogleAuthManager {
         titleCol.addView(titleTv)
         titleCol.addView(subTv)
 
+        var useEmbeddedMode = Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q
+        var embeddedRedirectedToYt = false
+
+        val btnMode = Button(activity).apply {
+            text = if (useEmbeddedMode) "A9 Safe" else "Standard"
+            isAllCaps = false
+            typeface = tfBold
+            textSize = 11.5f
+            minWidth = 0
+            minimumWidth = 0
+            background = AppConfig.roundedBg(activity, p.surfaceContainer, 12)
+            setTextColor(p.textPrimary)
+            setPadding(AppConfig.dp(activity, 10, false), AppConfig.dp(activity, 6, false), AppConfig.dp(activity, 10, false), AppConfig.dp(activity, 6, false))
+            setOnClickListener {
+                useEmbeddedMode = !useEmbeddedMode
+                embeddedRedirectedToYt = false
+                text = if (useEmbeddedMode) "A9 Safe" else "Standard"
+                val targetUrl = if (useEmbeddedMode) EMBEDDED_LOGIN_URL
+                    else if (forceSwitchAccount) SWITCH_ACCOUNT_URL else LOGIN_URL
+                webViewRef?.loadUrl(targetUrl, mapOf("X-Requested-With" to ""))
+            }
+        }
+
+        val btnSync = Button(activity).apply {
+            text = "Sync"
+            isAllCaps = false
+            typeface = tfBold
+            textSize = 11.5f
+            minWidth = 0
+            minimumWidth = 0
+            background = AppConfig.roundedBg(activity, p.surfaceContainer, 12)
+            setTextColor(p.textPrimary)
+            setPadding(AppConfig.dp(activity, 10, false), AppConfig.dp(activity, 6, false), AppConfig.dp(activity, 10, false), AppConfig.dp(activity, 6, false))
+            setOnClickListener {
+                val curCookies = AppConfig.getGoogleCookies(activity)
+                val input = EditText(activity).apply {
+                    hint = "Paste Vektor session cookie from Pad/Phone..."
+                    setTextColor(p.textPrimary)
+                    setHintTextColor(p.textSecondary)
+                    minLines = 2
+                    maxLines = 4
+                }
+                val b = AlertDialog.Builder(activity)
+                    .setTitle("Sync Google Session")
+                    .setMessage(if (curCookies.isNotBlank()) "Copy this device's session or paste from Redmi Pad 6 / phone:" else "Paste session copied from Redmi Pad 6 / phone:")
+                    .setView(input)
+                    .setPositiveButton("Apply") { _, _ ->
+                        val pasted = input.text?.toString()?.trim().orEmpty()
+                        if (hasValidSapisid(pasted)) {
+                            AppConfig.setGoogleCookies(activity, pasted)
+                            AppConfig.setGoogleAuthVerified(activity, true)
+                            YtExtractor.refreshAuth(activity)
+                            completed = true
+                            cleanupWebView()
+                            d.dismiss()
+                            Toast.makeText(activity, "Google Session Synced", Toast.LENGTH_SHORT).show()
+                            onCompleted(true)
+                        } else {
+                            Toast.makeText(activity, "Invalid session string", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .setNegativeButton("Close", null)
+                if (curCookies.isNotBlank()) {
+                    b.setNeutralButton("Copy Current") { _, _ ->
+                        val cb = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cb?.setPrimaryClip(ClipData.newPlainText("vektor_google_session", curCookies))
+                        Toast.makeText(activity, "Session copied to clipboard", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                b.show()
+            }
+        }
+
         val btnDone = Button(activity).apply {
             text = "Done"
             isAllCaps = false
@@ -274,6 +372,8 @@ object GoogleAuthManager {
             }
         }
         header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = 8 })
+        header.addView(btnMode, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 6 })
+        header.addView(btnSync, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 6 })
         header.addView(btnDone, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 6 })
         header.addView(btnCancel, LinearLayout.LayoutParams(-2, -2))
         root.addView(header)
@@ -296,9 +396,27 @@ object GoogleAuthManager {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
-            settings.userAgentString = CLEAN_MOBILE_CHROME_UA
+            settings.userAgentString = buildCleanChromeUa(activity)
             settings.javaScriptCanOpenWindowsAutomatically = true
             settings.setSupportMultipleWindows(false)
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun closeView() {
+                    mainHandler.post {
+                        if (!completed && !embeddedRedirectedToYt) {
+                            embeddedRedirectedToYt = true
+                            userVisitedAuthFlow = true
+                            webViewRef?.loadUrl("https://music.youtube.com/")
+                        }
+                    }
+                }
+                @JavascriptInterface
+                fun setBackButtonEnabled(@Suppress("UNUSED_PARAMETER") enabled: Boolean) {}
+                @JavascriptInterface
+                fun setNewAccountCreated() {}
+                @JavascriptInterface
+                fun getAndroidId(): String = "0"
+            }, "mm")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString().orEmpty()
@@ -334,6 +452,16 @@ object GoogleAuthManager {
             override fun run() {
                 if (completed || !d.isShowing) return
                 val u = wv.url.orEmpty()
+                if (useEmbeddedMode && !embeddedRedirectedToYt) {
+                    val gCookies = try { cm.getCookie("https://accounts.google.com").orEmpty() } catch (_: Exception) { "" }
+                    if (gCookies.contains("oauth_token=") || (gCookies.contains("SID=") && gCookies.contains("SAPISID="))) {
+                        embeddedRedirectedToYt = true
+                        userVisitedAuthFlow = true
+                        wv.loadUrl("https://music.youtube.com/")
+                        mainHandler.postDelayed(this, 1400L)
+                        return
+                    }
+                }
                 if (userVisitedAuthFlow && u.contains("youtube.com") && !u.contains("accounts.google.com") && tryCaptureSession()) {
                     return
                 }
@@ -365,13 +493,13 @@ object GoogleAuthManager {
                 mainHandler.post {
                     try { cm.flush() } catch (_: Exception) {}
                     if (d.isShowing && webViewRef != null) {
-                        wv.loadUrl(if (forceSwitchAccount) SWITCH_ACCOUNT_URL else LOGIN_URL, mapOf("X-Requested-With" to ""))
+                        wv.loadUrl(if (useEmbeddedMode) EMBEDDED_LOGIN_URL else if (forceSwitchAccount) SWITCH_ACCOUNT_URL else LOGIN_URL, mapOf("X-Requested-With" to ""))
                         mainHandler.postDelayed(pollTask, 2200L)
                     }
                 }
             }
         } else {
-            wv.loadUrl(LOGIN_URL, mapOf("X-Requested-With" to ""))
+            wv.loadUrl(if (useEmbeddedMode) EMBEDDED_LOGIN_URL else LOGIN_URL, mapOf("X-Requested-With" to ""))
             mainHandler.postDelayed(pollTask, 2200L)
         }
     }
