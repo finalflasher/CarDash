@@ -696,6 +696,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         liteNavView = LiteNavCanvasView(ctx).apply {
             visibility = if (startLite) View.VISIBLE else View.GONE
             setPerspective3D(!AppConfig.isMapPerformanceMode(ctx))
+            setTrafficVisible(AppConfig.isTrafficLayerEnabled(ctx))
             onUserExploreChanged = { exploring -> userExploringMap = exploring }
             if (startLite) updateCarState(currentLat, currentLon, currentBearing, currentSpeedKmh.toFloat())
         }
@@ -1175,6 +1176,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnTrafficToggle = makeIconBtn(ctx, R.drawable.ic_traffic, "Toggle Live Traffic") {
             val next = !AppConfig.isTrafficLayerEnabled(ctx)
             AppConfig.setTrafficLayerEnabled(ctx, next)
+            liteNavView?.setTrafficVisible(next)
             webMapView?.evaluateJavascript("window.setTrafficVisible && window.setTrafficVisible($next);", null)
             updateTrafficChipLabel()
             Toast.makeText(ctx, if (next) "Live Traffic: ON" else "Live Traffic: OFF", Toast.LENGTH_SHORT).show()
@@ -1525,6 +1527,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             webMapView?.onResume()
         }
         updateLiteNavChipStyle()
+        applyRightRailSimpleVisibility()
+        syncWeatherOverlay()
     }
 
     private fun updateLiteNavChipStyle() {
@@ -1995,10 +1999,13 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (::btnViewMode.isInitialized) btnViewMode else null,
             if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
             if (::btnPinCam.isInitialized) btnPinCam else null,
-            if (::btnWeather.isInitialized) btnWeather else null,
+            if (::btnWeather.isInitialized && !AppConfig.isLiteNavMapEnabled(ctx)) btnWeather else null,
             if (::btnVoiceMode.isInitialized) btnVoiceMode else null,
             if (::btnMapFullscreen.isInitialized) btnMapFullscreen else null
         ).forEach { it.isVisible = showSecondary }
+        if (::btnWeather.isInitialized && AppConfig.isLiteNavMapEnabled(ctx)) {
+            btnWeather.isVisible = false
+        }
     }
 
     private fun updateTelemetryBarVisibility() {
@@ -4774,6 +4781,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun pushRouteToMap(segments: List<Pair<List<MapPt>, Int>>) {
+        liteNavView?.updateRouteTrafficSegments(segments.map { (pts, col) -> pts.map { it.latitude to it.longitude } to col })
         val json = buildRouteGeoJson(segments)
         lastTrafficRouteGeoJson = json
         webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($json);", null)
@@ -8421,7 +8429,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val preview = AppConfig.getWeatherPreviewMode(ctx)
         val liveEffect = WeatherManager.latest?.effectKind ?: WeatherEffectKind.NONE
         val resolvedEffect = if (preview == WeatherEffectKind.AUTO_LIVE) liveEffect else preview
-        val visibleIn3D = !perf2D && fxEnabled
+        val visibleIn3D = !perf2D && fxEnabled && !AppConfig.isLiteNavMapEnabled(ctx)
         weatherOverlay.updateState(
             effect = resolvedEffect,
             intensityVal = intensity,

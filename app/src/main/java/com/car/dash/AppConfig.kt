@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.14.0"
+    const val APP_VERSION = "6.15.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -219,6 +219,11 @@ object AppConfig {
 
     // Lowest-priority music/video thumbnail accent tint for frosted glass (0 = neutral grey when idle)
     @Volatile var activeMusicTintColor: Int = 0
+    @Volatile var activeMusicSecondaryAccent: Int = 0
+    fun invalidatePaletteCache() {
+        cachedPaletteKey = -1
+        cachedPaletteVal = null
+    }
     fun invalidateFrostedTree(view: android.view.View?) {
         if (view == null || view.visibility != android.view.View.VISIBLE) return
         if (view.background is FrostedGlassDrawable) view.invalidate()
@@ -780,7 +785,8 @@ object AppConfig {
         val dark = isNightNow(ctx)
         val cp = getColorPalette(ctx)
         val style = getUiStyle(ctx)
-        val key = (if (grey) 2000 else if (dark) 1000 else 0) + style.id * 20 + cp.id
+        val secAcc = activeMusicSecondaryAccent
+        val key = ((if (grey) 2000 else if (dark) 1000 else 0) + style.id * 20 + cp.id) xor (secAcc shl 3)
         cachedPaletteVal?.let { if (cachedPaletteKey == key) return it }
         val built = if (grey) {
             val (primary, onPrimary) = when (cp) {
@@ -921,9 +927,19 @@ object AppConfig {
                 outline = outline
             )
         }
-        cachedPaletteVal = built
+        val finalBuilt = if (secAcc != 0) {
+            val r = (secAcc ushr 16) and 0xFF
+            val g = (secAcc ushr 8) and 0xFF
+            val b = secAcc and 0xFF
+            val luma = 0.299f * r + 0.587f * g + 0.114f * b
+            val onPri = if (luma > 168f) 0xFF0B1220.toInt() else Color.WHITE
+            built.copy(primary = (0xFF shl 24) or (secAcc and 0xFFFFFF), onPrimary = onPri)
+        } else {
+            built
+        }
+        cachedPaletteVal = finalBuilt
         cachedPaletteKey = key
-        return built
+        return finalBuilt
     }
 
     fun roundedBg(ctx: Context, color: Int, radiusDp: Int, strokeColor: Int = 0): Drawable {
@@ -1016,10 +1032,12 @@ object AppConfig {
 
         private fun ensureShaders(w: Int, h: Int, tint: Int) {
             val effTint = if (forcedAccentColor != 0) forcedAccentColor else tint
-            if (w == cachedW && h == cachedH && effTint == cachedTint) return
-            cachedW = w; cachedH = h; cachedTint = effTint
+            val secTint = if (forcedAccentColor != 0) 0 else activeMusicSecondaryAccent
+            val combinedKey = effTint xor (secTint * 31)
+            if (w == cachedW && h == cachedH && combinedKey == cachedTint) return
+            cachedW = w; cachedH = h; cachedTint = combinedKey
             val modeBits = (if (isDark) 1 else 0) or (if (isGrey) 2 else 0) or (if (isCard) 4 else 0) or (if (forcedAccentColor != 0) 8 else 0) or (if (rimOnly) 16 else 0)
-            val poolKey = ((w.toLong() and 0xFFF) shl 44) or ((h.toLong() and 0xFFF) shl 32) or ((modeBits.toLong() and 0x1F) shl 24) or (effTint.toLong() and 0xFFFFFF)
+            val poolKey = ((w.toLong() and 0xFFF) shl 44) or ((h.toLong() and 0xFFF) shl 32) or ((modeBits.toLong() and 0x1F) shl 24) or ((combinedKey.toLong()) and 0xFFFFFF)
             val hit = frostedShaderPool.get(poolKey)
             if (hit != null) {
                 fillPaint.shader = hit.first
@@ -1028,38 +1046,40 @@ object AppConfig {
             }
             val baseTop: Int; val baseMid: Int; val baseBot: Int; val tr: Float
             if (forcedAccentColor != 0) {
-                baseTop = mixRgb(forcedAccentColor, 0xFFFFFFFF.toInt(), 0.16f)
+                baseTop = mixRgb(forcedAccentColor, 0xFFFFFFFF.toInt(), 0.20f)
                 baseMid = forcedAccentColor
-                baseBot = mixRgb(forcedAccentColor, 0xFF000000.toInt(), 0.14f)
+                baseBot = mixRgb(forcedAccentColor, 0xFF000000.toInt(), 0.16f)
                 tr = 0f
             } else if (!isDark) {
-                baseTop = 0xFFF4F6FA.toInt(); baseMid = 0xFFE8EEF5.toInt(); baseBot = 0xFFE2E8F0.toInt(); tr = 0.15f
+                baseTop = 0xFFF4F6FA.toInt(); baseMid = 0xFFE8EEF5.toInt(); baseBot = 0xFFE2E8F0.toInt(); tr = 0.20f
             } else if (isGrey) {
                 baseTop = if (isCard) 0xFF454B54.toInt() else 0xFF5E646E.toInt()
                 baseMid = if (isCard) 0xFF363B43.toInt() else 0xFF4A505A.toInt()
                 baseBot = if (isCard) 0xFF3C414A.toInt() else 0xFF515762.toInt()
-                tr = 0.22f
+                tr = 0.30f
             } else {
                 baseTop = if (isCard) 0xFF22262E.toInt() else 0xFF313742.toInt()
                 baseMid = if (isCard) 0xFF161920.toInt() else 0xFF1E232B.toInt()
                 baseBot = if (isCard) 0xFF1B1F27.toInt() else 0xFF252A34.toInt()
-                tr = 0.24f
+                tr = 0.32f
             }
-            val c0 = mixRgb(baseTop, effTint, tr)
-            val c1 = mixRgb(baseMid, effTint, tr * 0.85f)
-            val c2 = mixRgb(baseBot, effTint, tr * 1.05f)
+            val botTint = if (secTint != 0) secTint else effTint
+            val c0 = mixRgb(baseTop, effTint, tr * 1.10f)
+            val c1 = mixRgb(baseMid, effTint, tr * 0.78f)
+            val c2 = mixRgb(baseBot, botTint, tr * 1.05f)
             val fShader = android.graphics.LinearGradient(
                 0f, 0f, w.toFloat(), h.toFloat(),
-                intArrayOf(c0, c1, c2), floatArrayOf(0f, 0.52f, 1f),
+                intArrayOf(c0, c1, c2), floatArrayOf(0f, 0.50f, 1f),
                 android.graphics.Shader.TileMode.CLAMP
             )
-            val hi = when {
+            val hiBase = when {
                 rimOnly -> 0x88FFFFFF.toInt()
-                forcedAccentColor != 0 -> 0xA8FFFFFF.toInt()
+                forcedAccentColor != 0 -> 0xB8FFFFFF.toInt()
                 !isDark -> 0xD4FFFFFF.toInt()
-                isGrey -> 0x98FFFFFF.toInt()
-                else -> 0x76FFFFFF.toInt()
+                isGrey -> 0x9EFFFFFF.toInt()
+                else -> 0x84FFFFFF.toInt()
             }
+            val hi = if (secTint != 0) mixRgb(hiBase, secTint, 0.32f) else if (effTint != 0 && forcedAccentColor == 0) mixRgb(hiBase, effTint, 0.24f) else hiBase
             val lo = when {
                 rimOnly -> 0x0AFFFFFF
                 !isDark -> 0x24FFFFFF

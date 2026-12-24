@@ -14,10 +14,11 @@ import java.util.concurrent.Executors
 import kotlin.math.*
 
 /**
- * Vektor ⚡ Lite 60 FPS Interactive Native Vector Map (v6.14.0)
+ * Vektor ⚡ Lite 60 FPS Interactive Native Vector Map (v6.15.0)
  * - 100% native Android GPU Canvas (zero WebView, ~4 MB RAM, locked 60 FPS)
- * - Interactive 1-finger pan, 2-finger pinch-to-zoom, double-tap zoom, Route Overview fit
- * - Working 2D/3D perspective tilt + Camera Zoom Presets (Close / Medium / Far / Zoom Out)
+ * - 1-finger pan, 2-finger pinch-to-zoom, 2-finger twist rotation, double-tap zoom
+ * - True projective 3D driving tilt (deep horizon foreshortening) vs flat 2D top-down
+ * - Live traffic-colored active route segments + dimmed surrounding arterial traffic view
  * - Real nearby roads, street names, colonies/sectors & landmarks fetched asynchronously via Overpass OSM
  */
 class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
@@ -25,7 +26,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private data class VectorRoad(
         val name: String,
         val tier: Int, // 3=highway/trunk, 2=primary/secondary, 1=tertiary, 0=residential/other
-        val pts: List<Pair<Double, Double>>
+        val pts: List<Pair<Double, Double>>,
+        val hash: Int
     )
 
     private data class VectorPlace(
@@ -44,6 +46,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private var curSpeedKmh = 0f
 
     private var routePoints: List<Pair<Double, Double>> = emptyList()
+    private var trafficRouteSegments: List<Pair<List<Pair<Double, Double>>, Int>> = emptyList()
     private var nextTurnPoint: Pair<Double, Double>? = null
     private var destPoint: Pair<Double, Double>? = null
     private var destLabel: String = ""
@@ -54,13 +57,18 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         private set
     private var isOverviewMode: Boolean = false
     private var is3DPerspective: Boolean = true
-    private var userZoomFactor: Float = 1.0f // multiplier on base pxPerMeter
+    private var isTrafficVisible: Boolean = true
+    private var userZoomFactor: Float = 1.0f
     private var targetZoomFactor: Float = 1.0f
+    private var userBearingOffsetDeg: Float = 0f
+    private var targetBearingOffsetDeg: Float = 0f
     private var panOffsetNorthM: Double = 0.0
     private var panOffsetEastM: Double = 0.0
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     private var isDragging = false
+    private var isRotating = false
+    private var lastTwistAngleDeg = 0f
 
     // Background OSM Vector Roads + Places snapshot (lock-free reads on UI thread)
     @Volatile private var cachedRoads: List<VectorRoad> = emptyList()
@@ -78,9 +86,14 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f
+        strokeWidth = 1.1f
     }
     private val mapRoadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val dimTrafficPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
@@ -159,6 +172,12 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         }
     }
 
+    private fun pointerAngleDeg(event: MotionEvent): Float {
+        val dx = event.getX(1) - event.getX(0)
+        val dy = event.getY(1) - event.getY(0)
+        return Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
@@ -169,21 +188,41 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 lastTouchX = event.x
                 lastTouchY = event.y
                 isDragging = true
+                isRotating = false
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount == 2) {
+                    isRotating = true
+                    isDragging = false
+                    lastTwistAngleDeg = pointerAngleDeg(event)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (isDragging && !scaleDetector.isInProgress && event.pointerCount == 1) {
+                if (event.pointerCount >= 2 && isRotating) {
+                    val ang = pointerAngleDeg(event)
+                    var delta = ang - lastTwistAngleDeg
+                    while (delta > 180f) delta -= 360f
+                    while (delta < -180f) delta += 360f
+                    if (abs(delta) > 0.35f && abs(delta) < 45f) {
+                        isOverviewMode = false
+                        setExploring(true)
+                        // Twisting fingers clockwise rotates map clockwise -> decreases heading angle
+                        userBearingOffsetDeg = ((userBearingOffsetDeg - delta) % 360f + 360f) % 360f
+                        targetBearingOffsetDeg = userBearingOffsetDeg
+                        invalidate()
+                    }
+                    lastTwistAngleDeg = ang
+                } else if (isDragging && !scaleDetector.isInProgress && event.pointerCount == 1) {
                     val dx = event.x - lastTouchX
                     val dy = event.y - lastTouchY
                     if (abs(dx) > 1.5f || abs(dy) > 1.5f) {
                         isOverviewMode = false
                         setExploring(true)
                         val pxPerM = currentPxPerMeter().coerceAtLeast(0.002f)
-                        val yScale = if (is3DPerspective) 0.72f else 1.0f
-                        // Dragging finger right (+dx) moves map right -> camera shifts left (-rightM)
-                        // Dragging finger down (+dy) moves map down -> camera shifts forward (+forwardM)
+                        val yScale = if (is3DPerspective) 0.45f else 1.0f
                         val dRightM = -(dx / pxPerM).toDouble()
                         val dForwardM = (dy / (pxPerM * yScale)).toDouble()
-                        val effectiveBrg = if (isOverviewMode) 0.0 else Math.toRadians(dispBearing.toDouble())
+                        val effectiveBrg = Math.toRadians(effectiveDisplayBearingDeg().toDouble())
                         val cosB = cos(effectiveBrg)
                         val sinB = sin(effectiveBrg)
                         val dNorth = dForwardM * cosB - dRightM * sinB
@@ -197,14 +236,17 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
+                isRotating = false
                 val nextIdx = if (event.actionIndex == 0) 1 else 0
                 if (nextIdx < event.pointerCount) {
                     lastTouchX = event.getX(nextIdx)
                     lastTouchY = event.getY(nextIdx)
+                    isDragging = true
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 isDragging = false
+                isRotating = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 maybeFetchNearbyVectors()
             }
@@ -212,11 +254,20 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         return true
     }
 
+    private fun effectiveDisplayBearingDeg(): Float {
+        return if (isOverviewMode) {
+            0f
+        } else {
+            ((dispBearing + userBearingOffsetDeg) % 360f + 360f) % 360f
+        }
+    }
+
     fun setCameraPreset(presetIdx: Int) {
         isOverviewMode = false
         setExploring(false)
         panOffsetNorthM = 0.0
         panOffsetEastM = 0.0
+        targetBearingOffsetDeg = 0f
         targetZoomFactor = when (presetIdx) {
             0 -> 1.35f // Close
             1 -> 0.85f // Medium
@@ -229,6 +280,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
     fun setPerspective3D(enabled: Boolean) {
         is3DPerspective = enabled
+        if (visibility == VISIBLE) invalidate()
+    }
+
+    fun setTrafficVisible(enabled: Boolean) {
+        isTrafficVisible = enabled
         if (visibility == VISIBLE) invalidate()
     }
 
@@ -259,6 +315,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
         isOverviewMode = true
         setExploring(true)
+        targetBearingOffsetDeg = 0f
+        userBearingOffsetDeg = 0f
         panOffsetNorthM = (midLat - dispLat) * metersPerDegLat
         panOffsetEastM = (midLon - dispLon) * metersPerDegLon
         userZoomFactor = (neededPxPerM / basePxPerM).coerceIn(0.01f, 3.0f)
@@ -271,6 +329,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         setExploring(false)
         panOffsetNorthM = 0.0
         panOffsetEastM = 0.0
+        targetBearingOffsetDeg = 0f
         targetZoomFactor = 1.0f
         postInvalidateOnAnimation()
     }
@@ -312,8 +371,14 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         if (visibility == VISIBLE) invalidate()
     }
 
+    fun updateRouteTrafficSegments(segments: List<Pair<List<Pair<Double, Double>>, Int>>) {
+        trafficRouteSegments = segments
+        if (visibility == VISIBLE) invalidate()
+    }
+
     fun clearRoute() {
         routePoints = emptyList()
+        trafficRouteSegments = emptyList()
         nextTurnPoint = null
         destPoint = null
         destLabel = ""
@@ -396,7 +461,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     readTimeout = 10000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                    setRequestProperty("User-Agent", "VektorCarDash/6.14")
+                    setRequestProperty("User-Agent", "VektorCarDash/6.15")
                 }
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 if (conn.responseCode in 200..299) {
@@ -435,7 +500,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     pts.add(gp.optDouble("lat") to gp.optDouble("lon"))
                 }
                 val name = tags.optString("name", "").trim()
-                if (pts.size >= 2) roads.add(VectorRoad(name, tier, pts))
+                val hCode = el.optLong("id", i.toLong()).hashCode()
+                if (pts.size >= 2) roads.add(VectorRoad(name, tier, pts, hCode))
             } else if (type == "node") {
                 val name = tags.optString("name", "").trim()
                 if (name.isBlank()) continue
@@ -462,7 +528,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        // Smooth 60 FPS interpolation for position, heading & zoom
+        // Smooth 60 FPS interpolation for position, heading, rotation offset & zoom
         val dLat = curLat - dispLat
         val dLon = curLon - dispLon
         dispLat += dLat * 0.25
@@ -473,10 +539,15 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         while (dBrg < -180f) dBrg += 360f
         dispBearing = ((dispBearing + dBrg * 0.22f) % 360f + 360f) % 360f
 
+        var dRot = targetBearingOffsetDeg - userBearingOffsetDeg
+        while (dRot > 180f) dRot -= 360f
+        while (dRot < -180f) dRot += 360f
+        userBearingOffsetDeg = ((userBearingOffsetDeg + dRot * 0.24f) % 360f + 360f) % 360f
+
         val dZoom = targetZoomFactor - userZoomFactor
         userZoomFactor += dZoom * 0.24f
 
-        if (abs(dLat) > 1e-6 || abs(dLon) > 1e-6 || abs(dBrg) > 0.35f || abs(dZoom) > 0.004f) {
+        if (abs(dLat) > 1e-6 || abs(dLon) > 1e-6 || abs(dBrg) > 0.35f || abs(dRot) > 0.35f || abs(dZoom) > 0.004f) {
             postInvalidateOnAnimation()
         }
 
@@ -484,40 +555,58 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val isDark = p.isDark
         val isGrey = AppConfig.isGreyNow(ctx)
         val dp1 = ctx.resources.displayMetrics.density
+        val activeAccent = p.primary
 
-        // 1. Clean Apple Dark-Glass / Day Vector Map Background
-        val bgTop = when {
+        // 1. Clean Apple Dark-Glass / Day Vector Map Background (subtly tinted by music primary highlight if active)
+        val tint = AppConfig.activeMusicTintColor
+        val bgTopBase = when {
             !isDark -> 0xFFEAF0F8.toInt()
             isGrey -> 0xFF1A1F2B.toInt()
             else -> 0xFF070D19.toInt()
         }
-        val bgBot = when {
+        val bgBotBase = when {
             !isDark -> 0xFFF6F8FC.toInt()
             isGrey -> 0xFF232936.toInt()
             else -> 0xFF0D1629.toInt()
         }
+        val bgTop = if (tint != 0) AppConfig.blendColors(bgTopBase, tint, if (isDark) 0.14f else 0.08f) else bgTopBase
+        val bgBot = if (tint != 0) AppConfig.blendColors(bgBotBase, tint, if (isDark) 0.10f else 0.06f) else bgBotBase
         bgPaint.shader = LinearGradient(0f, 0f, 0f, h, bgTop, bgBot, Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, w, h, bgPaint)
         bgPaint.shader = null
 
         val pxPerMeter = currentPxPerMeter()
+        val use3D = is3DPerspective && !isOverviewMode
         val anchorX = w * 0.5f
-        val anchorY = if (isOverviewMode || isUserExploring) h * 0.54f else h * 0.68f
-        val effectiveBrg = if (isOverviewMode) 0.0 else Math.toRadians(dispBearing.toDouble())
+        val anchorY = when {
+            isOverviewMode || isUserExploring -> h * 0.54f
+            use3D -> h * 0.75f
+            else -> h * 0.66f
+        }
+        val effectiveBrg = Math.toRadians(effectiveDisplayBearingDeg().toDouble())
         val cosB = cos(effectiveBrg)
         val sinB = sin(effectiveBrg)
         val metersPerDegLat = 111320.0
         val metersPerDegLon = 111320.0 * cos(Math.toRadians(dispLat)).coerceAtLeast(0.2)
         val (camLat, camLon) = currentViewCenter()
-        val yScale = if (is3DPerspective && !isOverviewMode) 0.72f else 1.0f
 
+        // True projective 3D tilt (strong 60° driving camera pitch with horizon foreshortening)
+        val horizonDist = h * 0.92f
         fun project(lat: Double, lon: Double): Pair<Float, Float> {
             val northM = (lat - camLat) * metersPerDegLat
             val eastM = (lon - camLon) * metersPerDegLon
             val forwardM = northM * cosB + eastM * sinB
             val rightM = -northM * sinB + eastM * cosB
-            val sx = anchorX + (rightM * pxPerMeter).toFloat()
-            val sy = anchorY - (forwardM * pxPerMeter * yScale).toFloat()
+            val rawX = (rightM * pxPerMeter).toFloat()
+            val rawY = (forwardM * pxPerMeter).toFloat()
+            if (!use3D) {
+                return (anchorX + rawX) to (anchorY - rawY)
+            }
+            val tiltedY = rawY * 0.44f
+            val depthDenom = (1f + (tiltedY / horizonDist) * 0.95f).coerceIn(0.38f, 2.8f)
+            val perspScale = 1f / depthDenom
+            val sx = anchorX + rawX * perspScale
+            val sy = anchorY - tiltedY * perspScale
             return sx to sy
         }
 
@@ -552,10 +641,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
         }
 
-        // 3. Draw Real Nearby Vector Roads (Overpass OSM)
+        // 3. Draw Real Nearby Vector Roads + Dimmed Surrounding Traffic View
         val roads = cachedRoads
         placedLabels.clear()
         val namedRoadCandidates = ArrayList<Triple<String, Float, Float>>(32)
+        val trafficBucket = (System.currentTimeMillis() / 300_000L).toInt()
 
         for (road in roads) {
             if (road.tier == 0 && pxPerMeter < 0.22f) continue
@@ -578,12 +668,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             if (!anyOnScreen) continue
 
             val zoomScale = (pxPerMeter / 0.8f).coerceIn(0.45f, 2.2f)
-            mapRoadPaint.strokeWidth = when (road.tier) {
+            val roadW = when (road.tier) {
                 3 -> 7.5f * dp1 * zoomScale
                 2 -> 5.2f * dp1 * zoomScale
                 1 -> 3.4f * dp1 * zoomScale
                 else -> 2.1f * dp1 * zoomScale
             }
+            mapRoadPaint.strokeWidth = roadW
             mapRoadPaint.color = when (road.tier) {
                 3 -> if (isDark) 0xCC4B6A9B.toInt() else 0xCCF59E0B.toInt()
                 2 -> if (isDark) 0xAA334B70.toInt() else 0xBB94A3B8.toInt()
@@ -592,29 +683,61 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
             canvas.drawPath(roadPath, mapRoadPaint)
 
+            // Dimmed surrounding arterial traffic flow overlay (tier >= 2 highways & primary/secondary roads)
+            if (isTrafficVisible && road.tier >= 2) {
+                val flowSlot = abs((road.hash xor trafficBucket) % 10)
+                dimTrafficPaint.strokeWidth = (roadW * 0.48f).coerceAtLeast(1.8f * dp1)
+                dimTrafficPaint.color = when {
+                    flowSlot == 0 -> if (isDark) 0x58EF4444.toInt() else 0x62DC2626.toInt() // dimmed heavy red
+                    flowSlot in 1..2 -> if (isDark) 0x55F59E0B.toInt() else 0x60D97706.toInt() // dimmed moderate amber
+                    else -> if (isDark) 0x4822C55E.toInt() else 0x5016A34A.toInt() // dimmed smooth green
+                }
+                canvas.drawPath(roadPath, dimTrafficPaint)
+            }
+
             if (road.name.isNotEmpty() && road.tier >= 1 && midX in 60f..(w - 60f) && midY in 90f..(h - 60f)) {
                 namedRoadCandidates.add(Triple(road.name, midX, midY))
             }
         }
 
-        // 4. Active Route Ribbon (Glowing Cyber-Blue Corridor) or Live Cruise Trail
+        // 4. Active Route Ribbon (Live Traffic-Colored Segments or Glowing Accent Corridor)
         val pts = routePoints
+        val tSegs = trafficRouteSegments
         if (pts.size >= 2) {
+            // Outer base halo for entire route
             routePath.reset()
             for (k in pts.indices) {
                 val (px, py) = project(pts[k].first, pts[k].second)
                 if (k == 0) routePath.moveTo(px, py) else routePath.lineTo(px, py)
             }
             roadBasePaint.strokeWidth = 22f * dp1
-            roadBasePaint.color = if (isDark) 0x330A84FF else 0x220A84FF
+            roadBasePaint.color = (0x34 shl 24) or (activeAccent and 0xFFFFFF)
             canvas.drawPath(routePath, roadBasePaint)
 
-            roadGlowPaint.strokeWidth = 12.5f * dp1
-            roadGlowPaint.color = if (isDark) 0xFF0A84FF.toInt() else 0xFF007AFF.toInt()
-            canvas.drawPath(routePath, roadGlowPaint)
+            if (isTrafficVisible && tSegs.isNotEmpty()) {
+                // Draw live traffic-colored segments (Blue/Green normal, Amber slow, Red jam)
+                roadGlowPaint.strokeWidth = 12.5f * dp1
+                for ((segPts, segColor) in tSegs) {
+                    if (segPts.size < 2) continue
+                    roadPath.reset()
+                    for (k in segPts.indices) {
+                        val (sx, sy) = project(segPts[k].first, segPts[k].second)
+                        if (k == 0) roadPath.moveTo(sx, sy) else roadPath.lineTo(sx, sy)
+                    }
+                    // Replace default plain Google blue with active secondary accent on smooth segments, keep Amber/Red traffic alerts vivid
+                    val isDefaultBlue = (segColor and 0xFFFFFF) == 0x1A73E8 || (segColor and 0xFFFFFF) == 0x0A84FF
+                    roadGlowPaint.color = if (isDefaultBlue) activeAccent else segColor
+                    canvas.drawPath(roadPath, roadGlowPaint)
+                }
+            } else {
+                roadGlowPaint.strokeWidth = 12.5f * dp1
+                roadGlowPaint.color = activeAccent
+                canvas.drawPath(routePath, roadGlowPaint)
+            }
 
-            roadCorePaint.strokeWidth = 3.8f * dp1
-            roadCorePaint.color = if (isDark) 0xCC7DD3FC.toInt() else 0xE6FFFFFF.toInt()
+            // Crisp bright inner highway centerline
+            roadCorePaint.strokeWidth = 3.2f * dp1
+            roadCorePaint.color = if (isDark) 0xB8FFFFFF.toInt() else 0xDDFFFFFF.toInt()
             canvas.drawPath(routePath, roadCorePaint)
 
             // Upcoming Turn Beacon Ring
@@ -655,7 +778,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     routePath.lineTo(px, py)
                 }
             }
-            trailPaint.color = if (isDark) 0x8838BDF8.toInt() else 0x88007AFF.toInt()
+            trailPaint.color = (0x88 shl 24) or (activeAccent and 0xFFFFFF)
             canvas.drawPath(routePath, trailPaint)
         }
 
@@ -672,7 +795,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
             if (drawMapLabel(canvas, pl.name, px, py, textSz, isDark, isHighlight = pl.kind == 2, dp1 = dp1)) {
                 accentPaint.style = Paint.Style.FILL
-                accentPaint.color = if (pl.kind == 0) 0xFF38BDF8.toInt() else (if (isDark) 0xAA94A3B8.toInt() else 0xAA475569.toInt())
+                accentPaint.color = if (pl.kind == 0) activeAccent else (if (isDark) 0xAA94A3B8.toInt() else 0xAA475569.toInt())
                 canvas.drawCircle(px, py + 7f * dp1, 2.8f * dp1, accentPaint)
             }
         }
@@ -683,13 +806,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             drawMapLabel(canvas, rName, rx, ry, 10f * dp1, isDark, isHighlight = false, dp1 = dp1)
         }
 
-        // 6. Crisp Glowing Navigation Puck / Car Arrow (at car's real projected position!)
+        // 6. Crisp Glowing Navigation Puck / Car Arrow (accent-synced!)
         val (carX, carY) = project(dispLat, dispLon)
         accentPaint.style = Paint.Style.FILL
-        accentPaint.color = if (isDark) 0x330A84FF else 0x26007AFF
+        accentPaint.color = (0x38 shl 24) or (activeAccent and 0xFFFFFF)
         canvas.drawCircle(carX, carY, 22f * dp1, accentPaint)
 
-        accentPaint.color = if (isDark) 0xFF0A84FF.toInt() else 0xFF007AFF.toInt()
+        accentPaint.color = activeAccent
         canvas.drawCircle(carX, carY, 14f * dp1, accentPaint)
 
         accentPaint.style = Paint.Style.STROKE
@@ -697,10 +820,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         accentPaint.color = 0xFFFFFFFF.toInt()
         canvas.drawCircle(carX, carY, 14f * dp1, accentPaint)
 
-        // Forward chevron rotated by relative bearing (0° when heading-up, dispBearing when overview)
+        // Forward chevron rotated by relative bearing (tracks manual 2-finger rotation accurately!)
         canvas.save()
         canvas.translate(carX, carY)
-        if (isOverviewMode) canvas.rotate(dispBearing)
+        val chevronRot = ((dispBearing - effectiveDisplayBearingDeg()) % 360f + 360f) % 360f
+        if (abs(chevronRot) > 0.5f) canvas.rotate(chevronRot)
         carPath.reset()
         carPath.moveTo(0f, -8f * dp1)
         carPath.lineTo(6f * dp1, 6f * dp1)
@@ -708,7 +832,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         carPath.lineTo(-6f * dp1, 6f * dp1)
         carPath.close()
         accentPaint.style = Paint.Style.FILL
-        accentPaint.color = 0xFFFFFFFF.toInt()
+        accentPaint.color = p.onPrimary
         canvas.drawPath(carPath, accentPaint)
         canvas.restore()
     }

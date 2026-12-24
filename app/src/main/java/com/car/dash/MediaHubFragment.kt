@@ -5340,24 +5340,27 @@ class MediaHubFragment : Fragment() {
 
     private fun clearFrostedTint() {
         tintJob?.cancel()
-        if (AppConfig.activeMusicTintColor != 0) {
+        if (AppConfig.activeMusicTintColor != 0 || AppConfig.activeMusicSecondaryAccent != 0) {
             AppConfig.activeMusicTintColor = 0
+            AppConfig.activeMusicSecondaryAccent = 0
+            AppConfig.invalidatePaletteCache()
+            (activity as? MainActivity)?.applyGlobalAppearance(rebuildSettings = false)
             AppConfig.invalidateFrostedTree(activity?.window?.decorView)
         }
     }
     private fun scheduleLowPriorityFrostedTint(bmp: Bitmap) {
         tintJob?.cancel()
         tintJob = lifecycleScope.launch(Dispatchers.Default) {
-            // Least priority: wait for animations/playback settle, run at THREAD_PRIORITY_LOWEST
-            delay(380L)
+            delay(320L)
             try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LOWEST) } catch (_: Exception) {}
             if (currentPlayingEntry == null || bmp.isRecycled) return@launch
             val w = bmp.width; val h = bmp.height
             if (w <= 2 || h <= 2) return@launch
             val hsv = FloatArray(3)
-            var bestScore = -1f
-            var bestColor = 0
-            val steps = 10
+            val bucketScore = FloatArray(12)
+            val bucketBestCol = IntArray(12)
+            val bucketBestPixScore = FloatArray(12) { -1f }
+            val steps = 12
             for (yi in 1 until steps) {
                 val py = (h * yi) / steps
                 for (xi in 1 until steps) {
@@ -5365,16 +5368,57 @@ class MediaHubFragment : Fragment() {
                     val pxCol = bmp.getPixel(px, py)
                     Color.colorToHSV(pxCol, hsv)
                     val sat = hsv[1]; val v = hsv[2]
-                    if (sat > 0.22f && v in 0.20f..0.92f) {
-                        val score = sat * 1.4f + (1f - kotlin.math.abs(v - 0.58f))
-                        if (score > bestScore) { bestScore = score; bestColor = pxCol }
+                    if (sat > 0.20f && v in 0.18f..0.95f) {
+                        val bIdx = ((hsv[0] / 30f).toInt()).coerceIn(0, 11)
+                        val pixScore = sat * 1.5f + (1f - kotlin.math.abs(v - 0.62f))
+                        bucketScore[bIdx] += pixScore
+                        if (pixScore > bucketBestPixScore[bIdx]) {
+                            bucketBestPixScore[bIdx] = pixScore
+                            bucketBestCol[bIdx] = pxCol
+                        }
                     }
                 }
             }
+            var primaryIdx = -1
+            var primaryMax = 0f
+            for (i in 0 until 12) {
+                if (bucketScore[i] > primaryMax) { primaryMax = bucketScore[i]; primaryIdx = i }
+            }
+            val primaryColor = if (primaryIdx >= 0) bucketBestCol[primaryIdx] else 0
+            var secondaryIdx = -1
+            var secondaryMax = 0f
+            for (i in 0 until 12) {
+                if (primaryIdx >= 0) {
+                    val dist = kotlin.math.min(kotlin.math.abs(i - primaryIdx), 12 - kotlin.math.abs(i - primaryIdx))
+                    if (dist < 2) continue // require >= 60 deg distinct highlight hue
+                }
+                if (bucketScore[i] > secondaryMax) { secondaryMax = bucketScore[i]; secondaryIdx = i }
+            }
+            val rawSecondary = when {
+                secondaryIdx >= 0 -> bucketBestCol[secondaryIdx]
+                primaryColor != 0 -> {
+                    Color.colorToHSV(primaryColor, hsv)
+                    hsv[0] = (hsv[0] + 42f) % 360f
+                    hsv[1] = hsv[1].coerceIn(0.55f, 0.90f)
+                    hsv[2] = hsv[2].coerceIn(0.68f, 0.94f)
+                    Color.HSVToColor(hsv)
+                }
+                else -> 0
+            }
+            val tunedSecondary = if (rawSecondary != 0) {
+                Color.colorToHSV(rawSecondary, hsv)
+                hsv[1] = hsv[1].coerceIn(0.52f, 0.92f)
+                hsv[2] = hsv[2].coerceIn(0.62f, 0.92f)
+                Color.HSVToColor(hsv)
+            } else 0
+
             withContext(Dispatchers.Main) {
                 if (!isAdded || currentPlayingEntry == null) return@withContext
-                if (AppConfig.activeMusicTintColor != bestColor) {
-                    AppConfig.activeMusicTintColor = bestColor
+                if (AppConfig.activeMusicTintColor != primaryColor || AppConfig.activeMusicSecondaryAccent != tunedSecondary) {
+                    AppConfig.activeMusicTintColor = primaryColor
+                    AppConfig.activeMusicSecondaryAccent = tunedSecondary
+                    AppConfig.invalidatePaletteCache()
+                    (activity as? MainActivity)?.applyGlobalAppearance(rebuildSettings = false)
                     AppConfig.invalidateFrostedTree(activity?.window?.decorView)
                 }
             }
