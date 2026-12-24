@@ -20,7 +20,7 @@ class Car3DPreviewView(ctx: Context) : FrameLayout(ctx) {
     }
 
     fun updateVehicle(newStyle: CarAvatarStyle, newColor: CarPaintColor) {
-        previewView.paintHex = if (newColor.isAuto) "#0A84FF" else newColor.hex
+        previewView.paintColorInt = if (newColor.isStock) AppConfig.getPalette(context).primary else newColor.hex
         previewView.label = newStyle.label
         previewView.invalidate()
     }
@@ -28,7 +28,7 @@ class Car3DPreviewView(ctx: Context) : FrameLayout(ctx) {
     fun setHeadlightsOn(on: Boolean) {}
 
     private class MinimalVehicleCanvas(ctx: Context) : View(ctx) {
-        var paintHex: String = "#0A84FF"
+        var paintColorInt: Int = 0xFF0A84FF.toInt()
         var label: String = "Hyundai Elite i20"
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -48,7 +48,7 @@ class Car3DPreviewView(ctx: Context) : FrameLayout(ctx) {
             val cx = width * 0.5f
             val cy = height * 0.44f
             val r = minOf(width, height) * 0.24f
-            fillPaint.color = try { Color.parseColor(paintHex) } catch (_: Exception) { 0xFF0A84FF.toInt() }
+            fillPaint.color = paintColorInt
             path.reset()
             path.moveTo(cx, cy - r * 1.25f)
             path.lineTo(cx + r * 0.95f, cy + r * 0.95f)
