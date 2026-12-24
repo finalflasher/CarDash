@@ -1491,18 +1491,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         applyMapRenderMode()
         updateTrafficChipLabel()
         updateViewModeChipStyle()
-        if (::btnLiteNavToggle.isInitialized) {
-            btnLiteNavToggle.textSize = AppConfig.sp(ctx, 11f * iconScale.coerceIn(0.82f, 1.38f))
-            btnLiteNavToggle.typeface = tfBold
-            btnLiteNavToggle.setPadding(0, 0, 0, 0)
-            (btnLiteNavToggle.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-                lp.width = railSz
-                lp.height = railSz
-                btnLiteNavToggle.layoutParams = lp
-            }
-            btnLiteNavToggle.requestLayout()
-            updateLiteNavChipStyle()
-        }
+        updateLiteNavChipStyle()
         startHardwareGpsUpdates()
         restartAutoLocationEngine()
         refreshRoadSpeedLimitIfNeeded(currentLat, currentLon, force = true)
@@ -8127,6 +8116,18 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         btnViewMode.requestLayout()
         updateViewModeChipStyle()
+        if (::btnLiteNavToggle.isInitialized) {
+            btnLiteNavToggle.textSize = AppConfig.sp(ctx, 11f * iconScale.coerceIn(0.82f, 1.38f))
+            btnLiteNavToggle.typeface = tfBold
+            btnLiteNavToggle.setPadding(0, 0, 0, 0)
+            (btnLiteNavToggle.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = railSz
+                lp.height = railSz
+                btnLiteNavToggle.layoutParams = lp
+            }
+            btnLiteNavToggle.requestLayout()
+            updateLiteNavChipStyle()
+        }
         if (::btnRailMore.isInitialized) {
             btnRailMore.typeface = tfBold
             (btnRailMore.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
