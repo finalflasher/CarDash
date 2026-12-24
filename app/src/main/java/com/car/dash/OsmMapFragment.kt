@@ -157,6 +157,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var gpsStatusDot: View
     private lateinit var btnTrafficToggle: ImageButton
     private lateinit var btnViewMode: Button
+    private lateinit var btnLiteNavToggle: Button
     private lateinit var btnPinCam: ImageButton
     private lateinit var btnThemeToggle: ImageButton
     private lateinit var btnWeather: ImageButton
@@ -686,9 +687,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                 false
             }
         }
+        val startLite = AppConfig.isLiteNavMapEnabled(ctx)
+        if (startLite) {
+            webMapView?.visibility = View.GONE
+            webMapView?.onPause()
+        }
         mapRoot.addView(webMapView, FrameLayout.LayoutParams(-1, -1))
         liteNavView = LiteNavCanvasView(ctx).apply {
-            visibility = if (AppConfig.isLiteNavMapEnabled(ctx)) View.VISIBLE else View.GONE
+            visibility = if (startLite) View.VISIBLE else View.GONE
+            if (startLite) updateCarState(currentLat, currentLon, currentBearing, currentSpeedKmh.toFloat())
         }
         mapRoot.addView(liteNavView, FrameLayout.LayoutParams(-1, -1))
         weatherOverlay = MapWeatherOverlayView(ctx).apply {
@@ -1121,6 +1128,27 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         btnRecenterRef = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Zoom / Recenter") { handleCameraOrRecenterTap() }
 
+        // 1-Tap ⚡ Lite 60 FPS Native Map HUD <-> Full Map Toggle
+        btnLiteNavToggle = Button(ctx).apply {
+            text = if (AppConfig.isLiteNavMapEnabled(ctx)) "⚡" else "MAP"
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                val nextLite = !AppConfig.isLiteNavMapEnabled(ctx)
+                AppConfig.setLiteNavMapEnabled(ctx, nextLite)
+                applyMapRenderMode()
+                Toast.makeText(
+                    ctx,
+                    if (nextLite) "⚡ Lite 60 FPS Native Map" else "🗺 Full Map Mode",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
         // 1-Tap 2D Performance Mode <-> 3D Map Mode Toggle
         btnViewMode = Button(ctx).apply {
             text = "2D"
@@ -1326,6 +1354,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnAddStopNav, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnLiteNavToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnRecenterRef, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnRailMore, LinearLayout.LayoutParams(railSz, railSz))
@@ -1462,6 +1491,18 @@ class OsmMapFragment : Fragment(), LocationListener {
         applyMapRenderMode()
         updateTrafficChipLabel()
         updateViewModeChipStyle()
+        if (::btnLiteNavToggle.isInitialized) {
+            btnLiteNavToggle.textSize = AppConfig.sp(ctx, 11f * iconScale.coerceIn(0.82f, 1.38f))
+            btnLiteNavToggle.typeface = tfBold
+            btnLiteNavToggle.setPadding(0, 0, 0, 0)
+            (btnLiteNavToggle.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = railSz
+                lp.height = railSz
+                btnLiteNavToggle.layoutParams = lp
+            }
+            btnLiteNavToggle.requestLayout()
+            updateLiteNavChipStyle()
+        }
         startHardwareGpsUpdates()
         restartAutoLocationEngine()
         refreshRoadSpeedLimitIfNeeded(currentLat, currentLon, force = true)
@@ -1492,6 +1533,21 @@ class OsmMapFragment : Fragment(), LocationListener {
             webMapView?.visibility = View.VISIBLE
             webMapView?.onResume()
         }
+        updateLiteNavChipStyle()
+    }
+
+    private fun updateLiteNavChipStyle() {
+        if (!isAdded || !::btnLiteNavToggle.isInitialized) return
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val lite = AppConfig.isLiteNavMapEnabled(ctx)
+        btnLiteNavToggle.text = if (lite) "⚡" else "MAP"
+        btnLiteNavToggle.background = if (lite) {
+            AppConfig.roundedBg(ctx, p.primary, 12)
+        } else {
+            AppConfig.floatingSurfaceBg(ctx, p, 12)
+        }
+        btnLiteNavToggle.setTextColor(if (lite) p.onPrimary else p.textPrimary)
     }
 
     fun setLeftDockHidden(hidden: Boolean) {

@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.12.0"
+    const val APP_VERSION = "6.13.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -212,7 +212,7 @@ object AppConfig {
 
     // Ultra-Fast 100% Native 60 FPS Lite Map Mode (pauses heavy WebView)
     fun isLiteNavMapEnabled(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("lite_nav_map_mode", false)
+        prefs(ctx).getBoolean("lite_nav_map_mode", true)
 
     fun setLiteNavMapEnabled(ctx: Context, enabled: Boolean) =
         prefs(ctx).edit().putBoolean("lite_nav_map_mode", enabled).apply()

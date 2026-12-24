@@ -1,5 +1,6 @@
-## Vektor v3.9.2 — Always-Highest Music Audio Quality, Zero-Stutter Resize & Speed Engine
+# Vektor v6.13.0 (versionCode 90)
 
-- **Always Highest Music Audio Quality**: Removed the legacy MP4 scoring bias across Innertube, Piped, Invidious, and NewPipe so music always locks onto the highest-fidelity audio stream (`256 kbps` Opus/AAC when available, `160 kbps 48kHz Opus` over `128 kbps AAC`, avoiding loudness-compressed DRC tracks), prioritizes `ANDROID_MUSIC` & `ANDROID_VR` for music, and removes all ExoPlayer audio bitrate ceilings.
-- **Zero-Stutter Music While Resizing Panels**: Deferred heavy MapLibre WebGL `map.resize()` until drag settle, throttled live divider drag to 30fps, and prevented ExoPlayer `trackSelectionParameters` resets during audio-only music playback.
-- **Hardened Audio Pipeline & App-Wide Speed Engine**: Tuned Media3 buffer (`15s–50s` + `5s` back-buffer) + `WAKE_MODE_NETWORK` + `largeHeap`, added in-memory caches for `Typeface`, `Palette`, UI scales, and 60s DNS TTL, added 2-pass `BitmapFactory` `inSampleSize` thumbnail downsampling + URL deduplication, and throttled GPS/Map WebView IPC overhead.
+- **⚡ Lite 60 FPS Native Map HUD (Default ON + 1-Tap Map Rail Toggle)**: Ultra-fast 100% native Android GPU Canvas navigation HUD (heading-up rotation, glowing route corridor, next turn ring, speed auto-zoom, live cruise trail) with instant `⚡` / `MAP` toggle right on the map rail and zero WebView lag.
+- **AES-256-GCM Encrypted Google Maps API Vault**: Zero plaintext key in source; decrypted in memory at runtime.
+- **Google Routes API v2 + Places API (New)**: Traffic-aware routing and Indian place search with automatic fallback to Ola Maps / Free OSM.
+- **Settings → Map & Navigation Engine**: 1-tap switcher between `Google API` | `Ola Maps` | `Free OSM` plus `⚡ Lite 60 FPS Native Map` toggle.
