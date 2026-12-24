@@ -351,7 +351,7 @@ object AppConfig {
         }
     }
 
-    private fun blendColors(base: Int, tint: Int, ratio: Float): Int {
+    fun blendColors(base: Int, tint: Int, ratio: Float): Int {
         val r = ratio.coerceIn(0f, 1f)
         val inv = 1f - r
         val a = Color.alpha(base)
