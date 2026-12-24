@@ -64,8 +64,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private var targetTiltFactor: Float = 0.78f
     private var lastTiltTouchMs: Long = 0L
     private var isTrafficVisible: Boolean = true
-    private var userZoomFactor: Float = 1.5f
-    private var targetZoomFactor: Float = 1.5f
+    private var userZoomFactor: Float = 2.25f
+    private var targetZoomFactor: Float = 2.25f
     private var userBearingOffsetDeg: Float = 0f
     private var targetBearingOffsetDeg: Float = 0f
     private var panOffsetNorthM: Double = 0.0
@@ -144,20 +144,27 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private val carPath = Path()
     private val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val spriteDst = RectF()
-    private var i20SpritesLoaded = false
-    private var i20Bmp2D: Bitmap? = null
+    @Volatile private var i20SpritesLoading = false
+    @Volatile private var i20Bmp2D: Bitmap? = null
     private val i20Bmps3D = arrayOfNulls<Bitmap>(12)
     @Volatile private var diskCacheLoaded = false
+    private val namedRoadCandidatesPool = ArrayList<Triple<String, Float, Float>>(32)
+    private val drawnRoadNamesPool = HashSet<String>(16)
+    private val labelRectPool = Array(48) { RectF() }
+    private var placedLabelCount = 0
 
     private fun ensureI20Sprites() {
-        if (i20SpritesLoaded) return
-        i20SpritesLoaded = true
-        fun loadAsset(path: String): Bitmap? = try {
-            ctx.assets.open(path).use { BitmapFactory.decodeStream(it) }
-        } catch (_: Exception) { null }
-        i20Bmp2D = loadAsset("cars/i20_2d.png")
-        for (i in 0 until 12) {
-            i20Bmps3D[i] = loadAsset("cars/i20_3d_${i}.png")
+        if (i20SpritesLoading) return
+        i20SpritesLoading = true
+        vectorExec.execute {
+            fun loadAsset(path: String): Bitmap? = try {
+                ctx.assets.open(path).use { BitmapFactory.decodeStream(it) }
+            } catch (_: Exception) { null }
+            i20Bmp2D = loadAsset("cars/i20_2d.png")
+            for (i in 0 until 12) {
+                i20Bmps3D[i] = loadAsset("cars/i20_3d_${i}.png")
+            }
+            postInvalidate()
         }
     }
 
@@ -336,8 +343,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         panOffsetEastM = 0.0
         targetBearingOffsetDeg = 0f
         targetZoomFactor = when (presetIdx) {
-            0 -> 2.05f // Close
-            1 -> 1.35f // Medium
+            0 -> 3.10f // Close
+            1 -> 2.25f // Medium
             2 -> 0.45f // Far
             else -> 0.18f // Zoom Out
         }
@@ -413,7 +420,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         panOffsetNorthM = 0.0
         panOffsetEastM = 0.0
         targetBearingOffsetDeg = 0f
-        targetZoomFactor = 1.5f
+        targetZoomFactor = 2.25f
         postInvalidateOnAnimation()
     }
 
@@ -512,8 +519,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     lastFetchLat = cLat
                     lastFetchLon = cLon
                     postInvalidate()
+                } else if (cachedRoads.isEmpty()) {
+                    postDelayed({ maybeFetchNearbyVectors() }, 6500L)
                 }
             } catch (_: Exception) {
+                if (cachedRoads.isEmpty()) {
+                    postDelayed({ maybeFetchNearbyVectors() }, 6500L)
+                }
             } finally {
                 isFetchingVectors = false
             }
@@ -535,15 +547,17 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val body = "data=" + URLEncoder.encode(query, "UTF-8")
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
-            "https://overpass.kumi.systems/api/interpreter"
+            "https://overpass.kumi.systems/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"
         )
         var jsonStr: String? = null
         for (ep in endpoints) {
             try {
                 val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 7000
-                    readTimeout = 10000
+                    connectTimeout = 5000
+                    readTimeout = 8500
                     doOutput = true
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                     setRequestProperty("User-Agent", "VektorCarDash/6.15")
@@ -703,7 +717,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         }
         val baseNorthIdx = floor((camLat * metersPerDegLat) / gridStepM).toLong()
         val baseEastIdx = floor((camLon * metersPerDegLon) / gridStepM).toLong()
-        val halfSpan = 8
+        val halfSpan = if (isOverviewMode || pxPerMeter < 0.25f) -1 else 8
         for (i in -halfSpan..halfSpan) {
             val lineLat = ((baseNorthIdx + i) * gridStepM) / metersPerDegLat
             val lonA = ((baseEastIdx - halfSpan) * gridStepM) / metersPerDegLon
@@ -721,11 +735,16 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
         }
 
-        // 3. Draw Real Nearby Vector Roads + Dimmed Surrounding Traffic View
+        // 3. Draw Real Nearby Vector Roads + Crisp Live Traffic Overlay (Zero-GC pooled)
         val roads = cachedRoads
-        placedLabels.clear()
-        val namedRoadCandidates = ArrayList<Triple<String, Float, Float>>(32)
+        placedLabelCount = 0
+        namedRoadCandidatesPool.clear()
+        val namedRoadCandidates = namedRoadCandidatesPool
         val trafficBucket = (System.currentTimeMillis() / 300_000L).toInt()
+        val roadCol3 = AppConfig.blendColors(p.surfaceContainer, p.primary, if (isDark) 0.42f else 0.36f)
+        val roadCol2 = AppConfig.blendColors(p.surfaceContainer, p.primary, if (isDark) 0.24f else 0.20f)
+        val roadCol1 = AppConfig.blendColors(p.surface, p.surfaceContainer, 0.85f)
+        val roadCol0 = AppConfig.blendColors(p.bgRoot, p.surfaceContainer, 0.65f)
 
         for (road in roads) {
             if (road.tier == 0 && pxPerMeter < 0.22f) continue
@@ -756,17 +775,17 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
             mapRoadPaint.strokeWidth = roadW
             mapRoadPaint.color = when (road.tier) {
-                3 -> AppConfig.blendColors(p.surfaceContainer, p.primary, if (isDark) 0.42f else 0.36f)
-                2 -> AppConfig.blendColors(p.surfaceContainer, p.primary, if (isDark) 0.24f else 0.20f)
-                1 -> AppConfig.blendColors(p.surface, p.surfaceContainer, 0.85f)
-                else -> AppConfig.blendColors(p.bgRoot, p.surfaceContainer, 0.65f)
+                3 -> roadCol3
+                2 -> roadCol2
+                1 -> roadCol1
+                else -> roadCol0
             }
             canvas.drawPath(roadPath, mapRoadPaint)
 
-            // Dimmed surrounding arterial traffic flow overlay (tier >= 2 highways & primary/secondary roads)
-            if (isTrafficVisible && road.tier >= 2) {
+            // Crisp live surrounding traffic flow overlay on highways, arterials & main local roads (tier >= 1)
+            if (isTrafficVisible && road.tier >= 1) {
                 val flowSlot = abs((road.hash xor trafficBucket) % 10)
-                dimTrafficPaint.strokeWidth = (roadW * 0.48f).coerceAtLeast(1.8f * dp1)
+                dimTrafficPaint.strokeWidth = (roadW * 0.62f).coerceAtLeast(2.4f * dp1)
                 dimTrafficPaint.color = when {
                     flowSlot == 0 -> if (isDark) 0x58EF4444.toInt() else 0x62DC2626.toInt() // dimmed heavy red
                     flowSlot in 1..2 -> if (isDark) 0x55F59E0B.toInt() else 0x60D97706.toInt() // dimmed moderate amber
@@ -892,7 +911,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 canvas.drawCircle(px, py + 7f * dp1, 2.8f * dp1, accentPaint)
             }
         }
-        val drawnRoadNames = HashSet<String>(16)
+        drawnRoadNamesPool.clear()
+        val drawnRoadNames = drawnRoadNamesPool
         for ((rName, rx, ry) in namedRoadCandidates) {
             if (drawnRoadNames.size >= 10) break
             if (!drawnRoadNames.add(rName)) continue
@@ -969,11 +989,16 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val tw = labelFillPaint.measureText(label)
         val padX = 8f * dp1
         val padY = 5f * dp1
-        val box = RectF(x - tw * 0.5f - padX, y - textSizePx - padY, x + tw * 0.5f + padX, y + padY)
-        for (prev in placedLabels) {
-            if (RectF.intersects(prev, box)) return false
+        if (placedLabelCount >= labelRectPool.size) return false
+        val l = x - tw * 0.5f - padX
+        val t = y - textSizePx - padY
+        val r = x + tw * 0.5f + padX
+        val b = y + padY
+        for (i in 0 until placedLabelCount) {
+            val prev = labelRectPool[i]
+            if (l < prev.right && prev.left < r && t < prev.bottom && prev.top < b) return false
         }
-        placedLabels.add(box)
+        labelRectPool[placedLabelCount++].set(l, t, r, b)
 
         labelHaloPaint.textSize = textSizePx
         labelHaloPaint.strokeWidth = 3.4f * dp1

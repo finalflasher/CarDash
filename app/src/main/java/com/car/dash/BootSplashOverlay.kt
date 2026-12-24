@@ -79,7 +79,7 @@ class BootSplashOverlay(context: Context) : View(context) {
         dismissed = true
         animate()
             .alpha(0f)
-            .setDuration(300L)
+            .setDuration(220L)
             .withEndAction {
                 animator?.cancel()
                 visibility = GONE

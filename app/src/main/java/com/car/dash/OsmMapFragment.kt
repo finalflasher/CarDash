@@ -4628,7 +4628,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         AppConfig.showMinimalDialog(ctx, "Pin Road Alert", "$activeTotal active on map", widthFrac = 0.54f) { dlg, body ->
             val gap = AppConfig.dp(ctx, 8, false)
-            val tileH = AppConfig.dp(ctx, 94, false)
+            val tileMinH = AppConfig.dp(ctx, 96, false)
             val iconSz = (AppConfig.dp(ctx, 22, false) * AppConfig.getIconScale(ctx).coerceIn(0.85f, 1.35f)).toInt()
 
             fun renderTileGrid(tiles: List<PinTile>, cols: Int, backTitle: String?, onBack: (() -> Unit)?) {
@@ -4659,7 +4659,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     for (cIdx in 0 until cols) {
                         val tile = rowTiles.getOrNull(cIdx)
                         if (tile == null) {
-                            row.addView(View(ctx), LinearLayout.LayoutParams(0, tileH, 1f).apply {
+                            row.addView(View(ctx), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                                 if (cIdx < cols - 1) marginEnd = gap
                             })
                             continue
@@ -4672,7 +4672,8 @@ class OsmMapFragment : Fragment(), LocationListener {
                             } else {
                                 AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
                             }
-                            setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false))
+                            minimumHeight = tileMinH
+                            setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 12, false))
                             setOnClickListener { tile.onClick() }
                         }
                         card.addView(ImageView(ctx).apply {
@@ -4702,7 +4703,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                                 maxLines = 1
                             })
                         }
-                        row.addView(card, LinearLayout.LayoutParams(0, tileH, 1f).apply {
+                        row.addView(card, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                             if (cIdx < cols - 1) marginEnd = gap
                         })
                     }

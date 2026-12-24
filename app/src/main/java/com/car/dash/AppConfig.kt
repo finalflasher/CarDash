@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "10.2.0"
+    const val APP_VERSION = "10.3.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -660,12 +660,11 @@ object AppConfig {
         typefaceCache[slot]?.let { return it }
         ensureSfRoundedFonts(ctx)
         val weight = when (lvl) {
-            0 -> if (extraBold) 600 else 400
-            1 -> if (extraBold) 700 else 500
-            else -> if (extraBold) 800 else 700
+            0 -> if (extraBold) 700 else 600
+            1 -> if (extraBold) 800 else 650
+            else -> if (extraBold) 900 else 750
         }
-        val base = if (extraBold || lvl >= 2) (sfRoundedBold ?: sfRoundedRegular ?: Typeface.DEFAULT)
-            else (sfRoundedRegular ?: Typeface.DEFAULT)
+        val base = sfRoundedBold ?: sfRoundedRegular ?: Typeface.DEFAULT
         return Typeface.create(base, weight, false).also { typefaceCache[slot] = it }
     }
 
