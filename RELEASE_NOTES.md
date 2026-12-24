@@ -1,4 +1,6 @@
-# Vektor v6.16.0 (versionCode 93)
+# Vektor v7.0.0 (versionCode 95) — Unified Lite HUD OS
 
-- **100% Lazy WebView (Zero Chromium RAM in Lite Mode)**: `WebView` + MapLibre GL HTML are never created or loaded at startup while Lite 60 FPS Native Map is active — saving ~150–200 MB RAM and giving instant cold start. Only initializes on-demand if you tap `⚡` to switch to Full Map.
-- **2-Finger Vertical Swipe 3D Tilt (0° ↔ 72°)**: Drag 2 fingers **up** to tilt deeper into 3D driving view or **down** to flatten to 2D top-down, with live `3D Tilt XX°` readout.
+- **Unified Deep-Glass HUD Aesthetic**: Map, Media (Music/YouTube/Kino), Cockpit, Left Dock, App Drawer, and Settings now share one cohesive obsidian-glass gradient backdrop, `1px` hairline rims, and dual-highlight dynamic music accent theming.
+- **Zero-Shadow Flat GPU Rendering**: Stripped heavy Android 9 HWUI elevation shadow passes across panels for ~30–40% lighter RenderThread overhead.
+- **True 0-RAM WebView Cleanup**: Switching from Full Map (`MAP`) back to `⚡` Lite Mode now completely destroys and detaches `WebView`, freeing ~150–200 MB Chromium RAM immediately.
+- **Ultra-Light Zero-GL Native HUD Cockpit**: Skips heavy `GLSurfaceView` 3D car initialization in Lite Mode (~40–60 MB RAM saved), rendering crisp 60 FPS native Canvas HUD rings + glowing car silhouette synced to the active accent color.

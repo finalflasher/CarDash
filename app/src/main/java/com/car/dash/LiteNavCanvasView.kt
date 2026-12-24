@@ -46,6 +46,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private var curSpeedKmh = 0f
 
     private var routePoints: List<Pair<Double, Double>> = emptyList()
+    private var altRoutePolylines: List<List<Pair<Double, Double>>> = emptyList()
+    private var overviewBottomInsetFraction: Float = 0.24f
     private var trafficRouteSegments: List<Pair<List<Pair<Double, Double>>, Int>> = emptyList()
     private var nextTurnPoint: Pair<Double, Double>? = null
     private var destPoint: Pair<Double, Double>? = null
@@ -218,9 +220,9 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
                     var changed = false
                     // 2-Finger vertical swipe tilt (swipe UP = deeper 3D tilt, swipe DOWN = flatter 2D)
-                    if (abs(dMidY) > 2.0f && abs(dMidY) > dSpan * 0.85f && abs(delta) < 3.5f) {
+                    if (abs(dMidY) > 1.4f && abs(dMidY) > dSpan * 0.42f && abs(delta) < 9.0f) {
                         isOverviewMode = false
-                        val sensitivity = (height.coerceAtLeast(300) * 0.42f)
+                        val sensitivity = (height.coerceAtLeast(300) * 0.32f)
                         tiltFactor = (tiltFactor - dMidY / sensitivity).coerceIn(0f, 1f)
                         targetTiltFactor = tiltFactor
                         is3DPerspective = tiltFactor > 0.08f
@@ -316,18 +318,32 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         if (visibility == VISIBLE) invalidate()
     }
 
-    fun fitRouteOverview() {
+    fun updateAlternateRoutes(alts: List<List<Pair<Double, Double>>>) {
+        altRoutePolylines = alts
+        if (visibility == VISIBLE) invalidate()
+    }
+
+    fun fitRouteOverview(bottomInsetFraction: Float = 0.24f) {
         val pts = routePoints
-        if (pts.size < 2 || width <= 0 || height <= 0) return
+        if (pts.size < 2) return
+        if (width <= 0 || height <= 0) {
+            post { fitRouteOverview(bottomInsetFraction) }
+            return
+        }
+        overviewBottomInsetFraction = bottomInsetFraction.coerceIn(0.12f, 0.52f)
         var minLat = curLat
         var maxLat = curLat
         var minLon = curLon
         var maxLon = curLon
-        for ((la, lo) in pts) {
+        fun acc(la: Double, lo: Double) {
             if (la < minLat) minLat = la
             if (la > maxLat) maxLat = la
             if (lo < minLon) minLon = lo
             if (lo > maxLon) maxLon = lo
+        }
+        for ((la, lo) in pts) acc(la, lo)
+        for (alt in altRoutePolylines) {
+            for ((la, lo) in alt) acc(la, lo)
         }
         val midLat = (minLat + maxLat) * 0.5
         val midLon = (minLon + maxLon) * 0.5
@@ -336,8 +352,9 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val spanNorthM = ((maxLat - minLat) * metersPerDegLat).coerceAtLeast(250.0)
         val spanEastM = ((maxLon - minLon) * metersPerDegLon).coerceAtLeast(250.0)
 
-        val availW = width * 0.70f
-        val availH = height * 0.58f
+        val topInset = 0.16f
+        val availW = width * 0.72f
+        val availH = height * (1f - topInset - overviewBottomInsetFraction).coerceAtLeast(0.28f)
         val neededPxPerM = min(availW / spanEastM.toFloat(), availH / spanNorthM.toFloat())
         val basePxPerM = basePxPerMeter().coerceAtLeast(0.01f)
 
@@ -347,7 +364,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         userBearingOffsetDeg = 0f
         panOffsetNorthM = (midLat - dispLat) * metersPerDegLat
         panOffsetEastM = (midLon - dispLon) * metersPerDegLon
-        userZoomFactor = (neededPxPerM / basePxPerM).coerceIn(0.01f, 3.0f)
+        userZoomFactor = (neededPxPerM / basePxPerM).coerceIn(0.008f, 3.0f)
         targetZoomFactor = userZoomFactor
         invalidate()
     }
@@ -407,6 +424,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     fun clearRoute() {
         routePoints = emptyList()
         trafficRouteSegments = emptyList()
+        altRoutePolylines = emptyList()
         nextTurnPoint = null
         destPoint = null
         destLabel = ""
@@ -610,7 +628,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val effTilt = if (isOverviewMode) 0f else tiltFactor.coerceIn(0f, 1f)
         val anchorX = w * 0.5f
         val anchorY = when {
-            isOverviewMode || isUserExploring -> h * 0.54f
+            isOverviewMode -> h * (0.14f + (1f - 0.14f - overviewBottomInsetFraction) * 0.5f)
+            isUserExploring -> h * 0.52f
             else -> h * (0.64f + effTilt * 0.13f)
         }
         val effectiveBrg = Math.toRadians(effectiveDisplayBearingDeg().toDouble())
@@ -732,7 +751,20 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
         }
 
-        // 4. Active Route Ribbon (Live Traffic-Colored Segments or Glowing Accent Corridor)
+        // 4. Dimmed Alternate Routes + Active Route Ribbon (Live Traffic-Colored Segments)
+        if (altRoutePolylines.isNotEmpty()) {
+            roadGlowPaint.strokeWidth = 7.5f * dp1
+            roadGlowPaint.color = if (isDark) 0x5594A3B8.toInt() else 0x6664748B.toInt()
+            for (alt in altRoutePolylines) {
+                if (alt.size < 2) continue
+                roadPath.reset()
+                for (k in alt.indices) {
+                    val (ax, ay) = project(alt[k].first, alt[k].second)
+                    if (k == 0) roadPath.moveTo(ax, ay) else roadPath.lineTo(ax, ay)
+                }
+                canvas.drawPath(roadPath, roadGlowPaint)
+            }
+        }
         val pts = routePoints
         val tSegs = trafficRouteSegments
         if (pts.size >= 2) {

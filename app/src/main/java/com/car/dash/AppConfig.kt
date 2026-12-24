@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "6.16.0"
+    const val APP_VERSION = "7.0.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -229,6 +229,33 @@ object AppConfig {
         if (view.background is FrostedGlassDrawable) view.invalidate()
         if (view is android.view.ViewGroup) {
             for (i in 0 until view.childCount) invalidateFrostedTree(view.getChildAt(i))
+        }
+    }
+
+    fun hudBackdropDrawable(ctx: Context, p: Palette): Drawable {
+        val isDark = p.isDark
+        val isGrey = isGreyNow(ctx)
+        val tint = activeMusicTintColor
+        val topBase = when {
+            !isDark -> 0xFFEAF0F8.toInt()
+            isGrey -> 0xFF181E2B.toInt()
+            else -> 0xFF060B16.toInt()
+        }
+        val botBase = when {
+            !isDark -> 0xFFF5F8FC.toInt()
+            isGrey -> 0xFF222A3B.toInt()
+            else -> 0xFF0C1528.toInt()
+        }
+        val topCol = if (tint != 0) blendColors(topBase, tint, if (isDark) 0.14f else 0.08f) else topBase
+        val botCol = if (tint != 0) blendColors(botBase, tint, if (isDark) 0.10f else 0.06f) else botBase
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topCol, botCol))
+    }
+
+    fun stripHeavyElevations(view: android.view.View?) {
+        if (view == null) return
+        if (view.elevation > 0f) view.elevation = 0f
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) stripHeavyElevations(view.getChildAt(i))
         }
     }
     @Volatile private var cachedPaletteKey: Int = -1
@@ -1051,16 +1078,16 @@ object AppConfig {
                 baseBot = mixRgb(forcedAccentColor, 0xFF000000.toInt(), 0.16f)
                 tr = 0f
             } else if (!isDark) {
-                baseTop = 0xFFF4F6FA.toInt(); baseMid = 0xFFE8EEF5.toInt(); baseBot = 0xFFE2E8F0.toInt(); tr = 0.20f
+                baseTop = 0xFFF4F8FD.toInt(); baseMid = 0xFFEBF2FA.toInt(); baseBot = 0xFFE2EBF7.toInt(); tr = 0.20f
             } else if (isGrey) {
-                baseTop = if (isCard) 0xFF454B54.toInt() else 0xFF5E646E.toInt()
-                baseMid = if (isCard) 0xFF363B43.toInt() else 0xFF4A505A.toInt()
-                baseBot = if (isCard) 0xFF3C414A.toInt() else 0xFF515762.toInt()
+                baseTop = if (isCard) 0xFF1F283B.toInt() else 0xFF2A354C.toInt()
+                baseMid = if (isCard) 0xFF192132.toInt() else 0xFF222C40.toInt()
+                baseBot = if (isCard) 0xFF1E273A.toInt() else 0xFF283349.toInt()
                 tr = 0.30f
             } else {
-                baseTop = if (isCard) 0xFF22262E.toInt() else 0xFF313742.toInt()
-                baseMid = if (isCard) 0xFF161920.toInt() else 0xFF1E232B.toInt()
-                baseBot = if (isCard) 0xFF1B1F27.toInt() else 0xFF252A34.toInt()
+                baseTop = if (isCard) 0xFF0D172B.toInt() else 0xFF14223D.toInt()
+                baseMid = if (isCard) 0xFF091121.toInt() else 0xFF0E1A30.toInt()
+                baseBot = if (isCard) 0xFF0C1528.toInt() else 0xFF12203A.toInt()
                 tr = 0.32f
             }
             val botTint = if (secTint != 0) secTint else effTint

@@ -905,6 +905,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnLiteNavToggle = Button(ctx).apply {
             text = if (AppConfig.isLiteNavMapEnabled(ctx)) "⚡" else "MAP"
             isAllCaps = false
+            maxLines = 1
+            isSingleLine = true
             minWidth = 0
             minimumWidth = 0
             minHeight = 0
@@ -1510,8 +1512,19 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
         val wv = webMapView!!
+        wv.visibility = View.VISIBLE
         mapRoot.addView(wv, 0, FrameLayout.LayoutParams(-1, -1))
+        wv.onResume()
+        wv.requestLayout()
         loadOpenFreeMapHtml(wv)
+        wv.postDelayed({
+            if (!isAdded || AppConfig.isLiteNavMapEnabled(requireContext())) return@postDelayed
+            if (lastTrafficRouteGeoJson.isNotBlank()) {
+                wv.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($lastTrafficRouteGeoJson);", null)
+            }
+            val (z, pitch) = computeCameraParams(currentSpeedKmh)
+            wv.evaluateJavascript("window.resumeChaseCamera && window.resumeChaseCamera($z, $pitch, $currentLat, $currentLon, $currentBearing);", null)
+        }, 1200L)
         return wv
     }
 
@@ -1520,8 +1533,16 @@ class OsmMapFragment : Fragment(), LocationListener {
         val lite = AppConfig.isLiteNavMapEnabled(requireContext())
         liteNavView?.visibility = if (lite) View.VISIBLE else View.GONE
         if (lite) {
-            webMapView?.onPause()
-            webMapView?.visibility = View.GONE
+            webMapView?.let { wv ->
+                try {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.onPause()
+                    mapRoot.removeView(wv)
+                    wv.destroy()
+                } catch (_: Exception) {}
+                webMapView = null
+            }
             liteNavView?.updateCarState(currentLat, currentLon, currentBearing, currentSpeedKmh.toFloat())
             val r = pendingRoute
             if (r != null) {
@@ -1532,6 +1553,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             val wv = ensureWebMapInitialized(requireContext())
             wv.visibility = View.VISIBLE
             wv.onResume()
+            wv.requestLayout()
+            wv.invalidate()
         }
         updateLiteNavChipStyle()
         applyRightRailSimpleVisibility()
@@ -5067,7 +5090,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (routes.isEmpty()) return
         val active = routes[selectedRouteIndex.coerceIn(0, routes.lastIndex)]
         val nextPt = active.steps.getOrNull(activeStepIdx)?.point
+        val alts = routes.filterIndexed { idx, _ -> idx != selectedRouteIndex }.map { r -> r.points.map { it.latitude to it.longitude } }
+        liteNavView?.updateAlternateRoutes(alts)
         liteNavView?.updateRoute(active.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, active.destPoint.latitude to active.destPoint.longitude, active.destName)
+        if (!isNavigating) {
+            liteNavView?.fitRouteOverview(bottomInsetFraction = 0.42f)
+        } else if (isOverviewMode) {
+            liteNavView?.fitRouteOverview(bottomInsetFraction = 0.28f)
+        }
         val initialSegments = listOf(active.points to 0xFF1A73E8.toInt())
         pushRouteToMap(initialSegments)
         refreshActiveRouteTrafficOverlay(active)
@@ -6052,6 +6082,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         renderActiveRouteOnMap()
 
         activeCamPresetIdx = 0
+        liteNavView?.setCameraPreset(0)
         userExploringMap = false
         autoRelockHandler.removeCallbacks(clearExploreRunnable)
         val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
@@ -6196,7 +6227,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isOverviewMode) {
             isOverviewMode = true
             btnRouteOverview.text = "Resume"
-            liteNavView?.fitRouteOverview()
+            liteNavView?.fitRouteOverview(bottomInsetFraction = 0.28f)
             addStopPanel.isVisible = false
             renderOverviewAltRouteCards()
             val allPts = (if (previewRoutes.isNotEmpty()) previewRoutes.flatMap { it.points } else route.points) +
@@ -8138,7 +8169,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnViewMode.requestLayout()
         updateViewModeChipStyle()
         if (::btnLiteNavToggle.isInitialized) {
-            btnLiteNavToggle.textSize = AppConfig.sp(ctx, 11f * iconScale.coerceIn(0.82f, 1.38f))
+            btnLiteNavToggle.textSize = AppConfig.sp(ctx, 9.2f * iconScale.coerceIn(0.82f, 1.25f))
             btnLiteNavToggle.typeface = tfBold
             btnLiteNavToggle.setPadding(0, 0, 0, 0)
             (btnLiteNavToggle.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->

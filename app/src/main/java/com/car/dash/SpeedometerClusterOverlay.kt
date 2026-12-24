@@ -26,7 +26,7 @@ class SpeedometerClusterOverlay(
 ) : FrameLayout(ctx) {
 
     private val clusterView: SportCockpitCanvasView
-    private val glCarView: GlCar3DView
+    private var glCarView: GlCar3DView? = null
     private val carStageContainer: FrameLayout
     private val carStatusChip: TextView
     private val carTripLabel: TextView
@@ -62,7 +62,7 @@ class SpeedometerClusterOverlay(
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     init {
-        setBackgroundColor(0xFF0A0E18.toInt())
+        background = AppConfig.hudBackdropDrawable(ctx, AppConfig.getPalette(ctx))
         isClickable = true
         isFocusable = true
 
@@ -73,13 +73,15 @@ class SpeedometerClusterOverlay(
             clipChildren = false
             clipToPadding = false
         }
-        glCarView = GlCar3DView(ctx, zOrderOnTop = false, zOrderMediaOverlay = false).apply {
-            onCleanTap = { onCockpitInteract() }
+        if (!AppConfig.isLiteNavMapEnabled(ctx)) {
+            glCarView = GlCar3DView(ctx, zOrderOnTop = false, zOrderMediaOverlay = false).apply {
+                onCleanTap = { onCockpitInteract() }
+            }
+            carStageContainer.addView(
+                glCarView,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            )
         }
-        carStageContainer.addView(
-            glCarView,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-        )
         addView(carStageContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
         // 2. Transparent twin-gauge & telemetry canvas rendered IN FRONT OF the 3D car & headlight beams
@@ -252,22 +254,22 @@ class SpeedometerClusterOverlay(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        glCarView.onResume()
+        glCarView?.onResume()
     }
 
     override fun onDetachedFromWindow() {
-        glCarView.onPause()
+        glCarView?.onPause()
         super.onDetachedFromWindow()
     }
 
     override fun setVisibility(visibility: Int) {
         super.setVisibility(visibility)
         if (visibility == View.VISIBLE) {
-            glCarView.onResume()
+            glCarView?.onResume()
             refreshFrostedChrome()
             syncCarVisuals()
         } else {
-            glCarView.onPause()
+            glCarView?.onPause()
         }
     }
 
@@ -489,7 +491,7 @@ class SpeedometerClusterOverlay(
         addDrawerSection("VEHICLE & TRIP")
         val actRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         val btnResetAngle = makeFrostedPillBtn("Reset 3D", 0xFFF5F5F7.toInt(), compact = true) {
-            glCarView.resetAngle()
+            glCarView?.resetAngle()
         }
         val btnResetPeak = makeFrostedPillBtn("Reset Peak", 0xFFF5F5F7.toInt(), compact = true) {
             peakSpeed = 0
@@ -571,7 +573,7 @@ class SpeedometerClusterOverlay(
         val paint = AppConfig.getCarPaintColor(ctx)
         val beam = AppConfig.getEffectiveHeadlightBeam(ctx)
         headlightsBeamLevel = beam
-        glCarView.syncState(
+        glCarView?.syncState(
             beamLevel = beam,
             braking = gForceVal < -0.25f,
             paintHex = if (paint.isStock) 0xFFCBD5E1.toInt() else paint.hex,
@@ -681,6 +683,32 @@ class SpeedometerClusterOverlay(
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
+            if (glCarView == null) {
+                val pHud = AppConfig.getPalette(ctx)
+                val cx = w * 0.5f
+                val cy = h * 0.46f
+                val d = ctx.resources.displayMetrics.density
+                val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.4f * d
+                    color = (0x2E shl 24) or (pHud.primary and 0xFFFFFF)
+                }
+                canvas.drawCircle(cx, cy, minOf(w, h) * 0.14f, ringP)
+                ringP.color = (0x18 shl 24) or (pHud.primary and 0xFFFFFF)
+                canvas.drawCircle(cx, cy, minOf(w, h) * 0.22f, ringP)
+                val carBody = RectF(cx - 20f * d, cy - 38f * d, cx + 20f * d, cy + 38f * d)
+                val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = (0x33 shl 24) or (pHud.primary and 0xFFFFFF)
+                }
+                canvas.drawRoundRect(carBody, 14f * d, 14f * d, fillP)
+                ringP.strokeWidth = 2.2f * d
+                ringP.color = pHud.primary
+                canvas.drawRoundRect(carBody, 14f * d, 14f * d, ringP)
+                val wind = RectF(cx - 13f * d, cy - 16f * d, cx + 13f * d, cy - 2f * d)
+                fillP.color = 0xAAFFFFFF.toInt()
+                canvas.drawRoundRect(wind, 5f * d, 5f * d, fillP)
+            }
 
             // Smooth needle interpolation
             dispSpeed += (targetSpeed - dispSpeed) * 0.22f

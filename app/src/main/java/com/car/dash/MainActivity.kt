@@ -792,7 +792,8 @@ class MainActivity : AppCompatActivity() {
 
     fun applyGlobalAppearance(rebuildSettings: Boolean = false) {
         val p = AppConfig.getPalette(this)
-        rootFrame.setBackgroundColor(p.bgRoot)
+        rootFrame.background = AppConfig.hudBackdropDrawable(this, p)
+        AppConfig.stripHeavyElevations(rootFrame)
         leftDock.background = AppConfig.surfaceBg(this, p, 16)
         panelA.background = AppConfig.surfaceBg(this, p, 18)
         panelB.background = AppConfig.surfaceBg(this, p, 18)
