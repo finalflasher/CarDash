@@ -871,7 +871,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         // 6. Hyundai Elite i20 Multi-Angle Sprite (0° / 35° / 64° tilt-matched) or Minimal Arrow
         val (carX, carY) = project(dispLat, dispLon)
         val chevronRot = ((dispBearing - effectiveDisplayBearingDeg()) % 360f + 360f) % 360f
-        val useArrowOnly = AppConfig.getCarAvatarStyle(ctx) == CarAvatarStyle.ARROW_3D
+        val useArrowOnly = AppConfig.getCarAvatarStyle(ctx) == CarAvatarStyle.ARROW
         ensureI20Sprites()
         val carBmp = if (useArrowOnly) null else when {
             effTilt < 0.28f -> i20Bmp2D

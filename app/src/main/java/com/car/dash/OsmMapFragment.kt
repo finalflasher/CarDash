@@ -2264,6 +2264,62 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
+    private fun searchAndPreview(rawQuery: String) {
+        val query = rawQuery.trim()
+        if (query.isBlank()) return
+
+        val coordMatch = Regex("^(-?\\d+\\.\\d+)\\s*,\\s*(-?\\d+\\.\\d+)$").find(query)
+        if (coordMatch != null) {
+            activeStops.clear()
+            previewRouteToPoint(MapPt(coordMatch.groupValues[1].toDouble(), coordMatch.groupValues[2].toDouble()), "Saved Location", query)
+            return
+        }
+
+        previewCard.isVisible = true
+        previewTitle.text = "Searching: $query..."
+        previewMeta.text = "Finding closest match..."
+        btnStartNav.isEnabled = false
+
+        lifecycleScope.launch {
+            val photon = fetchPlacesNearPoint(query, currentLat, currentLon, limit = 5)
+            if (photon.isNotEmpty()) {
+                val best = photon.first()
+                AppConfig.addRecentPlace(requireContext(), RecentPlace(best.name, best.subtitle, best.lat, best.lon))
+                activeStops.clear()
+                previewRouteToPoint(MapPt(best.lat, best.lon), best.name, best.subtitle)
+                return@launch
+            }
+            val dest = withContext(Dispatchers.IO) {
+                try {
+                    val encoded = URLEncoder.encode(query, "UTF-8")
+                    val req = Request.Builder()
+                        .url("https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=1")
+                        .header("User-Agent", "Vektor/${AppConfig.APP_VERSION} (com.car.dash)")
+                        .build()
+                    val (_, respObj) = TurboNetwork.executeCancellable(TurboNetwork.playbackClient, req)
+                    respObj.use { resp ->
+                        val arr = JSONArray(resp.body?.string().orEmpty())
+                        if (arr.length() == 0) return@withContext null
+                        val obj = arr.getJSONObject(0)
+                        val pt = MapPt(obj.getDouble("lat"), obj.getDouble("lon"))
+                        val disp = obj.optString("display_name", query)
+                        Triple(pt, disp.substringBefore(","), disp.substringAfter(",", "").trim().take(60))
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (dest != null) {
+                AppConfig.addRecentPlace(requireContext(), RecentPlace(dest.second, dest.third, dest.first.latitude, dest.first.longitude))
+                activeStops.clear()
+                previewRouteToPoint(dest.first, dest.second, dest.third)
+            } else {
+                previewTitle.text = "Place not found"
+                previewMeta.text = "Try a nearby landmark or city"
+            }
+        }
+    }
+
     private fun buildRouteGeoJson(segments: List<Pair<List<MapPt>, Int>>): String {
         val features = JSONArray()
         if (previewRoutes.size > 1) {
