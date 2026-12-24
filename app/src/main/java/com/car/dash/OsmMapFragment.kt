@@ -695,6 +695,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRoot.addView(webMapView, FrameLayout.LayoutParams(-1, -1))
         liteNavView = LiteNavCanvasView(ctx).apply {
             visibility = if (startLite) View.VISIBLE else View.GONE
+            setPerspective3D(!AppConfig.isMapPerformanceMode(ctx))
+            onUserExploreChanged = { exploring -> userExploringMap = exploring }
             if (startLite) updateCarState(currentLat, currentLon, currentBearing, currentSpeedKmh.toFloat())
         }
         mapRoot.addView(liteNavView, FrameLayout.LayoutParams(-1, -1))
@@ -1516,7 +1518,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val r = pendingRoute
             if (r != null) {
                 val nextPt = r.steps.getOrNull(activeStepIdx)?.point
-                liteNavView?.updateRoute(r.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, r.destPoint.latitude to r.destPoint.longitude)
+                liteNavView?.updateRoute(r.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, r.destPoint.latitude to r.destPoint.longitude, r.destName)
             }
         } else {
             webMapView?.visibility = View.VISIBLE
@@ -1566,6 +1568,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     fun applyPerformanceMode(perf2D: Boolean) {
         if (!isAdded) return
         updateViewModeChipStyle()
+        liteNavView?.setPerspective3D(!perf2D)
         val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
         val brg = currentBearing
         webMapView?.evaluateJavascript(
@@ -1596,6 +1599,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         userExploringMap = false
         autoRelockHandler.removeCallbacks(clearExploreRunnable)
 
+        liteNavView?.setCameraPreset(activeCamPresetIdx)
         val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
         val brg = currentBearing
         webMapView?.evaluateJavascript(
@@ -5048,7 +5052,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (routes.isEmpty()) return
         val active = routes[selectedRouteIndex.coerceIn(0, routes.lastIndex)]
         val nextPt = active.steps.getOrNull(activeStepIdx)?.point
-        liteNavView?.updateRoute(active.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, active.destPoint.latitude to active.destPoint.longitude)
+        liteNavView?.updateRoute(active.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, active.destPoint.latitude to active.destPoint.longitude, active.destName)
         val initialSegments = listOf(active.points to 0xFF1A73E8.toInt())
         pushRouteToMap(initialSegments)
         refreshActiveRouteTrafficOverlay(active)
@@ -6177,6 +6181,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isOverviewMode) {
             isOverviewMode = true
             btnRouteOverview.text = "Resume"
+            liteNavView?.fitRouteOverview()
             addStopPanel.isVisible = false
             renderOverviewAltRouteCards()
             val allPts = (if (previewRoutes.isNotEmpty()) previewRoutes.flatMap { it.points } else route.points) +
@@ -6221,6 +6226,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             userExploringMap = false
             autoRelockHandler.removeCallbacks(clearExploreRunnable)
             btnRouteOverview.text = "Overview"
+            liteNavView?.exitOverview()
             if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
             val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
             webMapView?.evaluateJavascript(
