@@ -160,8 +160,8 @@ object OpenFreeMapVectors {
      */
     fun fetchVectors(ctx: Context, lat: Double, lon: Double, zoomBucket: Int): OfmVectorBundle {
         val z = when (zoomBucket) {
-            2 -> 11
-            1 -> 12
+            2 -> 12
+            1 -> 13
             else -> 14
         }
         val tpl = resolveTileTemplate()
@@ -225,7 +225,7 @@ object OpenFreeMapVectors {
             1 -> 0.14 * 0.14
             else -> 0.038 * 0.038
         }
-        val roadCap = when (zoomBucket) { 2 -> 750; 1 -> 900; else -> 1150 }
+        val roadCap = when (zoomBucket) { 2 -> 850; 1 -> 1050; else -> 1150 }
         val scoredRoads = ArrayList<Pair<Double, LiteVectorRoad>>(allRoads.size)
         for (rd in allRoads) {
             val mid = rd.pts[rd.pts.size / 2]
@@ -250,7 +250,7 @@ object OpenFreeMapVectors {
         finalRoads.sortBy { it.tier }
 
         // Distance-prioritize 2D building/landuse/park/water blocks around (lat, lon)
-        val polyCap = when (zoomBucket) { 2 -> 240; 1 -> 320; else -> 450 }
+        val polyCap = when (zoomBucket) { 2 -> 320; 1 -> 420; else -> 450 }
         val maxPolyDegSq = when (zoomBucket) {
             2 -> 0.30 * 0.30
             1 -> 0.12 * 0.12
@@ -490,8 +490,7 @@ object OpenFreeMapVectors {
                     "minor", "service", "track", "street" -> 0
                     else -> continue
                 }
-                if (zoomBucket == 2 && tier < 2) continue
-                if (zoomBucket == 1 && tier < 1) continue
+                if (zoomBucket == 2 && tier < 1) continue
                 val rName = when {
                     nameEn.isNotBlank() -> nameEn
                     nameLatin.isNotBlank() -> nameLatin
@@ -507,7 +506,7 @@ object OpenFreeMapVectors {
                 }
             } else if (isPoly && geomType == 3) {
                 val polyKind = when (layerName) {
-                    "building" -> if (zoomBucket == 0) 3 else continue
+                    "building" -> if (zoomBucket <= 1) 3 else continue
                     "water" -> 2
                     "park" -> 1
                     "landcover" -> if (cls == "grass" || cls == "wood" || cls == "wetland") 1 else continue

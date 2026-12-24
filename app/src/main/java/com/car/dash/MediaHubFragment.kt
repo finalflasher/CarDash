@@ -5384,7 +5384,13 @@ class MediaHubFragment : Fragment() {
     }
 
     private var tintJob: Job? = null
-    private fun scheduleLowPriorityVideoThumbTint(thumbUrl: String) {
+    private fun scheduleLowPriorityVideoThumbTint(rawThumbUrl: String) {
+        val cur = currentPlayingEntry
+        val thumbUrl = rawThumbUrl.ifBlank {
+            if (cur?.sourceType == MediaSourceType.YOUTUBE && cur.id.length == 11) {
+                "https://i.ytimg.com/vi/${cur.id}/hqdefault.jpg"
+            } else ""
+        }
         if (thumbUrl.isBlank()) {
             clearFrostedTint()
             return
@@ -5396,18 +5402,41 @@ class MediaHubFragment : Fragment() {
         tintJob?.cancel()
         tintJob = lifecycleScope.launch(Dispatchers.IO) {
             try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_LOWEST) } catch (_: Exception) {}
-            delay(420L)
+            delay(160L)
             try {
-                val req = Request.Builder()
-                    .url(thumbUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 9)")
-                    .build()
-                TurboNetwork.fastProbeClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val bytes = resp.body?.bytes() ?: return@use
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@use
-                    scheduleLowPriorityFrostedTint(bmp)
+                if (thumbUrl.startsWith("file://")) {
+                    val lf = java.io.File(thumbUrl.removePrefix("file://"))
+                    if (lf.exists()) {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        val bmp = BitmapFactory.decodeFile(lf.absolutePath, opts)
+                        if (bmp != null) {
+                            thumbCache.put(thumbUrl, bmp)
+                            scheduleLowPriorityFrostedTint(bmp)
+                        }
+                    }
+                    return@launch
+                }
+                val urlsToTry = listOf(thumbUrl, thumbUrl.replace("sddefault.jpg", "hqdefault.jpg")).distinct()
+                for (u in urlsToTry) {
+                    val req = Request.Builder()
+                        .url(u)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 9)")
+                        .build()
+                    val decoded = try {
+                        TurboNetwork.fastProbeClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) null
+                            else {
+                                val bytes = resp.body?.bytes() ?: return@use null
+                                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                            }
+                        }
+                    } catch (_: Exception) { null }
+                    if (decoded != null) {
+                        thumbCache.put(thumbUrl, decoded)
+                        scheduleLowPriorityFrostedTint(decoded)
+                        break
+                    }
                 }
             } catch (_: Exception) {}
         }
@@ -5424,11 +5453,7 @@ class MediaHubFragment : Fragment() {
         }
     }
     private fun scheduleLowPriorityFrostedTint(bmp: Bitmap) {
-        val ctx = context ?: return
-        if (AppConfig.getColorPalette(ctx) == ColorPalette.OLED_MONO) {
-            clearFrostedTint()
-            return
-        }
+        if (context == null) return
         tintJob?.cancel()
         tintJob = lifecycleScope.launch(Dispatchers.Default) {
             delay(220L)

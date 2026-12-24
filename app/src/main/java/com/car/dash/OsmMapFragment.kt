@@ -5757,7 +5757,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             b.requestLayout()
         }
-        listOf(btnRecenterRef, btnPinCam).forEach { b ->
+        listOf(btnCarAvatarToggle, btnRecenterRef, btnPinCam).forEach { b ->
             b.background = AppConfig.floatingSurfaceBg(ctx, p, 12)
             b.setColorFilter(p.textPrimary)
         }

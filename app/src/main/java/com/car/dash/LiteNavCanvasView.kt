@@ -1007,7 +1007,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val colBuilding = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFF94A3B8.toInt() else 0xFF64748B.toInt(), if (isDark) 0.16f else 0.14f)
             val colBuildingStroke = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFFCBD5E1.toInt() else 0xFF475569.toInt(), if (isDark) 0.24f else 0.20f)
             for (poly in polys) {
-                if (poly.kind == 3 && (isOverviewMode || pxPerMeter < 0.28f)) continue
+                if (poly.kind == 3 && (isOverviewMode || pxPerMeter < 0.14f)) continue
                 polyPath.reset()
                 var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
                 var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
@@ -1047,8 +1047,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
         for (road in roads) {
             if (isOverviewMode && road.tier < 2) continue
-            if (road.tier == 0 && pxPerMeter < 0.22f) continue
-            if (road.tier == 1 && pxPerMeter < 0.08f) continue
+            if (road.tier == 0 && pxPerMeter < 0.14f) continue
+            if (road.tier == 1 && pxPerMeter < 0.05f) continue
 
             roadPath.reset()
             var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE

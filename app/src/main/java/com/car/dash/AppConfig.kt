@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "10.5.5"
+    const val APP_VERSION = "10.5.6"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -806,8 +806,8 @@ object AppConfig {
         val dark = isNightNow(ctx)
         val cp = getColorPalette(ctx)
         val style = getUiStyle(ctx)
-        val isPureOledMono = (cp == ColorPalette.OLED_MONO)
-        val mediaHue = if (isPureOledMono) -1f else activeMonotoneHue
+        val mediaHue = activeMonotoneHue
+        val isPureOledMono = (mediaHue < 0f && cp == ColorPalette.OLED_MONO)
         val hueBucket = if (mediaHue >= 0f) mediaHue.roundToInt() else -1
         val key = ((if (grey) 2000 else if (dark) 1000 else 0) + style.id * 20 + cp.id) xor (hueBucket shl 5)
         cachedPaletteVal?.let { if (cachedPaletteKey == key) return it }
