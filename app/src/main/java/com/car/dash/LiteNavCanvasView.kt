@@ -998,16 +998,16 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
         }
 
-        // 2.5 Flat 2D Landuse, Park, Water & Building Footprint Blocks (Google Dark-Mode Style)
+        // 2.5 Flat 2D Landuse, Park, Water & Building Footprint Blocks (Opaque Solid — Zero Tile Seams)
         val polys = cachedPolys
-        if (!isOverviewMode && polys.isNotEmpty()) {
-            val colLanduse = if (isDark) 0x16FFFFFF else 0x12000000
-            val colPark = if (isDark) 0x2622C55E else 0x2416A34A
-            val colWater = if (isDark) 0x3638BDF8 else 0x320284C7
-            val colBuilding = if (isDark) 0x2A94A3B8 else 0x2264748B
-            val colBuildingStroke = if (isDark) 0x36CBD5E1 else 0x2A475569
+        if (polys.isNotEmpty()) {
+            val colLanduse = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt(), if (isDark) 0.055f else 0.045f)
+            val colPark = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFF22C55E.toInt() else 0xFF16A34A.toInt(), if (isDark) 0.14f else 0.14f)
+            val colWater = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFF38BDF8.toInt() else 0xFF0284C7.toInt(), if (isDark) 0.20f else 0.18f)
+            val colBuilding = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFF94A3B8.toInt() else 0xFF64748B.toInt(), if (isDark) 0.16f else 0.14f)
+            val colBuildingStroke = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFFCBD5E1.toInt() else 0xFF475569.toInt(), if (isDark) 0.24f else 0.20f)
             for (poly in polys) {
-                if (poly.kind == 3 && pxPerMeter < 0.28f) continue
+                if (poly.kind == 3 && (isOverviewMode || pxPerMeter < 0.28f)) continue
                 polyPath.reset()
                 var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
                 var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
@@ -1045,7 +1045,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val roadCol1 = if (isDark) 0xFF3A414D.toInt() else 0xFF94A3B8.toInt()
         val roadCol0 = if (isDark) 0xFF2E343E.toInt() else 0xFFCBD5E1.toInt()
 
-        if (!isOverviewMode) for (road in roads) {
+        for (road in roads) {
+            if (isOverviewMode && road.tier < 2) continue
             if (road.tier == 0 && pxPerMeter < 0.22f) continue
             if (road.tier == 1 && pxPerMeter < 0.08f) continue
 
@@ -1084,7 +1085,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             canvas.drawPath(roadPath, mapRoadPaint)
 
             // Crisp live surrounding traffic flow overlay on highways, arterials & main local roads (tier >= 1)
-            if (isTrafficVisible && road.tier >= 1) {
+            if (!isOverviewMode && isTrafficVisible && road.tier >= 1) {
                 val flowSlot = abs((road.hash xor trafficBucket) % 10)
                 dimTrafficPaint.strokeWidth = (roadW * 0.62f).coerceAtLeast(2.4f * dp1)
                 dimTrafficPaint.color = when {

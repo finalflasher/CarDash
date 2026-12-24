@@ -250,7 +250,7 @@ object OpenFreeMapVectors {
         finalRoads.sortBy { it.tier }
 
         // Distance-prioritize 2D building/landuse/park/water blocks around (lat, lon)
-        val polyCap = when (zoomBucket) { 2 -> 120; 1 -> 200; else -> 420 }
+        val polyCap = when (zoomBucket) { 2 -> 240; 1 -> 320; else -> 450 }
         val maxPolyDegSq = when (zoomBucket) {
             2 -> 0.30 * 0.30
             1 -> 0.12 * 0.12
@@ -397,9 +397,10 @@ object OpenFreeMapVectors {
         }
 
         val isPlace = layerName == "place"
+        val isPoi = !placesOnly && zoomBucket == 0 && layerName == "poi"
         val isRoad = !placesOnly && (layerName == "transportation" || layerName == "transportation_name")
         val isPoly = !placesOnly && (layerName == "building" || layerName == "landuse" || layerName == "landcover" || layerName == "park" || layerName == "water")
-        if (!isPlace && !isRoad && !isPoly) return
+        if (!isPlace && !isPoi && !isRoad && !isPoly) return
 
         val kNameEn = keys.indexOf("name:en")
         val kNameLatin = keys.indexOf("name:latin")
@@ -455,7 +456,18 @@ object OpenFreeMapVectors {
                 }
             }
 
-            if (isPlace && geomType == 1) {
+            if (isPoi && geomType == 1) {
+                val label = when {
+                    nameEn.isNotBlank() -> nameEn
+                    nameLatin.isNotBlank() -> nameLatin
+                    nameInt.isNotBlank() -> nameInt
+                    else -> nameRaw
+                }.trim()
+                if (label.length in 2..30) {
+                    val pt = decodeFirstPoint(buf, gs.first, gs.second, z, tx, ty, extent)
+                    if (pt != null) outPlaces.add(LiteVectorPlace(label, 0, pt.first, pt.second))
+                }
+            } else if (isPlace && geomType == 1) {
                 val label = when {
                     nameEn.isNotBlank() -> nameEn
                     nameLatin.isNotBlank() -> nameLatin
@@ -500,8 +512,8 @@ object OpenFreeMapVectors {
                     "park" -> 1
                     "landcover" -> if (cls == "grass" || cls == "wood" || cls == "wetland") 1 else continue
                     "landuse" -> when (cls) {
-                        "park", "cemetery", "stadium", "pitch" -> 1
-                        "residential", "commercial", "retail", "industrial", "hospital", "school", "university", "neighbourhood", "suburb" -> 0
+                        "park", "cemetery", "stadium", "pitch", "village_green", "recreation_ground", "garden", "golf_course" -> 1
+                        "residential", "commercial", "retail", "industrial", "hospital", "school", "university", "neighbourhood", "suburb", "quarter", "railway", "military", "construction" -> 0
                         else -> continue
                     }
                     else -> continue

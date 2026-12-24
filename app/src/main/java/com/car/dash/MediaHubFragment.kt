@@ -5141,13 +5141,37 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    private fun loadSquareAlbumArt(thumbUrl: String) {
+    private fun loadSquareAlbumArt(rawThumbUrl: String) {
+        val activeVidFallback = currentPlayingEntry?.let { OfflineMusicManager.keyFor(it) } ?: ""
+        val thumbUrl = rawThumbUrl.ifBlank {
+            if (activeVidFallback.length == 11) "https://i.ytimg.com/vi/$activeVidFallback/hqdefault.jpg" else ""
+        }
         if (thumbUrl.isBlank()) {
             lastMusicArtBmp = null
             VektorIcons.set(musicArt, R.drawable.ic_music_note)
             if (::compactArt.isInitialized) VektorIcons.set(compactArt, R.drawable.ic_music_note)
             clearFrostedTint()
             return
+        }
+        // 0ms instant hit from already-loaded list thumbCache!
+        thumbCache.get(thumbUrl)?.let { cached ->
+            if (!cached.isRecycled) {
+                lastMusicArtBmp = cached
+                musicArt.imageTintList = null
+                musicArt.clearColorFilter()
+                musicArt.setPadding(0, 0, 0, 0)
+                musicArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                musicArt.setImageBitmap(cached)
+                if (::compactArt.isInitialized) {
+                    compactArt.imageTintList = null
+                    compactArt.clearColorFilter()
+                    compactArt.setPadding(0, 0, 0, 0)
+                    compactArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                    compactArt.setImageBitmap(cached)
+                }
+                scheduleLowPriorityFrostedTint(cached)
+                return
+            }
         }
         lifecycleScope.launch(Dispatchers.IO) {
             try {
@@ -5209,8 +5233,18 @@ class MediaHubFragment : Fragment() {
                     withContext(Dispatchers.Main) {
                         if (isAdded) {
                             lastMusicArtBmp = square
+                            musicArt.imageTintList = null
+                            musicArt.clearColorFilter()
+                            musicArt.setPadding(0, 0, 0, 0)
+                            musicArt.scaleType = ImageView.ScaleType.CENTER_CROP
                             musicArt.setImageBitmap(square)
-                            if (::compactArt.isInitialized) compactArt.setImageBitmap(square)
+                            if (::compactArt.isInitialized) {
+                                compactArt.imageTintList = null
+                                compactArt.clearColorFilter()
+                                compactArt.setPadding(0, 0, 0, 0)
+                                compactArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                                compactArt.setImageBitmap(square)
+                            }
                             scheduleLowPriorityFrostedTint(square)
                         }
                     }
@@ -5390,6 +5424,11 @@ class MediaHubFragment : Fragment() {
         }
     }
     private fun scheduleLowPriorityFrostedTint(bmp: Bitmap) {
+        val ctx = context ?: return
+        if (AppConfig.getColorPalette(ctx) == ColorPalette.OLED_MONO) {
+            clearFrostedTint()
+            return
+        }
         tintJob?.cancel()
         tintJob = lifecycleScope.launch(Dispatchers.Default) {
             delay(220L)

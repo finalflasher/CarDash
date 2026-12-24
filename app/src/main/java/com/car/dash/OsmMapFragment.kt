@@ -158,6 +158,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var btnTrafficToggle: ImageButton
     private lateinit var btnViewMode: ImageButton
     private lateinit var btnPinCam: ImageButton
+    private lateinit var btnCarAvatarToggle: ImageButton
     private lateinit var btnThemeToggle: ImageButton
     private lateinit var btnVoiceMode: ImageButton
     private lateinit var btnMapFullscreen: ImageButton
@@ -646,6 +647,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
             elevation = 0f
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { toggleRouteOverview() }
         }
         val navTextCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         navBannerText = TextView(ctx).apply {
@@ -678,6 +682,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnClickListener { stopNavigation() }
         }
         navBannerCard.addView(navTextCol, LinearLayout.LayoutParams(-2, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
+        btnRouteOverview.visibility = View.GONE
         navBannerCard.addView(btnRouteOverview, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 5) })
         navBannerCard.addView(btnStopNav, LinearLayout.LayoutParams(-2, -2))
 
@@ -888,6 +893,22 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnRecenterRef = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Zoom / Recenter") { handleCameraOrRecenterTap() }
 
         // 1-Tap 2D Performance Mode <-> 3D Map Mode Toggle (3D Cube icon, always visible above Recenter)
+        val initIsArrow = AppConfig.getCarAvatarStyle(ctx) == CarAvatarStyle.ARROW
+        btnCarAvatarToggle = makeIconBtn(
+            ctx,
+            if (initIsArrow) R.drawable.ic_nav_arrow_mode else R.drawable.ic_car_mode,
+            "Toggle Car / Arrow"
+        ) {
+            val c = requireContext()
+            val cur = AppConfig.getCarAvatarStyle(c)
+            val next = if (cur == CarAvatarStyle.ARROW) CarAvatarStyle.HYUNDAI_I20 else CarAvatarStyle.ARROW
+            AppConfig.setCarAvatarStyle(c, next)
+            btnCarAvatarToggle.setImageResource(
+                if (next == CarAvatarStyle.ARROW) R.drawable.ic_nav_arrow_mode else R.drawable.ic_car_mode
+            )
+            liteNavView?.invalidate()
+            Toast.makeText(c, if (next == CarAvatarStyle.ARROW) "Nav Arrow" else "3D Car Model", Toast.LENGTH_SHORT).show()
+        }
         btnViewMode = makeIconBtn(ctx, R.drawable.ic_cube_3d, "Toggle 2D / 3D") {
             val nextPerf = !AppConfig.isMapPerformanceMode(ctx)
             AppConfig.setMapPerformanceMode(ctx, nextPerf)
@@ -1067,8 +1088,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         // Secondary buttons on TOP so tapping ••• expands UPWARDS while ••• stays pinned at the very bottom
         mapRightRail.addView(btnMapFullscreen, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnVoiceMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
-        mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        btnPinCam.visibility = View.GONE
         mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
+        mapRightRail.addView(btnCarAvatarToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnAddStopNav, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnRecenterRef, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
@@ -1674,7 +1696,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         listOfNotNull(
             if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
-            if (::btnPinCam.isInitialized) btnPinCam else null,
             if (::btnVoiceMode.isInitialized) btnVoiceMode else null,
             if (::btnMapFullscreen.isInitialized) btnMapFullscreen else null
         ).forEach { it.isVisible = showSecondary }
@@ -3726,7 +3747,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     }
                     val etaClock = java.text.SimpleDateFormat("h:mm a", Locale.US)
                         .format(java.util.Date(System.currentTimeMillis() + rt.totalDurMin * 60_000L))
-                    navSubText.text = "ETA $etaClock • ${String.format(Locale.US, "%.1f", rt.totalDistKm)} km • ${rt.totalDurMin} min"
+                    navSubText.text = "${rt.totalDurMin} min • ${String.format(Locale.US, "%.1f", rt.totalDistKm)} km • $etaClock"
                     lastBroadcastEtaMin = rt.totalDurMin
                     (activity as? MainActivity)?.updateNavigationEta(rt.totalDurMin, rt.destName)
                     Toast.makeText(
@@ -4035,7 +4056,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val estMin = ((remKm / (currentSpeedKmh.coerceAtLeast(25).toDouble())) * 60.0).roundToInt().coerceAtLeast(1)
             val etaClock = java.text.SimpleDateFormat("h:mm a", Locale.US).format(java.util.Date(System.currentTimeMillis() + estMin * 60_000L))
             val durLabel = if (estMin >= 60) "${estMin / 60}h ${estMin % 60}m" else "$estMin min"
-            navSubText.text = "ETA $etaClock • ${String.format(Locale.US, "%.1f", remKm)} km • $durLabel"
+            navSubText.text = "$durLabel • ${String.format(Locale.US, "%.1f", remKm)} km • $etaClock"
             if (abs(estMin - lastBroadcastEtaMin) >= 1) {
                 lastBroadcastEtaMin = estMin
                 (activity as? MainActivity)?.updateNavigationEta(estMin, route.destName)
@@ -5717,6 +5738,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val railIconPad = ((railSz - targetGlyphPx) / 2).coerceIn(AppConfig.dp(ctx, 3, false), (railSz * 0.36f).toInt())
 
         val allRightIconBtns = listOfNotNull(
+            if (::btnCarAvatarToggle.isInitialized) btnCarAvatarToggle else null,
             if (::btnViewMode.isInitialized) btnViewMode else null,
             if (::btnRecenterRef.isInitialized) btnRecenterRef else null,
             if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
