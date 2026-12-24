@@ -5387,9 +5387,10 @@ class MediaHubFragment : Fragment() {
     private fun scheduleLowPriorityVideoThumbTint(rawThumbUrl: String) {
         val cur = currentPlayingEntry
         val thumbUrl = rawThumbUrl.ifBlank {
-            if (cur?.sourceType == MediaSourceType.YOUTUBE && cur.id.length == 11) {
-                "https://i.ytimg.com/vi/${cur.id}/hqdefault.jpg"
-            } else ""
+            val ytId = if (cur?.sourceType == MediaSourceType.YOUTUBE) {
+                Regex("(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})").find(cur.url)?.groupValues?.getOrNull(1)
+            } else null
+            if (!ytId.isNullOrBlank()) "https://i.ytimg.com/vi/$ytId/hqdefault.jpg" else ""
         }
         if (thumbUrl.isBlank()) {
             clearFrostedTint()
