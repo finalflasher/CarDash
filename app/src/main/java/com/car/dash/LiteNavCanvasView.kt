@@ -159,7 +159,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     @Volatile private var diskCacheLoaded = false
     private val namedRoadCandidatesPool = ArrayList<Triple<String, Float, Float>>(32)
     private val drawnRoadNamesPool = HashSet<String>(16)
-    private val labelRectPool = Array(48) { RectF() }
+    private val labelRectPool = Array(96) { RectF() }
     private var placedLabelCount = 0
 
     private fun ensureI20Sprites() {
@@ -372,6 +372,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     fun setTrafficVisible(enabled: Boolean) {
         isTrafficVisible = enabled
         if (visibility == VISIBLE) invalidate()
+        maybeFetchNearbyVectors()
     }
 
     fun updateAlternateRoutes(alts: List<List<Pair<Double, Double>>>) {
@@ -658,45 +659,15 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         }
     }
 
-    private fun fetchOverpassVectors(lat: Double, lon: Double, zoomBucket: Int): Pair<List<VectorRoad>, List<VectorPlace>> {
-        val query = when (zoomBucket) {
-            2 -> """
-                [out:json][timeout:8];
-                (
-                  way["highway"~"^(motorway|trunk|primary)$"](around:25000,$lat,$lon);
-                  node["place"~"^(city|town|suburb)$"](around:40000,$lat,$lon);
-                  node["place"~"^(neighbourhood|locality|quarter)$"](around:16000,$lat,$lon);
-                );
-                out geom 320;
-            """.trimIndent()
-            1 -> """
-                [out:json][timeout:8];
-                (
-                  way["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"](around:9000,$lat,$lon);
-                  node["place"~"^(city|town|suburb|neighbourhood|locality|quarter)$"](around:16000,$lat,$lon);
-                );
-                out geom 360;
-            """.trimIndent()
-            else -> """
-                [out:json][timeout:8];
-                (
-                  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified)$"](around:2400,$lat,$lon);
-                  node["place"~"^(city|town|suburb|neighbourhood|locality|quarter)$"](around:6000,$lat,$lon);
-                  node["amenity"~"^(hospital|fuel)$"](around:2200,$lat,$lon);
-                  node["railway"="station"](around:3500,$lat,$lon);
-                );
-                out geom 380;
-            """.trimIndent()
-        }
+    private fun raceOverpassQuery(query: String, timeoutMs: Long): String? {
         val bodyStr = "data=" + URLEncoder.encode(query, "UTF-8")
         val mediaType = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
         val endpoints = listOf(
-            "https://overpass-api.de/api/interpreter",
             "https://overpass.kumi.systems/api/interpreter",
             "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-            "https://overpass.private.coffee/api/interpreter"
+            "https://overpass.private.coffee/api/interpreter",
+            "https://overpass-api.de/api/interpreter"
         )
-        // Race all 4 Overpass mirrors in parallel via TurboNetwork (bundled Android 9 ISRG Root SSL!)
         val winner = AtomicReference<String?>(null)
         val latch = CountDownLatch(1)
         val calls = ArrayList<okhttp3.Call>(endpoints.size)
@@ -704,7 +675,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val req = Request.Builder()
                 .url(ep)
                 .post(bodyStr.toRequestBody(mediaType))
-                .header("User-Agent", "VektorCarDash/10.4")
+                .header("User-Agent", "VektorCarDash/10.5")
                 .build()
             val call = TurboNetwork.backgroundClient.newCall(req)
             calls.add(call)
@@ -725,20 +696,111 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             })
         }
         try {
-            latch.await(7500L, TimeUnit.MILLISECONDS)
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {}
         for (c in calls) {
             try { c.cancel() } catch (_: Exception) {}
         }
-        val jsonStr = winner.get()
-        if (jsonStr.isNullOrBlank()) return emptyList<VectorRoad>() to emptyList()
-        val parsed = parseOverpassJson(jsonStr)
-        if (zoomBucket == 0 && parsed.first.isNotEmpty()) {
-            try {
-                File(ctx.cacheDir, "lite_roads_cache.json").writeText(jsonStr, Charsets.UTF_8)
-            } catch (_: Exception) {}
+        return winner.get()
+    }
+
+    private fun fetchOverpassVectors(lat: Double, lon: Double, zoomBucket: Int): Pair<List<VectorRoad>, List<VectorPlace>> {
+        // Independent fast Places query (never blocked or timed out by heavy highway ways!)
+        val placesQuery = when (zoomBucket) {
+            2 -> """
+                [out:json][timeout:8];
+                (
+                  node["place"~"^(city|town|suburb)$"](around:38000,$lat,$lon);
+                  node["place"~"^(neighbourhood|locality|quarter|village)$"](around:16000,$lat,$lon);
+                );
+                out body;
+            """.trimIndent()
+            1 -> """
+                [out:json][timeout:8];
+                node["place"~"^(city|town|suburb|neighbourhood|locality|quarter|village)$"](around:14000,$lat,$lon);
+                out body;
+            """.trimIndent()
+            else -> """
+                [out:json][timeout:8];
+                (
+                  node["place"~"^(city|town|suburb|neighbourhood|locality|quarter|village)$"](around:5500,$lat,$lon);
+                  node["amenity"~"^(hospital|fuel)$"](around:2200,$lat,$lon);
+                  node["railway"="station"](around:3500,$lat,$lon);
+                );
+                out body;
+            """.trimIndent()
         }
-        return parsed
+        // Independent lean Roads query (fast tight radius to avoid HTTP 504)
+        val roadsQuery = when (zoomBucket) {
+            2 -> """
+                [out:json][timeout:8];
+                way["highway"~"^(motorway|trunk)$"](around:16000,$lat,$lon);
+                out geom 200;
+            """.trimIndent()
+            1 -> """
+                [out:json][timeout:8];
+                way["highway"~"^(motorway|trunk|primary|secondary)$"](around:4800,$lat,$lon);
+                out geom 220;
+            """.trimIndent()
+            else -> """
+                [out:json][timeout:8];
+                way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified)$"](around:2000,$lat,$lon);
+                out geom 320;
+            """.trimIndent()
+        }
+
+        val placesRef = AtomicReference<List<VectorPlace>>(emptyList())
+        val roadsRef = AtomicReference<List<VectorRoad>>(emptyList())
+        val rawRoadsRef = AtomicReference<String?>(null)
+        val bothLatch = CountDownLatch(2)
+
+        Thread {
+            try {
+                val pJson = raceOverpassQuery(placesQuery, 7000L)
+                if (!pJson.isNullOrBlank()) {
+                    val (_, pls) = parseOverpassJson(pJson)
+                    if (pls.isNotEmpty()) {
+                        placesRef.set(pls)
+                        // Render places immediately without waiting for roads!
+                        cachedPlaces = mergePlacesKeepingExisting(pls, cachedPlaces)
+                        postInvalidate()
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                bothLatch.countDown()
+            }
+        }.start()
+
+        Thread {
+            try {
+                val rJson = raceOverpassQuery(roadsQuery, 7000L)
+                if (!rJson.isNullOrBlank()) {
+                    val (rds, _) = parseOverpassJson(rJson)
+                    if (rds.isNotEmpty()) {
+                        roadsRef.set(rds)
+                        rawRoadsRef.set(rJson)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                bothLatch.countDown()
+            }
+        }.start()
+
+        try {
+            bothLatch.await(7500L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {}
+
+        val roads = roadsRef.get()
+        val places = placesRef.get()
+        android.util.Log.d("VektorMap", "Overpass b=$zoomBucket -> roads=${roads.size}, places=${places.size}")
+        if (zoomBucket == 0 && roads.isNotEmpty()) {
+            rawRoadsRef.get()?.let { raw ->
+                try { File(ctx.cacheDir, "lite_roads_cache.json").writeText(raw, Charsets.UTF_8) } catch (_: Exception) {}
+            }
+        }
+        return roads to places
     }
 
     private fun parseOverpassJson(jsonStr: String): Pair<List<VectorRoad>, List<VectorPlace>> {
@@ -1110,9 +1172,6 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         if (carBmp != null) {
             val roadScale = (pxPerMeter / 0.8f).coerceIn(0.45f, 2.2f)
             val carHalf = (19f * dp1 * roadScale).coerceIn(13f * dp1, 34f * dp1)
-            accentPaint.style = Paint.Style.FILL
-            accentPaint.color = (0x24 shl 24) or (activeAccent and 0xFFFFFF)
-            canvas.drawCircle(carX, carY + 1.5f * dp1, carHalf * 0.84f, accentPaint)
 
             canvas.save()
             canvas.translate(carX, carY)

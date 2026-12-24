@@ -482,7 +482,7 @@ class MainActivity : AppCompatActivity() {
         (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.setLeftDockHidden(!open)
         dockAnimator?.cancel()
 
-        val targetWidth = if (open) AppConfig.dp(this, 68, true) else 0
+        val targetWidth = if (open) AppConfig.dp(this, 52, true) else 0
         val targetMargin = if (open) AppConfig.dp(this, 6, false) else 0
         val lp = leftDock.layoutParams as LinearLayout.LayoutParams
         val startWidth = lp.width.coerceAtLeast(0)
@@ -876,11 +876,11 @@ class MainActivity : AppCompatActivity() {
 
         if (dockOpen) {
             val dockLp = leftDock.layoutParams as LinearLayout.LayoutParams
-            dockLp.width = AppConfig.dp(this, 68, true)
+            dockLp.width = AppConfig.dp(this, 52, true)
             leftDock.layoutParams = dockLp
         }
-        val dBtnW = AppConfig.dp(this, 46, true)
-        val dBtnH = AppConfig.dp(this, 40, true)
+        val dBtnW = AppConfig.dp(this, 38, true)
+        val dBtnH = AppConfig.dp(this, 36, true)
         listOf(R.id.btnSplit, R.id.btnMapOnly, R.id.btnMediaOnly, R.id.btnAllApps, R.id.btnDockUpdate, R.id.btnSettings, R.id.btnHideDock).forEach { id ->
             findViewById<View>(id)?.let { v ->
                 (v.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
@@ -892,7 +892,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         dockClock.setTextColor(p.textPrimary)
-        dockClock.textSize = AppConfig.sp(this, 16f)
+        dockClock.textSize = AppConfig.sp(this, 13f)
         dockClock.typeface = AppConfig.getTypeface(this, extraBold = true)
 
         refreshDockButtonStyles()
@@ -1505,7 +1505,14 @@ class MainActivity : AppCompatActivity() {
             })
 
             val scaleCard = addCard(rightPane, "Display Sizing")
-            fun addSlider(labelInit: String, maxVal: Int, initProg: Int, onProg: (Int, TextView) -> Unit) {
+            fun addSlider(
+                labelInit: String,
+                maxVal: Int,
+                initProg: Int,
+                onStart: (() -> Unit)? = null,
+                onStop: (() -> Unit)? = null,
+                onProg: (Int, TextView) -> Unit
+            ) {
                 val tv = TextView(ctx).apply {
                     text = labelInit
                     textSize = AppConfig.sp(ctx, 12.5f)
@@ -1521,13 +1528,22 @@ class MainActivity : AppCompatActivity() {
                         override fun onProgressChanged(s: SeekBar?, prog: Int, f: Boolean) {
                             onProg(prog, tv)
                         }
-                        override fun onStartTrackingTouch(s: SeekBar?) {}
-                        override fun onStopTrackingTouch(s: SeekBar?) {}
+                        override fun onStartTrackingTouch(s: SeekBar?) { onStart?.invoke() }
+                        override fun onStopTrackingTouch(s: SeekBar?) { onStop?.invoke() }
                     })
                 })
             }
 
-            addSlider("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%", 80, ((AppConfig.getUiScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 80)) { prog, tv ->
+            addSlider(
+                "UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%",
+                80,
+                ((AppConfig.getUiScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 80),
+                onStart = {
+                    handler.removeCallbacks(hideDockRunnable)
+                    if (!dockOpen) animateDock(true)
+                },
+                onStop = { resetDockTimer() }
+            ) { prog, tv ->
                 val v = 0.75f + (prog / 100f)
                 AppConfig.setUiScale(ctx, v)
                 AppConfig.setIconScale(ctx, v)
@@ -1927,8 +1943,8 @@ class MainActivity : AppCompatActivity() {
             rightScroll.scrollTo(0, 0)
             when (idx) {
                 0 -> {
-                    renderAppearanceTab()
                     renderVehicleTab()
+                    renderAppearanceTab()
                 }
                 1 -> renderNavigationTab()
                 else -> renderMediaSystemTab()
