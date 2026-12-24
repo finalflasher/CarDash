@@ -210,6 +210,8 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var isPickingOriginPin: Boolean = false
     private lateinit var previewMeta: TextView
     private lateinit var previewLoadingRow: LinearLayout
+    private lateinit var previewLoadingPb: ProgressBar
+    private lateinit var previewLoadingLbl: TextView
     private lateinit var btnStartNav: Button
     private lateinit var btnClosePreview: Button
     private lateinit var routeOptionsScroll: HorizontalScrollView
@@ -857,20 +859,21 @@ class OsmMapFragment : Fragment(), LocationListener {
             gravity = Gravity.CENTER_VERTICAL
             isVisible = false
             setPadding(0, AppConfig.dp(ctx, 4, false), 0, AppConfig.dp(ctx, 4, false))
-            val pb = ProgressBar(ctx).apply {
+            val pInit = AppConfig.getPalette(ctx)
+            previewLoadingPb = ProgressBar(ctx).apply {
                 isIndeterminate = true
-                indeterminateTintList = ColorStateList.valueOf(0xFF0A84FF.toInt())
+                indeterminateTintList = ColorStateList.valueOf(pInit.primary)
             }
-            val lbl = TextView(ctx).apply {
+            previewLoadingLbl = TextView(ctx).apply {
                 text = "Calculating best route..."
                 textSize = 13f
-                setTextColor(0xFF60A5FA.toInt())
-                setTypeface(null, Typeface.BOLD)
+                setTextColor(pInit.primary)
+                typeface = AppConfig.getTypeface(ctx, extraBold = true)
             }
-            addView(pb, LinearLayout.LayoutParams(AppConfig.dp(ctx, 20, false), AppConfig.dp(ctx, 20, false)).apply {
+            addView(previewLoadingPb, LinearLayout.LayoutParams(AppConfig.dp(ctx, 20, false), AppConfig.dp(ctx, 20, false)).apply {
                 rightMargin = AppConfig.dp(ctx, 10, false)
             })
-            addView(lbl, LinearLayout.LayoutParams(-2, -2))
+            addView(previewLoadingLbl, LinearLayout.LayoutParams(-2, -2))
         }
         previewCard.addView(previewLoadingRow)
         previewCard.addView(previewMeta)
@@ -5673,6 +5676,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewTitle.textSize = AppConfig.sp(ctx, 15.5f)
         previewTitle.typeface = tfBold
         previewMeta.setTextColor(p.textSecondary)
+        if (::previewLoadingPb.isInitialized) previewLoadingPb.indeterminateTintList = ColorStateList.valueOf(p.primary)
+        if (::previewLoadingLbl.isInitialized) {
+            previewLoadingLbl.setTextColor(p.primary)
+            previewLoadingLbl.typeface = tfBold
+        }
         previewMeta.textSize = AppConfig.sp(ctx, 12.5f)
         btnStartNav.background = AppConfig.roundedBg(ctx, p.primary, 999)
         btnStartNav.setTextColor(p.onPrimary)

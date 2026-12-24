@@ -40,7 +40,7 @@ class BootSplashOverlay(context: Context) : View(context) {
     }
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.DEFAULT, 700, false)
+        typeface = AppConfig.getTypeface(context, extraBold = true)
         letterSpacing = 0.28f
     }
     private val vPath = Path()

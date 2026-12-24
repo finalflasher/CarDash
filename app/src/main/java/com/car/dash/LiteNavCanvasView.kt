@@ -64,8 +64,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private var targetTiltFactor: Float = 0.78f
     private var lastTiltTouchMs: Long = 0L
     private var isTrafficVisible: Boolean = true
-    private var userZoomFactor: Float = 1.0f
-    private var targetZoomFactor: Float = 1.0f
+    private var userZoomFactor: Float = 1.5f
+    private var targetZoomFactor: Float = 1.5f
     private var userBearingOffsetDeg: Float = 0f
     private var targetBearingOffsetDeg: Float = 0f
     private var panOffsetNorthM: Double = 0.0
@@ -132,12 +132,12 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         textAlign = Paint.Align.CENTER
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        typeface = AppConfig.getTypeface(ctx, extraBold = true)
     }
     private val labelFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         style = Paint.Style.FILL
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        typeface = AppConfig.getTypeface(ctx, extraBold = true)
     }
     private val routePath = Path()
     private val roadPath = Path()
@@ -336,8 +336,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         panOffsetEastM = 0.0
         targetBearingOffsetDeg = 0f
         targetZoomFactor = when (presetIdx) {
-            0 -> 1.35f // Close
-            1 -> 0.85f // Medium
+            0 -> 2.05f // Close
+            1 -> 1.35f // Medium
             2 -> 0.45f // Far
             else -> 0.18f // Zoom Out
         }
@@ -413,7 +413,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         panOffsetNorthM = 0.0
         panOffsetEastM = 0.0
         targetBearingOffsetDeg = 0f
-        targetZoomFactor = 1.0f
+        targetZoomFactor = 1.5f
         postInvalidateOnAnimation()
     }
 

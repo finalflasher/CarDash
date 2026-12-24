@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "10.1.0"
+    const val APP_VERSION = "10.2.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -643,16 +643,30 @@ object AppConfig {
         ed.apply()
     }
 
+    private var sfRoundedRegular: Typeface? = null
+    private var sfRoundedBold: Typeface? = null
+    private var sfRoundedLoaded: Boolean = false
+
+    private fun ensureSfRoundedFonts(ctx: Context) {
+        if (sfRoundedLoaded) return
+        sfRoundedLoaded = true
+        sfRoundedRegular = try { Typeface.createFromAsset(ctx.assets, "fonts/sf_rounded_regular.ttf") } catch (_: Exception) { null }
+        sfRoundedBold = try { Typeface.createFromAsset(ctx.assets, "fonts/sf_rounded_bold.ttf") } catch (_: Exception) { null }
+    }
+
     fun getTypeface(ctx: Context, extraBold: Boolean = false): Typeface {
         val lvl = getFontWeightLevel(ctx)
         val slot = lvl * 2 + (if (extraBold) 1 else 0)
         typefaceCache[slot]?.let { return it }
+        ensureSfRoundedFonts(ctx)
         val weight = when (lvl) {
-            0 -> if (extraBold) 500 else 400
+            0 -> if (extraBold) 600 else 400
             1 -> if (extraBold) 700 else 500
             else -> if (extraBold) 800 else 700
         }
-        return Typeface.create(Typeface.DEFAULT, weight, false).also { typefaceCache[slot] = it }
+        val base = if (extraBold || lvl >= 2) (sfRoundedBold ?: sfRoundedRegular ?: Typeface.DEFAULT)
+            else (sfRoundedRegular ?: Typeface.DEFAULT)
+        return Typeface.create(base, weight, false).also { typefaceCache[slot] = it }
     }
 
     fun getThemeMode(ctx: Context): ThemeMode {

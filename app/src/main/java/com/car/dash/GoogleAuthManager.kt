@@ -272,7 +272,7 @@ object GoogleAuthManager {
         titleCol.addView(titleTv)
         titleCol.addView(subTv)
 
-        var useEmbeddedMode = Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q
+        var useEmbeddedMode = false
         var embeddedRedirectedToYt = false
 
         val btnMode = Button(activity).apply {
