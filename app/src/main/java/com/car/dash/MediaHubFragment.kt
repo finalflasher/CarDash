@@ -2778,7 +2778,8 @@ class MediaHubFragment : Fragment() {
             if (::compactTitle.isInitialized && (active == null || active.sourceType == MediaSourceType.YT_MUSIC)) {
                 compactTitle.text = candidate.title
             }
-            loadSquareAlbumArt(candidate.thumbUrl)
+            val allowAccentUpdate = (active == null || active.sourceType == MediaSourceType.YT_MUSIC)
+            loadSquareAlbumArt(candidate.thumbUrl, updateAccent = allowAccentUpdate)
         } else {
             musicTitle.text = "Tap any song or search"
             musicArtist.text = "Music • Autoplay Radio"
@@ -3382,6 +3383,11 @@ class MediaHubFragment : Fragment() {
             compactThumbSlot.layoutParams = lp
             compactArt.isVisible = true
             if (lastMusicArtBmp != null) {
+                VektorIcons.clear(compactArt)
+                compactArt.imageTintList = null
+                compactArt.clearColorFilter()
+                compactArt.setPadding(0, 0, 0, 0)
+                compactArt.scaleType = ImageView.ScaleType.CENTER_CROP
                 compactArt.setImageBitmap(lastMusicArtBmp)
             } else if (!shownEntry?.thumbUrl.isNullOrBlank()) {
                 loadThumbIntoView(lifecycleScope, thumbCache, compactArt, shownEntry!!.thumbUrl)
@@ -5141,8 +5147,11 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    private fun loadSquareAlbumArt(rawThumbUrl: String) {
-        val activeVidFallback = currentPlayingEntry?.let { OfflineMusicManager.keyFor(it) } ?: ""
+    private var artLoadGen: Int = 0
+    private fun loadSquareAlbumArt(rawThumbUrl: String, updateAccent: Boolean = true) {
+        val gen = ++artLoadGen
+        val canTint = updateAccent && (currentPlayingEntry == null || currentPlayingEntry?.sourceType == MediaSourceType.YT_MUSIC)
+        val activeVidFallback = currentPlayingEntry?.takeIf { it.sourceType == MediaSourceType.YT_MUSIC }?.let { OfflineMusicManager.keyFor(it) } ?: ""
         val thumbUrl = rawThumbUrl.ifBlank {
             if (activeVidFallback.length == 11) "https://i.ytimg.com/vi/$activeVidFallback/hqdefault.jpg" else ""
         }
@@ -5150,26 +5159,28 @@ class MediaHubFragment : Fragment() {
             lastMusicArtBmp = null
             VektorIcons.set(musicArt, R.drawable.ic_music_note)
             if (::compactArt.isInitialized) VektorIcons.set(compactArt, R.drawable.ic_music_note)
-            clearFrostedTint()
+            if (canTint) clearFrostedTint()
             return
         }
         // 0ms instant hit from already-loaded list thumbCache!
         thumbCache.get(thumbUrl)?.let { cached ->
             if (!cached.isRecycled) {
                 lastMusicArtBmp = cached
+                VektorIcons.clear(musicArt)
                 musicArt.imageTintList = null
                 musicArt.clearColorFilter()
                 musicArt.setPadding(0, 0, 0, 0)
                 musicArt.scaleType = ImageView.ScaleType.CENTER_CROP
                 musicArt.setImageBitmap(cached)
                 if (::compactArt.isInitialized) {
+                    VektorIcons.clear(compactArt)
                     compactArt.imageTintList = null
                     compactArt.clearColorFilter()
                     compactArt.setPadding(0, 0, 0, 0)
                     compactArt.scaleType = ImageView.ScaleType.CENTER_CROP
                     compactArt.setImageBitmap(cached)
                 }
-                scheduleLowPriorityFrostedTint(cached)
+                if (canTint) scheduleLowPriorityFrostedTint(cached)
                 return
             }
         }
@@ -5231,21 +5242,25 @@ class MediaHubFragment : Fragment() {
                     val square = Bitmap.createBitmap(rawBmp, x, y, side, side)
                     if (square != rawBmp) rawBmp.recycle()
                     withContext(Dispatchers.Main) {
-                        if (isAdded) {
+                        if (isAdded && gen == artLoadGen) {
                             lastMusicArtBmp = square
+                            VektorIcons.clear(musicArt)
                             musicArt.imageTintList = null
                             musicArt.clearColorFilter()
                             musicArt.setPadding(0, 0, 0, 0)
                             musicArt.scaleType = ImageView.ScaleType.CENTER_CROP
                             musicArt.setImageBitmap(square)
                             if (::compactArt.isInitialized) {
+                                VektorIcons.clear(compactArt)
                                 compactArt.imageTintList = null
                                 compactArt.clearColorFilter()
                                 compactArt.setPadding(0, 0, 0, 0)
                                 compactArt.scaleType = ImageView.ScaleType.CENTER_CROP
                                 compactArt.setImageBitmap(square)
                             }
-                            scheduleLowPriorityFrostedTint(square)
+                            if (canTint && (currentPlayingEntry == null || currentPlayingEntry?.sourceType == MediaSourceType.YT_MUSIC)) {
+                                scheduleLowPriorityFrostedTint(square)
+                            }
                         }
                     }
                 }

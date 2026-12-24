@@ -355,6 +355,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 isDragging = false
                 isRotating = false
                 parent?.requestDisallowInterceptTouchEvent(false)
+                invalidate()
                 maybeFetchNearbyVectors()
             }
         }
@@ -377,7 +378,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         panOffsetEastM = 0.0
         targetBearingOffsetDeg = 0f
         targetZoomFactor = when (presetIdx) {
-            0 -> 3.10f // Close
+            0 -> 3.85f // Close (default nav zoomed-in view)
             1 -> 2.25f // Medium
             2 -> 0.45f // Far
             else -> 0.18f // Zoom Out
@@ -456,7 +457,12 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         panOffsetNorthM = 0.0
         panOffsetEastM = 0.0
         targetBearingOffsetDeg = 0f
-        targetZoomFactor = 2.25f
+        targetZoomFactor = when (activeCamPresetIdx) {
+            0 -> 3.85f
+            1 -> 2.25f
+            2 -> 0.45f
+            else -> 0.18f
+        }
         postInvalidateOnAnimation()
         maybeFetchNearbyVectors()
     }
@@ -948,7 +954,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val horizonDist = h * 0.90f
         val yComp = 1.0f - effTilt * 0.64f
         val perspStrength = effTilt * 1.15f
-        fun project(lat: Double, lon: Double): Pair<Float, Float> {
+        val isInteracting = isDragging || scaleDetector.isInProgress
+        val isFar3D = pxPerMeter < 0.55f
+        var projX = 0f
+        var projY = 0f
+        fun projectFast(lat: Double, lon: Double) {
             val northM = (lat - camLat) * metersPerDegLat
             val eastM = (lon - camLon) * metersPerDegLon
             val forwardM = northM * cosB + eastM * sinB
@@ -956,14 +966,19 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val rawX = (rightM * pxPerMeter).toFloat()
             val rawY = (forwardM * pxPerMeter).toFloat()
             if (effTilt < 0.01f) {
-                return (anchorX + rawX) to (anchorY - rawY)
+                projX = anchorX + rawX
+                projY = anchorY - rawY
+                return
             }
             val tiltedY = rawY * yComp
             val depthDenom = (1f + (tiltedY / horizonDist) * perspStrength).coerceIn(0.35f, 3.0f)
             val perspScale = 1f / depthDenom
-            val sx = anchorX + rawX * perspScale
-            val sy = anchorY - tiltedY * perspScale
-            return sx to sy
+            projX = anchorX + rawX * perspScale
+            projY = anchorY - tiltedY * perspScale
+        }
+        fun project(lat: Double, lon: Double): Pair<Float, Float> {
+            projectFast(lat, lon)
+            return projX to projY
         }
 
         // 2. Subtle Monotone World-Anchored Reference Grid (with smooth 3D horizon fade)
@@ -976,13 +991,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         }
         val baseNorthIdx = floor((camLat * metersPerDegLat) / gridStepM).toLong()
         val baseEastIdx = floor((camLon * metersPerDegLon) / gridStepM).toLong()
-        val halfSpan = if (isOverviewMode || pxPerMeter < 0.25f) -1 else 8
+        val halfSpan = if (isOverviewMode || isInteracting || pxPerMeter < 0.25f) -1 else 8
         for (i in -halfSpan..halfSpan) {
             val lineLat = ((baseNorthIdx + i) * gridStepM) / metersPerDegLat
             val lonA = ((baseEastIdx - halfSpan) * gridStepM) / metersPerDegLon
             val lonB = ((baseEastIdx + halfSpan) * gridStepM) / metersPerDegLon
-            val (x1, y1) = project(lineLat, lonA)
-            val (x2, y2) = project(lineLat, lonB)
+            projectFast(lineLat, lonA); val x1 = projX; val y1 = projY
+            projectFast(lineLat, lonB); val x2 = projX; val y2 = projY
             val fade = (1f - (abs(i).toFloat() / (halfSpan + 1f))).coerceIn(0.08f, 1f)
             gridPaint.color = (((gridBaseAlpha * fade).toInt().coerceIn(2, 255)) shl 24) or gridRgb
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
@@ -991,14 +1006,14 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val lineLon = ((baseEastIdx + j) * gridStepM) / metersPerDegLon
             val latA = ((baseNorthIdx - halfSpan) * gridStepM) / metersPerDegLat
             val latB = ((baseNorthIdx + halfSpan) * gridStepM) / metersPerDegLat
-            val (x1, y1) = project(latA, lineLon)
-            val (x2, y2) = project(latB, lineLon)
+            projectFast(latA, lineLon); val x1 = projX; val y1 = projY
+            projectFast(latB, lineLon); val x2 = projX; val y2 = projY
             val fade = (1f - (abs(j).toFloat() / (halfSpan + 1f))).coerceIn(0.08f, 1f)
             gridPaint.color = (((gridBaseAlpha * fade).toInt().coerceIn(2, 255)) shl 24) or gridRgb
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
         }
 
-        // 2.5 Flat 2D Landuse, Park, Water & Building Footprint Blocks (Opaque Solid — Zero Tile Seams)
+        // 2.5 Flat 2D Landuse, Park, Water & Building Footprint Blocks (LOD + Zero-GC + Pan Fast-Mode)
         val polys = cachedPolys
         if (polys.isNotEmpty()) {
             val colLanduse = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt(), if (isDark) 0.055f else 0.045f)
@@ -1006,19 +1021,33 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val colWater = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFF38BDF8.toInt() else 0xFF0284C7.toInt(), if (isDark) 0.20f else 0.18f)
             val colBuilding = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFF94A3B8.toInt() else 0xFF64748B.toInt(), if (isDark) 0.16f else 0.14f)
             val colBuildingStroke = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFFCBD5E1.toInt() else 0xFF475569.toInt(), if (isDark) 0.24f else 0.20f)
+            val polyMinStep = if (isInteracting || isFar3D) 3.0f else 1.5f
+            val skipBuildings = isOverviewMode || isInteracting || pxPerMeter < 0.42f
             for (poly in polys) {
-                if (poly.kind == 3 && (isOverviewMode || pxPerMeter < 0.14f)) continue
+                if (poly.kind == 3 && skipBuildings) continue
+                if (poly.kind == 0 && isInteracting && isFar3D) continue
+                val nPts = poly.pts.size
+                if (nPts < 3) continue
                 polyPath.reset()
                 var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
                 var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-                for (k in poly.pts.indices) {
-                    val (px, py) = project(poly.pts[k].first, poly.pts[k].second)
-                    if (k == 0) polyPath.moveTo(px, py) else polyPath.lineTo(px, py)
+                var lastX = 0f; var lastY = 0f
+                for (k in 0 until nPts) {
+                    val pt = poly.pts[k]
+                    projectFast(pt.first, pt.second)
+                    val px = projX; val py = projY
+                    if (k == 0) {
+                        polyPath.moveTo(px, py)
+                        lastX = px; lastY = py
+                    } else if (k == nPts - 1 || abs(px - lastX) + abs(py - lastY) >= polyMinStep) {
+                        polyPath.lineTo(px, py)
+                        lastX = px; lastY = py
+                    }
                     if (px < minX) minX = px; if (px > maxX) maxX = px
                     if (py < minY) minY = py; if (py > maxY) maxY = py
                 }
                 if (maxX < -60f || minX > w + 60f || maxY < -60f || minY > h + 60f) continue
-                if ((maxX - minX) < 2.2f && (maxY - minY) < 2.2f) continue
+                if ((maxX - minX) < 2.5f && (maxY - minY) < 2.5f) continue
                 polyPath.close()
                 polyFillPaint.color = when (poly.kind) {
                     3 -> colBuilding
@@ -1027,14 +1056,14 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     else -> colLanduse
                 }
                 canvas.drawPath(polyPath, polyFillPaint)
-                if (poly.kind == 3 && pxPerMeter >= 0.45f) {
+                if (poly.kind == 3 && !isInteracting && pxPerMeter >= 0.55f) {
                     polyStrokePaint.color = colBuildingStroke
                     canvas.drawPath(polyPath, polyStrokePaint)
                 }
             }
         }
 
-        // 3. Draw Real Nearby Vector Roads + Crisp Live Traffic Overlay (Zero-GC pooled)
+        // 3. Draw Real Nearby Vector Roads + Crisp Live Traffic Overlay (LOD + Zero-GC + Vertex Decimation)
         val roads = cachedRoads
         placedLabelCount = 0
         namedRoadCandidatesPool.clear()
@@ -1044,21 +1073,35 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val roadCol2 = if (isDark) 0xFF4B5563.toInt() else 0xFF64748B.toInt()
         val roadCol1 = if (isDark) 0xFF3A414D.toInt() else 0xFF94A3B8.toInt()
         val roadCol0 = if (isDark) 0xFF2E343E.toInt() else 0xFFCBD5E1.toInt()
+        val skipTier0 = isOverviewMode || isInteracting || pxPerMeter < 0.35f
+        val skipTier1 = isOverviewMode || pxPerMeter < 0.10f || (isInteracting && pxPerMeter < 0.28f)
+        val roadMinStep = if (isInteracting || isFar3D) 2.8f else 1.4f
+        val zoomScale = (pxPerMeter / 0.8f).coerceIn(0.45f, 2.2f)
 
         for (road in roads) {
-            if (isOverviewMode && road.tier < 2) continue
-            if (road.tier == 0 && pxPerMeter < 0.14f) continue
-            if (road.tier == 1 && pxPerMeter < 0.05f) continue
+            if (road.tier == 0 && skipTier0) continue
+            if (road.tier == 1 && skipTier1) continue
+            val nPts = road.pts.size
+            if (nPts < 2) continue
 
             roadPath.reset()
             var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
             var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
             var midX = 0f
             var midY = 0f
-            val midIdx = road.pts.size / 2
-            for (k in road.pts.indices) {
-                val (rx, ry) = project(road.pts[k].first, road.pts[k].second)
-                if (k == 0) roadPath.moveTo(rx, ry) else roadPath.lineTo(rx, ry)
+            val midIdx = nPts / 2
+            var lastX = 0f; var lastY = 0f
+            for (k in 0 until nPts) {
+                val pt = road.pts[k]
+                projectFast(pt.first, pt.second)
+                val rx = projX; val ry = projY
+                if (k == 0) {
+                    roadPath.moveTo(rx, ry)
+                    lastX = rx; lastY = ry
+                } else if (k == nPts - 1 || abs(rx - lastX) + abs(ry - lastY) >= roadMinStep) {
+                    roadPath.lineTo(rx, ry)
+                    lastX = rx; lastY = ry
+                }
                 if (k == midIdx) {
                     midX = rx
                     midY = ry
@@ -1067,8 +1110,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 if (ry < minY) minY = ry; if (ry > maxY) maxY = ry
             }
             if (maxX < -80f || minX > w + 80f || maxY < -80f || minY > h + 80f) continue
+            if ((maxX - minX) < 1.8f && (maxY - minY) < 1.8f) continue
 
-            val zoomScale = (pxPerMeter / 0.8f).coerceIn(0.45f, 2.2f)
             val roadW = when (road.tier) {
                 3 -> 7.5f * dp1 * zoomScale
                 2 -> 5.2f * dp1 * zoomScale
@@ -1084,8 +1127,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
             canvas.drawPath(roadPath, mapRoadPaint)
 
-            // Crisp live surrounding traffic flow overlay on highways, arterials & main local roads (tier >= 1)
-            if (!isOverviewMode && isTrafficVisible && road.tier >= 1) {
+            // Crisp live surrounding traffic flow overlay (skipped during active pan/drag for 60 FPS)
+            if (!isOverviewMode && !isInteracting && isTrafficVisible && road.tier >= 1) {
                 val flowSlot = abs((road.hash xor trafficBucket) % 10)
                 dimTrafficPaint.strokeWidth = (roadW * 0.62f).coerceAtLeast(2.4f * dp1)
                 dimTrafficPaint.color = when {
@@ -1096,7 +1139,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 canvas.drawPath(roadPath, dimTrafficPaint)
             }
 
-            if (road.name.isNotEmpty() && road.tier >= 1 && midX in 60f..(w - 60f) && midY in 90f..(h - 60f)) {
+            if (!isInteracting && road.name.isNotEmpty() && road.tier >= 1 && midX in 60f..(w - 60f) && midY in 90f..(h - 60f)) {
                 namedRoadCandidates.add(Triple(road.name, midX, midY))
             }
         }
@@ -1216,12 +1259,15 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
         }
         val places = cachedPlaces
+        val maxPlaces = if (isInteracting) 8 else if (isFar3D) 14 else 28
         for (pl in places) {
+            if (drawnPlaceNamesPool.size >= maxPlaces) break
+            if (pl.kind == 0 && (isOverviewMode || isInteracting || pxPerMeter < 0.65f)) continue
+            projectFast(pl.lat, pl.lon)
+            val px = projX; val py = projY
+            if (px !in 24f..(w - 24f) || py !in 60f..(h - 26f)) continue
             val norm = pl.name.trim().lowercase()
             if (norm in drawnPlaceNamesPool) continue
-            val (px, py) = project(pl.lat, pl.lon)
-            if (px !in 24f..(w - 24f) || py !in 60f..(h - 26f)) continue
-            if (pl.kind == 0 && (isOverviewMode || pxPerMeter < 0.30f)) continue
             val textSz = when (pl.kind) {
                 2 -> 12.5f * dp1
                 1 -> 11f * dp1

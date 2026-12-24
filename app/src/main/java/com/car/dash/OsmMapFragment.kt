@@ -272,7 +272,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     )
 
     private val cameraPresets = listOf(
-        CamPreset("Close", 19.2, 20.1, 56f),
+        CamPreset("Close", 19.6, 20.5, 56f),
         CamPreset("Medium", 18.5, 19.4, 50f),
         CamPreset("Far", 17.0, 17.9, 35f),
         CamPreset("Zoom Out", 15.6, 16.0, 0f)
@@ -903,7 +903,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             val cur = AppConfig.getCarAvatarStyle(c)
             val next = if (cur == CarAvatarStyle.ARROW) CarAvatarStyle.HYUNDAI_I20 else CarAvatarStyle.ARROW
             AppConfig.setCarAvatarStyle(c, next)
-            btnCarAvatarToggle.setImageResource(
+            VektorIcons.set(
+                btnCarAvatarToggle,
                 if (next == CarAvatarStyle.ARROW) R.drawable.ic_nav_arrow_mode else R.drawable.ic_car_mode
             )
             liteNavView?.invalidate()
@@ -1286,7 +1287,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         val perf2D = AppConfig.isMapPerformanceMode(ctx)
-        btnViewMode.setImageResource(R.drawable.ic_cube_3d)
+        VektorIcons.set(btnViewMode, R.drawable.ic_cube_3d)
         btnViewMode.background = if (!perf2D) {
             AppConfig.roundedBg(ctx, p.primary, 12)
         } else {

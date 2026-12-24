@@ -33,6 +33,10 @@ object VektorIcons {
         iv.setImageDrawable(drawable(iv.context, resId))
     }
 
+    fun clear(iv: ImageView) {
+        iv.setTag(TAG_ICON_RES, null)
+    }
+
     fun drawable(ctx: Context, resId: Int): Drawable =
         VektorIconDrawable(resId, AppConfig.getIconFamily(ctx))
 
@@ -674,6 +678,54 @@ object VektorIcons {
                     }
                     drawShape(cuff)
                     drawShape(hand)
+                }
+
+                R.drawable.ic_car_mode -> {
+                    // Front-view car icon (roof/cabin + body + headlights + tires)
+                    val cabin = Path().apply {
+                        moveTo(5.6f, 11.2f)
+                        lineTo(7.4f, 6.4f)
+                        quadTo(8.0f, 5.2f, 9.4f, 5.2f)
+                        lineTo(14.6f, 5.2f)
+                        quadTo(16.0f, 5.2f, 16.6f, 6.4f)
+                        lineTo(18.4f, 11.2f)
+                        close()
+                    }
+                    drawShape(cabin, allowFill = isDuotone)
+                    drawRectShape(4.0f, 11.0f, 20.0f, 16.6f, 2.0f)
+                    drawCircleShape(7.2f, 13.8f, 1.15f, forceFill = !isFilled)
+                    drawCircleShape(16.8f, 13.8f, 1.15f, forceFill = !isFilled)
+                    canvas.drawLine(6.2f, 16.8f, 6.2f, 19.2f, strokePaint)
+                    canvas.drawLine(17.8f, 16.8f, 17.8f, 19.2f, strokePaint)
+                }
+
+                R.drawable.ic_nav_arrow_mode -> {
+                    // Crisp navigation chevron arrow pointing upward
+                    val arrow = Path().apply {
+                        moveTo(12f, 3.6f)
+                        lineTo(19.2f, 19.6f)
+                        lineTo(12f, 16.0f)
+                        lineTo(4.8f, 19.6f)
+                        close()
+                    }
+                    drawShape(arrow)
+                }
+
+                R.drawable.ic_cube_3d -> {
+                    // Isometric 3D cube (outer hexagon + inner Y-edges)
+                    val hex = Path().apply {
+                        moveTo(12f, 3.2f)
+                        lineTo(19.6f, 7.6f)
+                        lineTo(19.6f, 16.4f)
+                        lineTo(12f, 20.8f)
+                        lineTo(4.4f, 16.4f)
+                        lineTo(4.4f, 7.6f)
+                        close()
+                    }
+                    drawShape(hex, allowFill = isDuotone)
+                    canvas.drawLine(4.4f, 7.6f, 12f, 12f, strokePaint)
+                    canvas.drawLine(19.6f, 7.6f, 12f, 12f, strokePaint)
+                    canvas.drawLine(12f, 12f, 12f, 20.8f, strokePaint)
                 }
 
                 else -> {
