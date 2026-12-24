@@ -1,6 +1,6 @@
-# Vektor v7.0.0 (versionCode 95) — Unified Lite HUD OS
+# Vektor v8.0.0 (Monotone Minimal Lite OS)
 
-- **Unified Deep-Glass HUD Aesthetic**: Map, Media (Music/YouTube/Kino), Cockpit, Left Dock, App Drawer, and Settings now share one cohesive obsidian-glass gradient backdrop, `1px` hairline rims, and dual-highlight dynamic music accent theming.
-- **Zero-Shadow Flat GPU Rendering**: Stripped heavy Android 9 HWUI elevation shadow passes across panels for ~30–40% lighter RenderThread overhead.
-- **True 0-RAM WebView Cleanup**: Switching from Full Map (`MAP`) back to `⚡` Lite Mode now completely destroys and detaches `WebView`, freeing ~150–200 MB Chromium RAM immediately.
-- **Ultra-Light Zero-GL Native HUD Cockpit**: Skips heavy `GLSurfaceView` 3D car initialization in Lite Mode (~40–60 MB RAM saved), rendering crisp 60 FPS native Canvas HUD rings + glowing car silhouette synced to the active accent color.
+- **Bloat Stripped (6 Heavy Modules Deleted):** Removed Cockpit/Speedometer panel (`SpeedometerClusterOverlay`), 3D OpenGL Car (`GlCar3DView`, `CarAvatarRenderer`), duplicate `ObdTelemetryManager`, and Weather particle overlay/fetcher (`MapWeatherOverlayView`, `WeatherManager`) + Dock/Map buttons.
+- **Pure Flat Minimalistic UI (Zero Frosted Glass):** Removed `FrostedGlassDrawable` and GPU `frostedShaderPool` completely; every panel (Map, Media, Dock, App Drawer, Settings) now uses ultra-fast flat `GradientDrawable` surfaces with subtle `1dp` tonal hairline borders and zero elevation shadows.
+- **Dynamic Media-Accent Monotone Theme:** Automatically extracts the dominant hue from the playing media thumbnail and shifts the entire app (Root, Dock, Lite Vector Map, Roads, Route, Media, Settings) into one cohesive monotone tonal palette in Night, Grey, and Day modes (reverts to crisp slate-blue when idle).
+- **Maximum Speed:** Zero per-frame `LinearGradient` allocations in `LiteNavCanvasView`, 100% lazy `WebView` with auto-destroy in Lite Mode, and zero background weather network calls.

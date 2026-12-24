@@ -160,13 +160,10 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var btnLiteNavToggle: Button
     private lateinit var btnPinCam: ImageButton
     private lateinit var btnThemeToggle: ImageButton
-    private lateinit var btnWeather: ImageButton
     private lateinit var btnVoiceMode: ImageButton
     private lateinit var btnMapFullscreen: ImageButton
     private lateinit var btnRailMore: Button
     private var railExpandedInSimpleMode: Boolean = false
-    private lateinit var weatherOverlay: MapWeatherOverlayView
-    private var weatherFetchJob: Job? = null
     private var isPickingOfflineArea: Boolean = false
     private var navTripStartMeters: Double = 0.0
     private var navTripStartMs: Long = 0L
@@ -187,7 +184,6 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var obdPill: TextView
     private lateinit var hwTelemetryPill: TextView
     private lateinit var telemetrySep3: TextView
-    private lateinit var weatherTempPill: TextView
     private lateinit var telemetrySep4: TextView
     private var liveHardBraking: Boolean = false
     private var lastVoltageLabel: String = ""
@@ -471,11 +467,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (startLite) updateCarState(currentLat, currentLon, currentBearing, currentSpeedKmh.toFloat())
         }
         mapRoot.addView(liteNavView, FrameLayout.LayoutParams(-1, -1))
-        weatherOverlay = MapWeatherOverlayView(ctx).apply {
-            visibility = View.GONE
-            elevation = 0f
-        }
-        mapRoot.addView(weatherOverlay, FrameLayout.LayoutParams(-1, -1))
 
 
         pinPickerOverlay = FrameLayout(ctx).apply {
@@ -977,18 +968,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             Toast.makeText(ctx, lbl, Toast.LENGTH_SHORT).show()
         }
 
-        btnWeather = makeIconBtn(ctx, R.drawable.ic_weather, "Tap: Weather FX • Hold: Forecast") {
-            val nextOn = !AppConfig.isWeatherEffectsEnabled(ctx)
-            AppConfig.setWeatherEffectsEnabled(ctx, nextOn)
-            syncWeatherOverlay()
-            updateWeatherButtonUi()
-            Toast.makeText(ctx, if (nextOn) "Weather Effects: ON (Hold for Forecast)" else "Weather Effects: OFF (Hold for Forecast)", Toast.LENGTH_SHORT).show()
-        }.apply {
-            setOnLongClickListener {
-                showWeatherForecastDialog()
-                true
-            }
-        }
         btnVoiceMode = makeIconBtn(ctx, R.drawable.ic_voice_full, "Voice Guidance Mode") {
             val cur = AppConfig.getVoiceGuidanceMode(ctx)
             val next = when (cur) {
@@ -1125,7 +1104,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         // Secondary buttons on TOP so tapping ••• expands UPWARDS while ••• stays pinned at the very bottom
         mapRightRail.addView(btnMapFullscreen, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnVoiceMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
-        mapRightRail.addView(btnWeather, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnPinCam, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnTrafficToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
@@ -1189,14 +1167,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         telemetrySep2 = TextView(ctx).apply { text = " • " }
         telemetrySep3 = TextView(ctx).apply { text = " • "; visibility = View.GONE }
         telemetrySep4 = TextView(ctx).apply { text = " • "; visibility = View.GONE }
-        weatherTempPill = TextView(ctx).apply {
-            visibility = View.GONE
-            maxLines = 1
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { showWeatherForecastDialog() }
-        }
         telemetryBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1211,7 +1181,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         telemetryBar.addView(telemetrySep3, LinearLayout.LayoutParams(-2, -2))
         telemetryBar.addView(hwTelemetryPill, LinearLayout.LayoutParams(-2, -2))
         telemetryBar.addView(telemetrySep4, LinearLayout.LayoutParams(-2, -2))
-        telemetryBar.addView(weatherTempPill, LinearLayout.LayoutParams(-2, -2))
 
         val telemetryScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
@@ -1558,7 +1527,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         updateLiteNavChipStyle()
         applyRightRailSimpleVisibility()
-        syncWeatherOverlay()
     }
 
     private fun updateLiteNavChipStyle() {
@@ -1609,7 +1577,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             "window.setPerformanceMode && window.setPerformanceMode($perf2D, $zoom, $pitch, $currentLat, $currentLon, $brg);",
             null
         )
-        syncWeatherOverlay()
     }
 
     private fun updateViewModeChipStyle() {
@@ -2029,13 +1996,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (::btnViewMode.isInitialized) btnViewMode else null,
             if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
             if (::btnPinCam.isInitialized) btnPinCam else null,
-            if (::btnWeather.isInitialized && !AppConfig.isLiteNavMapEnabled(ctx)) btnWeather else null,
             if (::btnVoiceMode.isInitialized) btnVoiceMode else null,
             if (::btnMapFullscreen.isInitialized) btnMapFullscreen else null
         ).forEach { it.isVisible = showSecondary }
-        if (::btnWeather.isInitialized && AppConfig.isLiteNavMapEnabled(ctx)) {
-            btnWeather.isVisible = false
-        }
     }
 
     private fun updateTelemetryBarVisibility() {
@@ -2048,12 +2011,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         val showCng = ::cngRangePill.isInitialized && cngRangePill.isVisible
         val showObd = ::obdPill.isInitialized && obdPill.isVisible
         val showHw = ::hwTelemetryPill.isInitialized && hwTelemetryPill.isVisible
-        val showWeather = ::weatherTempPill.isInitialized && weatherTempPill.isVisible
-        telemetrySep1.isVisible = showTrip && (showCng || showObd || showHw || showWeather)
-        telemetrySep2.isVisible = showCng && (showObd || showHw || showWeather)
-        if (::telemetrySep3.isInitialized) telemetrySep3.isVisible = showObd && (showHw || showWeather)
-        if (::telemetrySep4.isInitialized) telemetrySep4.isVisible = showHw && showWeather
-        telemetryBar.isVisible = showTrip || showCng || showObd || showHw || showWeather
+        telemetrySep1.isVisible = showTrip && (showCng || showObd || showHw)
+        telemetrySep2.isVisible = showCng && (showObd || showHw)
+        if (::telemetrySep3.isInitialized) telemetrySep3.isVisible = showObd && showHw
+        if (::telemetrySep4.isInitialized) telemetrySep4.isVisible = false
+        telemetryBar.isVisible = showTrip || showCng || showObd || showHw
     }
 
     private fun applyNavBannerPosition() {
@@ -6666,8 +6628,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         currentLocSource = source
         liteNavView?.updateCarState(lat, lon, bearingDeg ?: currentBearing, (cleanSpeedKmh ?: currentSpeedKmh).toFloat())
         if (cleanSpeedKmh != null) currentSpeedKmh = cleanSpeedKmh
-        refreshLiveWeatherIfNeeded(lat, lon)
-        syncWeatherOverlay()
 
         if (bearingAnchorLat.isNaN() || stepM > 150.0) {
             bearingAnchorLat = lat
@@ -8136,7 +8096,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
             if (::btnPinCam.isInitialized) btnPinCam else null,
             if (::btnThemeToggle.isInitialized) btnThemeToggle else null,
-            if (::btnWeather.isInitialized) btnWeather else null,
             if (::btnVoiceMode.isInitialized) btnVoiceMode else null,
             if (::btnMapFullscreen.isInitialized) btnMapFullscreen else null
         )
@@ -8155,7 +8114,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             b.setColorFilter(p.textPrimary)
         }
         updateTrafficChipLabel()
-        updateWeatherButtonUi()
         updateVoiceModeButton()
 
         btnViewMode.textSize = AppConfig.sp(ctx, 11f * iconScale.coerceIn(0.82f, 1.38f))
@@ -8207,14 +8165,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         telemetrySep2.setTextColor(p.textSecondary)
         if (::telemetrySep3.isInitialized) telemetrySep3.setTextColor(p.textSecondary)
         if (::telemetrySep4.isInitialized) telemetrySep4.setTextColor(p.textSecondary)
-        if (::weatherTempPill.isInitialized) {
-            weatherTempPill.background = null
-            weatherTempPill.setTextColor(p.textPrimary)
-            weatherTempPill.textSize = AppConfig.sp(ctx, 10.5f)
-            weatherTempPill.typeface = tfBold
-            weatherTempPill.setPadding(AppConfig.dp(ctx, 2), 0, AppConfig.dp(ctx, 2), 0)
-        }
-        syncWeatherOverlay()
+        liteNavView?.invalidate()
 
         tripMeterPill.background = null
         tripMeterPill.setTextColor(p.textPrimary)
@@ -8419,361 +8370,6 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     override fun onProviderDisabled(provider: String) {}
 
-    private fun updateWeatherButtonUi() {
-        if (!isAdded || !::btnWeather.isInitialized) return
-        val ctx = requireContext()
-        val p = AppConfig.getPalette(ctx)
-        val perf2D = AppConfig.isMapPerformanceMode(ctx)
-        val fxActive = AppConfig.isWeatherEffectsEnabled(ctx) && !perf2D
-        VektorIcons.set(btnWeather, R.drawable.ic_weather)
-        btnWeather.background = if (fxActive) {
-            AppConfig.roundedBg(ctx, p.primary, 12)
-        } else {
-            AppConfig.floatingSurfaceBg(ctx, p, 12)
-        }
-        btnWeather.setColorFilter(if (fxActive) p.onPrimary else p.textPrimary)
-    }
-
-    private fun refreshLiveWeatherIfNeeded(lat: Double, lon: Double, force: Boolean = false) {
-        if (!isAdded) return
-        if (lat == 0.0 && lon == 0.0) return
-        if (weatherFetchJob?.isActive == true && !force) return
-        weatherFetchJob?.cancel()
-        weatherFetchJob = viewLifecycleOwner.lifecycleScope.launch {
-            val snap = WeatherManager.fetchIfNeeded(lat, lon, force = force)
-            if (!isAdded || snap == null) return@launch
-            updateWeatherPillUi(snap)
-            syncWeatherOverlay()
-        }
-    }
-
-    private fun updateWeatherPillUi(snap: WeatherSnapshot?) {
-        if (!isAdded || !::weatherTempPill.isInitialized) return
-        if (snap == null) {
-            weatherTempPill.visibility = View.GONE
-        } else {
-            weatherTempPill.text = "${snap.tempC}°C • ${snap.conditionLabel}"
-            weatherTempPill.visibility = View.VISIBLE
-        }
-        updateTelemetryBarVisibility()
-    }
-
-    private fun syncWeatherOverlay() {
-        if (!isAdded || !::weatherOverlay.isInitialized) return
-        val ctx = requireContext()
-        val perf2D = AppConfig.isMapPerformanceMode(ctx)
-        val fxEnabled = AppConfig.isWeatherEffectsEnabled(ctx)
-        val intensity = AppConfig.getWeatherIntensity(ctx)
-        val preview = AppConfig.getWeatherPreviewMode(ctx)
-        val liveEffect = WeatherManager.latest?.effectKind ?: WeatherEffectKind.NONE
-        val resolvedEffect = if (preview == WeatherEffectKind.AUTO_LIVE) liveEffect else preview
-        val visibleIn3D = !perf2D && fxEnabled && !AppConfig.isLiteNavMapEnabled(ctx)
-        weatherOverlay.updateState(
-            effect = resolvedEffect,
-            intensityVal = intensity,
-            speed = currentSpeedKmh,
-            dark = AppConfig.isNightNow(ctx),
-            visibleIn3D = visibleIn3D
-        )
-        updateWeatherButtonUi()
-    }
-
-    private fun showWeatherForecastDialog() {
-        if (!isAdded) return
-        val ctx = requireContext()
-        val p = AppConfig.getPalette(ctx)
-        val tf = AppConfig.getTypeface(ctx)
-        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
-
-        val dlg = android.app.Dialog(ctx)
-        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = AppConfig.floatingSurfaceBg(ctx, p, 18)
-            setPadding(AppConfig.dp(ctx, 18), AppConfig.dp(ctx, 16), AppConfig.dp(ctx, 18), AppConfig.dp(ctx, 16))
-        }
-
-        val header = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val tvTitle = TextView(ctx).apply {
-            text = "Live Weather"
-            textSize = AppConfig.sp(ctx, 18f)
-            typeface = tfBold
-            setTextColor(p.textPrimary)
-        }
-        val tvSub = TextView(ctx).apply {
-            text = "Loading current location weather..."
-            textSize = AppConfig.sp(ctx, 12f)
-            typeface = tf
-            setTextColor(p.textSecondary)
-        }
-        titleBox.addView(tvTitle)
-        titleBox.addView(tvSub)
-        header.addView(titleBox, LinearLayout.LayoutParams(0, -2, 1f))
-
-        val btnRefresh = Button(ctx).apply {
-            text = "Refresh"
-            isAllCaps = false
-            textSize = AppConfig.sp(ctx, 12f)
-            typeface = tfBold
-            setTextColor(p.textPrimary)
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
-            setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 6))
-            minHeight = 0
-            minimumHeight = 0
-            minWidth = 0
-            minimumWidth = 0
-        }
-        header.addView(btnRefresh, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 8) })
-
-        val btnClose = TextView(ctx).apply {
-            text = "×"
-            textSize = AppConfig.sp(ctx, 20f)
-            typeface = tfBold
-            gravity = Gravity.CENTER
-            setTextColor(p.textPrimary)
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
-            setOnClickListener { dlg.dismiss() }
-        }
-        header.addView(btnClose, LinearLayout.LayoutParams(AppConfig.dp(ctx, 34), AppConfig.dp(ctx, 34)))
-        root.addView(header)
-
-        // Current stats banner
-        val currentCard = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
-            setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10))
-        }
-        val tvBigTemp = TextView(ctx).apply {
-            text = "--°C"
-            textSize = AppConfig.sp(ctx, 28f)
-            typeface = tfBold
-            setTextColor(p.primary)
-        }
-        val currentMetaCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val tvCond = TextView(ctx).apply {
-            text = "Fetching..."
-            textSize = AppConfig.sp(ctx, 14.5f)
-            typeface = tfBold
-            setTextColor(p.textPrimary)
-        }
-        val tvMeta = TextView(ctx).apply {
-            text = "Feels --°C • Humidity --% • Wind -- km/h"
-            textSize = AppConfig.sp(ctx, 11.5f)
-            typeface = tf
-            setTextColor(p.textSecondary)
-        }
-        currentMetaCol.addView(tvCond)
-        currentMetaCol.addView(tvMeta)
-        currentCard.addView(tvBigTemp, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 14) })
-        currentCard.addView(currentMetaCol, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(currentCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 10) })
-
-        // 3D Map Weather Effects Toggle + Intensity + Preview
-        val fxCard = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14)
-            setPadding(AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 14), AppConfig.dp(ctx, 10))
-        }
-        val toggleRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val toggleLabelCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val tvFxTitle = TextView(ctx).apply {
-            text = "3D Map Weather Effects"
-            textSize = AppConfig.sp(ctx, 13.5f)
-            typeface = tfBold
-            setTextColor(p.textPrimary)
-        }
-        val perf2DNow = AppConfig.isMapPerformanceMode(ctx)
-        val tvFxHint = TextView(ctx).apply {
-            text = if (perf2DNow) "Paused in 2D Performance Mode (switch to 3D to view)" else "Subtle horizon-weighted rain, fog & clouds in 3D view"
-            textSize = AppConfig.sp(ctx, 11f)
-            typeface = tf
-            setTextColor(if (perf2DNow) p.primary else p.textSecondary)
-        }
-        toggleLabelCol.addView(tvFxTitle)
-        toggleLabelCol.addView(tvFxHint)
-        val swFx = Switch(ctx).apply {
-            isChecked = AppConfig.isWeatherEffectsEnabled(ctx)
-            setOnCheckedChangeListener { _, checked ->
-                AppConfig.setWeatherEffectsEnabled(ctx, checked)
-                syncWeatherOverlay()
-            }
-        }
-        toggleRow.addView(toggleLabelCol, LinearLayout.LayoutParams(0, -2, 1f))
-        toggleRow.addView(swFx)
-        fxCard.addView(toggleRow)
-
-        val intensityRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val curIntPct = (AppConfig.getWeatherIntensity(ctx) * 100f).roundToInt()
-        val tvIntLbl = TextView(ctx).apply {
-            text = "Effect Intensity: $curIntPct%"
-            textSize = AppConfig.sp(ctx, 11.5f)
-            typeface = tf
-            setTextColor(p.textSecondary)
-        }
-        val sbInt = SeekBar(ctx).apply {
-            max = 70 // 15..85
-            progress = (curIntPct - 15).coerceIn(0, 70)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, prog: Int, fromUser: Boolean) {
-                    val pct = 15 + prog
-                    tvIntLbl.text = "Effect Intensity: $pct%"
-                    if (fromUser) {
-                        AppConfig.setWeatherIntensity(ctx, pct / 100f)
-                        syncWeatherOverlay()
-                    }
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        intensityRow.addView(tvIntLbl, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 10) })
-        intensityRow.addView(sbInt, LinearLayout.LayoutParams(0, -2, 1f))
-        fxCard.addView(intensityRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8) })
-
-        // Quick preview mode chips
-        val previewChips = listOf(
-            WeatherEffectKind.AUTO_LIVE,
-            WeatherEffectKind.RAIN,
-            WeatherEffectKind.FOG,
-            WeatherEffectKind.STORM,
-            WeatherEffectKind.CLOUDY
-        )
-        val previewButtons = mutableListOf<Pair<WeatherEffectKind, TextView>>()
-        val previewRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        fun stylePreviewChips() {
-            val active = AppConfig.getWeatherPreviewMode(ctx)
-            previewButtons.forEach { (kind, tv) ->
-                val sel = kind == active
-                tv.background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 10)
-                tv.setTextColor(if (sel) p.onPrimary else p.textPrimary)
-            }
-        }
-        previewChips.forEach { kind ->
-            val chip = TextView(ctx).apply {
-                text = kind.label
-                textSize = AppConfig.sp(ctx, 11.5f)
-                typeface = tfBold
-                setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 5), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 5))
-                setOnClickListener {
-                    AppConfig.setWeatherPreviewMode(ctx, kind)
-                    if (!AppConfig.isWeatherEffectsEnabled(ctx)) {
-                        AppConfig.setWeatherEffectsEnabled(ctx, true)
-                        swFx.isChecked = true
-                    }
-                    stylePreviewChips()
-                    syncWeatherOverlay()
-                }
-            }
-            previewButtons.add(kind to chip)
-            previewRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = AppConfig.dp(ctx, 6) })
-        }
-        stylePreviewChips()
-        val previewScroll = HorizontalScrollView(ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(previewRow)
-        }
-        fxCard.addView(previewScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 8) })
-        root.addView(fxCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 10) })
-
-        // 7-Day Forecast Section
-        val tvFcHeader = TextView(ctx).apply {
-            text = "7-Day Forecast"
-            textSize = AppConfig.sp(ctx, 13f)
-            typeface = tfBold
-            setTextColor(p.textSecondary)
-        }
-        root.addView(tvFcHeader, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 12); bottomMargin = AppConfig.dp(ctx, 6) })
-
-        val fcList = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val fcScroll = ScrollView(ctx).apply {
-            addView(fcList)
-        }
-        root.addView(fcScroll, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 195)))
-
-        fun bindSnapshot(snap: WeatherSnapshot?) {
-            if (snap == null) {
-                tvSub.text = "Waiting for network / GPS..."
-                return
-            }
-            tvSub.text = String.format(Locale.US, "%.3f, %.3f • Open-Meteo Live", snap.lat, snap.lon)
-            tvBigTemp.text = "${snap.tempC}°C"
-            tvCond.text = snap.conditionLabel
-            tvMeta.text = "Feels ${snap.feelsLikeC}°C • Humidity ${snap.humidityPct}% • Wind ${snap.windKmh} km/h"
-            fcList.removeAllViews()
-            snap.forecast7Days.forEach { d ->
-                val row = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
-                    setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 7), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 7))
-                }
-                val tvDay = TextView(ctx).apply {
-                    text = d.dayLabel
-                    textSize = AppConfig.sp(ctx, 12.5f)
-                    typeface = tfBold
-                    setTextColor(p.textPrimary)
-                }
-                val tvDCond = TextView(ctx).apply {
-                    text = if (d.rainProbPct >= 15) "${d.condition} • ${d.rainProbPct}% rain" else d.condition
-                    textSize = AppConfig.sp(ctx, 12f)
-                    typeface = tf
-                    setTextColor(p.textSecondary)
-                }
-                val tvRange = TextView(ctx).apply {
-                    text = "${d.minC}° / ${d.maxC}°"
-                    textSize = AppConfig.sp(ctx, 12.5f)
-                    typeface = tfBold
-                    setTextColor(p.textPrimary)
-                }
-                row.addView(tvDay, LinearLayout.LayoutParams(AppConfig.dp(ctx, 84), -2))
-                row.addView(tvDCond, LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(tvRange, LinearLayout.LayoutParams(-2, -2))
-                fcList.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5) })
-            }
-        }
-
-        bindSnapshot(WeatherManager.latest)
-        btnRefresh.setOnClickListener {
-            tvSub.text = "Refreshing live weather..."
-            viewLifecycleOwner.lifecycleScope.launch {
-                val snap = WeatherManager.fetchIfNeeded(currentLat, currentLon, force = true)
-                if (isAdded) {
-                    updateWeatherPillUi(snap)
-                    syncWeatherOverlay()
-                    bindSnapshot(snap)
-                }
-            }
-        }
-        if (WeatherManager.latest == null) {
-            viewLifecycleOwner.lifecycleScope.launch {
-                val snap = WeatherManager.fetchIfNeeded(currentLat, currentLon, force = true)
-                if (isAdded) {
-                    updateWeatherPillUi(snap)
-                    syncWeatherOverlay()
-                    bindSnapshot(snap)
-                }
-            }
-        }
-
-        dlg.setContentView(root)
-        dlg.show()
-        val dm = resources.displayMetrics
-        dlg.window?.setLayout((dm.widthPixels * 0.62f).toInt().coerceAtLeast(AppConfig.dp(ctx, 420)), ViewGroup.LayoutParams.WRAP_CONTENT)
-    }
-
     fun setMapRenderActive(active: Boolean) {
         val wv = webMapView ?: return
         if (active) {
@@ -8787,8 +8383,6 @@ class OsmMapFragment : Fragment(), LocationListener {
     override fun onResume() {
         super.onResume()
         webMapView?.onResume()
-        refreshLiveWeatherIfNeeded(currentLat, currentLon)
-        syncWeatherOverlay()
         val lm = locationManager ?: (requireContext().getSystemService(Context.LOCATION_SERVICE) as? LocationManager)
         if (lm != null && lm.isLocationEnabled && !locationListenersActive) {
             startHardwareGpsUpdates()
@@ -8800,9 +8394,6 @@ class OsmMapFragment : Fragment(), LocationListener {
     override fun onPause() {
         super.onPause()
         webMapView?.onPause()
-        if (::weatherOverlay.isInitialized) {
-            weatherOverlay.updateState(WeatherEffectKind.NONE, 0.45f, 0, true, false)
-        }
     }
 
     override fun onDestroyView() {
@@ -8818,7 +8409,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         speedCamOsmJob?.cancel()
         hazardOsmJob?.cancel()
         cngSearchJob?.cancel()
-        weatherFetchJob?.cancel()
         restoreAutoGalaBaseVolume()
         Obd2Manager.setListener(null)
         Obd2Manager.stop()

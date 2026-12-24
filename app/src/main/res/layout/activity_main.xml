@@ -82,15 +82,6 @@
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_apps" />
 
-                <ImageButton
-                    android:id="@+id/btnSpeedometer"
-                    android:layout_width="48dp"
-                    android:layout_height="42dp"
-                    android:layout_marginTop="8dp"
-                    android:contentDescription="Speedometer &amp; OBD Cluster"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_speedometer" />
-
                 <View
                     android:layout_width="1dp"
                     android:layout_height="0dp"
@@ -192,7 +183,7 @@
         android:layout_gravity="bottom|end"
         android:layout_marginEnd="18dp"
         android:layout_marginBottom="18dp"
-        android:elevation="12dp"
+        android:elevation="0dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="12dp"

@@ -56,7 +56,7 @@ enum class VoiceGuidanceMode(val id: Int, val label: String) {
 }
 
 enum class UiStyle(val id: Int, val label: String, val tagline: String) {
-    VEKTOR_MINIMAL(0, "Vektor Minimal", "Clean frosted automotive UI"),
+    VEKTOR_MINIMAL(0, "Vektor Minimal", "Flat monotone map-matched UI"),
     MATERIAL_YOU(1, "Android Material", "Rounded pills & tonal surfaces"),
     WINDOWS_METRO(2, "Windows 8 Metro", "Sharp flat geometric tiles"),
     IOS_LIQUID_GLASS(3, "iOS Liquid Glass", "Translucent specular glass"),
@@ -129,7 +129,7 @@ data class Palette(
 
 object AppConfig {
     const val APP_NAME = "Vektor"
-    const val APP_VERSION = "7.0.0"
+    const val APP_VERSION = "8.0.0"
     const val CURRENT_CHANGELOG =
         "• Google Maps Nearby Places & POIs Overlay: Colonies, sectors, local shops, hospitals & landmarks now render directly over the 3D map with zero API key\n" +
         "• Baked-In Liquid Frosted Glass + Low-Priority Album-Art Tint: Soft corner specular glow in Day, Grey & Night modes with subtle background-computed music album-art tinting (neutral grey when idle or watching video)\n" +
@@ -217,7 +217,8 @@ object AppConfig {
     fun setLiteNavMapEnabled(ctx: Context, enabled: Boolean) =
         prefs(ctx).edit().putBoolean("lite_nav_map_mode", enabled).apply()
 
-    // Lowest-priority music/video thumbnail accent tint for frosted glass (0 = neutral grey when idle)
+    // Dynamic Monotone Accent Hue derived from playing media thumbnail (-1f = default map slate-blue 216°)
+    @Volatile var activeMonotoneHue: Float = -1f
     @Volatile var activeMusicTintColor: Int = 0
     @Volatile var activeMusicSecondaryAccent: Int = 0
     fun invalidatePaletteCache() {
@@ -225,31 +226,10 @@ object AppConfig {
         cachedPaletteVal = null
     }
     fun invalidateFrostedTree(view: android.view.View?) {
-        if (view == null || view.visibility != android.view.View.VISIBLE) return
-        if (view.background is FrostedGlassDrawable) view.invalidate()
-        if (view is android.view.ViewGroup) {
-            for (i in 0 until view.childCount) invalidateFrostedTree(view.getChildAt(i))
-        }
+        // No-op in v8.0.0 Flat Monotone Minimal UI (zero frosted shaders)
     }
 
-    fun hudBackdropDrawable(ctx: Context, p: Palette): Drawable {
-        val isDark = p.isDark
-        val isGrey = isGreyNow(ctx)
-        val tint = activeMusicTintColor
-        val topBase = when {
-            !isDark -> 0xFFEAF0F8.toInt()
-            isGrey -> 0xFF181E2B.toInt()
-            else -> 0xFF060B16.toInt()
-        }
-        val botBase = when {
-            !isDark -> 0xFFF5F8FC.toInt()
-            isGrey -> 0xFF222A3B.toInt()
-            else -> 0xFF0C1528.toInt()
-        }
-        val topCol = if (tint != 0) blendColors(topBase, tint, if (isDark) 0.14f else 0.08f) else topBase
-        val botCol = if (tint != 0) blendColors(botBase, tint, if (isDark) 0.10f else 0.06f) else botBase
-        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(topCol, botCol))
-    }
+    fun hudBackdropDrawable(ctx: Context, p: Palette): Drawable = ColorDrawable(p.bgRoot)
 
     fun stripHeavyElevations(view: android.view.View?) {
         if (view == null) return
@@ -430,18 +410,6 @@ object AppConfig {
     // Song Like / Dislike memory (1 = liked, -1 = disliked, 0 = neutral)
     fun getTrackReaction(ctx: Context, key: String): Int = if (key.isBlank()) 0 else prefs(ctx).getInt("track_react_${key.hashCode()}", 0)
     fun setTrackReaction(ctx: Context, key: String, valInt: Int) { if (key.isNotBlank()) prefs(ctx).edit().putInt("track_react_${key.hashCode()}", valInt).apply() }
-
-    // 3D Live Weather Overlay (active in 3D Normal Mode only; auto-off in 2D Performance Mode)
-    fun isWeatherEffectsEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("weather_3d_enabled", true)
-    fun setWeatherEffectsEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("weather_3d_enabled", enabled).apply()
-
-    fun getWeatherIntensity(ctx: Context): Float = prefs(ctx).getFloat("weather_3d_intensity", 0.45f).coerceIn(0.15f, 0.85f)
-    fun setWeatherIntensity(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("weather_3d_intensity", v.coerceIn(0.15f, 0.85f)).apply()
-
-    fun getWeatherPreviewMode(ctx: Context): WeatherEffectKind =
-        WeatherEffectKind.fromId(prefs(ctx).getInt("weather_3d_preview", WeatherEffectKind.AUTO_LIVE.id))
-    fun setWeatherPreviewMode(ctx: Context, kind: WeatherEffectKind) =
-        prefs(ctx).edit().putInt("weather_3d_preview", kind.id).apply()
 
     fun getVoiceGuidanceMode(ctx: Context): VoiceGuidanceMode {
         val raw = prefs(ctx).getInt("voice_guidance_mode", -1)
@@ -807,374 +775,152 @@ object AppConfig {
         }
     }
 
+    private fun hsvColor(hue: Float, sat: Float, value: Float, alpha: Int = 255): Int {
+        val rgb = Color.HSVToColor(floatArrayOf(((hue % 360f) + 360f) % 360f, sat.coerceIn(0f, 1f), value.coerceIn(0f, 1f)))
+        return (alpha.coerceIn(0, 255) shl 24) or (rgb and 0xFFFFFF)
+    }
+
+    private fun autoContrastOn(color: Int): Int {
+        val r = (color ushr 16) and 0xFF
+        val g = (color ushr 8) and 0xFF
+        val b = color and 0xFF
+        val luma = 0.299f * r + 0.587f * g + 0.114f * b
+        return if (luma > 165f) 0xFF0A0D12.toInt() else Color.WHITE
+    }
+
     fun getPalette(ctx: Context): Palette {
         val grey = isGreyNow(ctx)
         val dark = isNightNow(ctx)
         val cp = getColorPalette(ctx)
         val style = getUiStyle(ctx)
-        val secAcc = activeMusicSecondaryAccent
-        val key = ((if (grey) 2000 else if (dark) 1000 else 0) + style.id * 20 + cp.id) xor (secAcc shl 3)
+        val mediaHue = activeMonotoneHue
+        val hueBucket = if (mediaHue >= 0f) mediaHue.roundToInt() else -1
+        val key = ((if (grey) 2000 else if (dark) 1000 else 0) + style.id * 20 + cp.id) xor (hueBucket shl 5)
         cachedPaletteVal?.let { if (cachedPaletteKey == key) return it }
-        val built = if (grey) {
-            val (primary, onPrimary) = when (cp) {
-                ColorPalette.EMERALD_MINT -> 0xFF34D399.toInt() to 0xFF062519.toInt()
-                ColorPalette.SUNSET_AMBER -> 0xFFFBBF24.toInt() to 0xFF261702.toInt()
-                ColorPalette.CRIMSON_GT -> 0xFFF87171.toInt() to 0xFFFFFFFF.toInt()
-                ColorPalette.VIOLET_DUSK -> 0xFFA78BFA.toInt() to 0xFFFFFFFF.toInt()
-                ColorPalette.OCEAN_CYAN -> 0xFF22D3EE.toInt() to 0xFF06232B.toInt()
-                ColorPalette.NEON_ROSE -> 0xFFF472B6.toInt() to 0xFFFFFFFF.toInt()
-                ColorPalette.OLED_MONO -> 0xFFF1F5F9.toInt() to 0xFF0F172A.toInt()
-                else -> 0xFF3B82F6.toInt() to 0xFFFFFFFF.toInt()
+
+        val isPureOledMono = (mediaHue < 0f && cp == ColorPalette.OLED_MONO)
+        val hue = when {
+            mediaHue >= 0f -> mediaHue
+            else -> when (cp) {
+                ColorPalette.EMERALD_MINT -> 148f
+                ColorPalette.SUNSET_AMBER -> 36f
+                ColorPalette.CRIMSON_GT -> 4f
+                ColorPalette.VIOLET_DUSK -> 272f
+                ColorPalette.OCEAN_CYAN -> 192f
+                ColorPalette.NEON_ROSE -> 332f
+                else -> 216f // Crisp Map Slate-Blue default
             }
-            val bgRoot = when (style) {
-                UiStyle.MATERIAL_YOU -> blendColors(0xFF222832.toInt(), primary, 0.08f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xFF202731.toInt()
-                else -> 0xFF232933.toInt()
-            }
-            val surface = when (style) {
-                UiStyle.MATERIAL_YOU -> blendColors(0xFF2D3542.toInt(), primary, 0.10f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xCC2C3544.toInt()
-                else -> 0xFF2E3644.toInt()
-            }
-            val surfaceContainer = when (style) {
-                UiStyle.MATERIAL_YOU -> blendColors(0xFF384252.toInt(), primary, 0.12f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xC4394456.toInt()
-                else -> 0xFF3A4454.toInt()
-            }
-            Palette(
-                isDark = true,
-                bgRoot = bgRoot,
-                surface = surface,
-                surfaceContainer = surfaceContainer,
-                primary = primary,
-                onPrimary = onPrimary,
-                textPrimary = 0xFFF8FAFC.toInt(),
-                textSecondary = 0xFFCBD5E1.toInt(),
-                outline = 0x38FFFFFF
-            )
-        } else if (dark) {
-            val isOled = (cp == ColorPalette.OLED_MONO)
-            val (primary, onPrimary) = when (cp) {
-                ColorPalette.EMERALD_MINT -> 0xFF30D158.toInt() to 0xFF042312.toInt()
-                ColorPalette.SUNSET_AMBER -> 0xFFFF9F0A.toInt() to 0xFF241502.toInt()
-                ColorPalette.CRIMSON_GT -> 0xFFFF453A.toInt() to 0xFFFFFFFF.toInt()
-                ColorPalette.VIOLET_DUSK -> 0xFFBF5AF2.toInt() to 0xFFFFFFFF.toInt()
-                ColorPalette.OCEAN_CYAN -> 0xFF06B6D4.toInt() to 0xFF04222B.toInt()
-                ColorPalette.NEON_ROSE -> 0xFFEC4899.toInt() to 0xFFFFFFFF.toInt()
-                ColorPalette.OLED_MONO -> 0xFFFFFFFF.toInt() to 0xFF000000.toInt()
-                else -> 0xFF0A84FF.toInt() to 0xFFFFFFFF.toInt()
-            }
-            val bgRoot = when (style) {
-                UiStyle.WINDOWS_METRO -> 0xFF000000.toInt()
-                UiStyle.MATERIAL_YOU -> blendColors(0xFF0E1117.toInt(), primary, 0.06f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xFF070B12.toInt()
-                UiStyle.OEM_SPORT -> 0xFF06080C.toInt()
-                UiStyle.VEKTOR_MINIMAL -> if (isOled) 0xFF000000.toInt() else 0xFF090B0E.toInt()
-            }
-            val surface = when (style) {
-                UiStyle.WINDOWS_METRO -> 0xFF101010.toInt()
-                UiStyle.MATERIAL_YOU -> blendColors(0xFF151922.toInt(), primary, 0.09f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xCC141B26.toInt()
-                UiStyle.OEM_SPORT -> 0xFF10141C.toInt()
-                UiStyle.VEKTOR_MINIMAL -> if (isOled) 0xFF0C0E12.toInt() else 0xFF12151B.toInt()
-            }
-            val surfaceContainer = when (style) {
-                UiStyle.WINDOWS_METRO -> 0xFF1C1C1C.toInt()
-                UiStyle.MATERIAL_YOU -> blendColors(0xFF1E2430.toInt(), primary, 0.13f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xBA1E2838.toInt()
-                UiStyle.OEM_SPORT -> 0xFF181E2A.toInt()
-                UiStyle.VEKTOR_MINIMAL -> if (isOled) 0xFF15181E.toInt() else 0xFF1B1F27.toInt()
-            }
-            val outline = when (style) {
-                UiStyle.WINDOWS_METRO -> 0x3AFFFFFF
-                UiStyle.MATERIAL_YOU -> blendColors(0x22FFFFFF, primary, 0.25f)
-                UiStyle.IOS_LIQUID_GLASS -> 0x40FFFFFF
-                UiStyle.OEM_SPORT -> blendColors(0x28FFFFFF, primary, 0.35f)
-                UiStyle.VEKTOR_MINIMAL -> if (isOled) 0x1AFFFFFF else 0x1EFFFFFF
-            }
-            Palette(
-                isDark = true,
-                bgRoot = bgRoot,
-                surface = surface,
-                surfaceContainer = surfaceContainer,
-                primary = primary,
-                onPrimary = onPrimary,
-                textPrimary = 0xFFF8FAFC.toInt(),
-                textSecondary = 0xFF94A3B8.toInt(),
-                outline = outline
-            )
-        } else {
-            val primary = when (cp) {
-                ColorPalette.EMERALD_MINT -> 0xFF16A34A.toInt()
-                ColorPalette.SUNSET_AMBER -> 0xFFD97706.toInt()
-                ColorPalette.CRIMSON_GT -> 0xFFDC2626.toInt()
-                ColorPalette.VIOLET_DUSK -> 0xFF9333EA.toInt()
-                ColorPalette.OCEAN_CYAN -> 0xFF0891B2.toInt()
-                ColorPalette.NEON_ROSE -> 0xFFDB2777.toInt()
-                ColorPalette.OLED_MONO -> 0xFF1C1C1E.toInt()
-                else -> 0xFF007AFF.toInt()
-            }
-            val bgRoot = when (style) {
-                UiStyle.WINDOWS_METRO -> 0xFFEEEEEE.toInt()
-                UiStyle.MATERIAL_YOU -> blendColors(0xFFF4F6FA.toInt(), primary, 0.06f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xFFEAF0F8.toInt()
-                UiStyle.OEM_SPORT -> 0xFFEDF0F5.toInt()
-                UiStyle.VEKTOR_MINIMAL -> 0xFFF4F6F9.toInt()
-            }
-            val surface = when (style) {
-                UiStyle.WINDOWS_METRO -> 0xFFFFFFFF.toInt()
-                UiStyle.MATERIAL_YOU -> blendColors(0xFFFFFFFF.toInt(), primary, 0.04f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xDEFFFFFF.toInt()
-                UiStyle.OEM_SPORT -> 0xFFF8FAFC.toInt()
-                UiStyle.VEKTOR_MINIMAL -> 0xFFFFFFFF.toInt()
-            }
-            val surfaceContainer = when (style) {
-                UiStyle.WINDOWS_METRO -> 0xFFE2E2E2.toInt()
-                UiStyle.MATERIAL_YOU -> blendColors(0xFFEAEFF7.toInt(), primary, 0.11f)
-                UiStyle.IOS_LIQUID_GLASS -> 0xCCE8EFFA.toInt()
-                UiStyle.OEM_SPORT -> 0xFFE4E9F2.toInt()
-                UiStyle.VEKTOR_MINIMAL -> 0xFFEBEFF5.toInt()
-            }
-            val outline = when (style) {
-                UiStyle.WINDOWS_METRO -> 0x36000000
-                UiStyle.MATERIAL_YOU -> blendColors(0x180F172A, primary, 0.25f)
-                UiStyle.IOS_LIQUID_GLASS -> 0x55FFFFFF
-                UiStyle.OEM_SPORT -> blendColors(0x220F172A, primary, 0.30f)
-                UiStyle.VEKTOR_MINIMAL -> 0x160F172A
-            }
-            Palette(
-                isDark = false,
-                bgRoot = bgRoot,
-                surface = surface,
-                surfaceContainer = surfaceContainer,
-                primary = primary,
-                onPrimary = Color.WHITE,
-                textPrimary = 0xFF0F172A.toInt(),
-                textSecondary = 0xFF64748B.toInt(),
-                outline = outline
-            )
         }
-        val finalBuilt = if (secAcc != 0) {
-            val r = (secAcc ushr 16) and 0xFF
-            val g = (secAcc ushr 8) and 0xFF
-            val b = secAcc and 0xFF
-            val luma = 0.299f * r + 0.587f * g + 0.114f * b
-            val onPri = if (luma > 168f) 0xFF0B1220.toInt() else Color.WHITE
-            built.copy(primary = (0xFF shl 24) or (secAcc and 0xFFFFFF), onPrimary = onPri)
-        } else {
-            built
+        val satScale = if (isPureOledMono) 0f else 1f
+
+        val built = when {
+            grey -> {
+                val primary = if (isPureOledMono) 0xFFF1F5F9.toInt() else hsvColor(hue, 0.66f, 0.95f)
+                Palette(
+                    isDark = true,
+                    bgRoot = hsvColor(hue, 0.16f * satScale, 0.145f),
+                    surface = hsvColor(hue, 0.15f * satScale, 0.205f),
+                    surfaceContainer = hsvColor(hue, 0.14f * satScale, 0.275f),
+                    primary = primary,
+                    onPrimary = autoContrastOn(primary),
+                    textPrimary = hsvColor(hue, 0.05f * satScale, 0.97f),
+                    textSecondary = hsvColor(hue, 0.12f * satScale, 0.78f),
+                    outline = hsvColor(hue, 0.18f * satScale, 0.92f, alpha = 42)
+                )
+            }
+            dark -> {
+                val primary = if (isPureOledMono) 0xFFFFFFFF.toInt() else hsvColor(hue, 0.72f, 0.96f)
+                Palette(
+                    isDark = true,
+                    bgRoot = if (isPureOledMono) 0xFF000000.toInt() else hsvColor(hue, 0.24f, 0.058f),
+                    surface = if (isPureOledMono) 0xFF0D0F12.toInt() else hsvColor(hue, 0.22f, 0.108f),
+                    surfaceContainer = if (isPureOledMono) 0xFF181B20.toInt() else hsvColor(hue, 0.20f, 0.168f),
+                    primary = primary,
+                    onPrimary = autoContrastOn(primary),
+                    textPrimary = hsvColor(hue, 0.05f * satScale, 0.97f),
+                    textSecondary = hsvColor(hue, 0.14f * satScale, 0.69f),
+                    outline = hsvColor(hue, 0.22f * satScale, 0.90f, alpha = 34)
+                )
+            }
+            else -> {
+                val primary = if (isPureOledMono) 0xFF1C1C1E.toInt() else hsvColor(hue, 0.76f, 0.74f)
+                Palette(
+                    isDark = false,
+                    bgRoot = hsvColor(hue, 0.08f * satScale, 0.945f),
+                    surface = hsvColor(hue, 0.03f * satScale, 0.992f),
+                    surfaceContainer = hsvColor(hue, 0.11f * satScale, 0.905f),
+                    primary = primary,
+                    onPrimary = autoContrastOn(primary),
+                    textPrimary = hsvColor(hue, 0.24f * satScale, 0.12f),
+                    textSecondary = hsvColor(hue, 0.18f * satScale, 0.43f),
+                    outline = hsvColor(hue, 0.22f * satScale, 0.20f, alpha = 30)
+                )
+            }
         }
-        cachedPaletteVal = finalBuilt
+        cachedPaletteVal = built
         cachedPaletteKey = key
-        return finalBuilt
+        return built
     }
 
+    // Ultra-fast Flat Minimalistic Surface Drawables (0 shaders, 0 blur, 1dp monotone hairline border)
     fun roundedBg(ctx: Context, color: Int, radiusDp: Int, strokeColor: Int = 0): Drawable {
-        val style = getUiStyle(ctx)
         val effR = if (radiusDp >= 500) 999 else effectiveRadiusDp(ctx, radiusDp)
-        if (style == UiStyle.WINDOWS_METRO || color == Color.TRANSPARENT) {
-            return GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(color)
-                cornerRadius = if (radiusDp >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
-                val effStroke = if (style == UiStyle.WINDOWS_METRO) (if (strokeColor != 0) strokeColor else 0x22FFFFFF) else 0
-                if (effStroke != 0) setStroke(dp(ctx, 1, false).coerceAtLeast(1), effStroke)
-            }
-        }
         val p = getPalette(ctx)
         val a = (color ushr 24) and 0xFF
-        // Neutral surface/container colors or low-alpha neutral overlays -> standard solid baked frosted glass (never solid blinding white)
         val rgb = color and 0xFFFFFF
-        val isLowAlphaNeutral = a < 180 && (rgb == 0xFFFFFF || rgb == 0x000000 || rgb == 0x0F172A || rgb == 0x1E293B)
-        if (color == p.surface || color == p.surfaceContainer || isLowAlphaNeutral) {
-            return floatingSurfaceBg(ctx, p, effR)
+        val isLowAlphaNeutral = color != Color.TRANSPARENT && a < 180 && (rgb == 0xFFFFFF || rgb == 0x000000 || rgb == 0x0F172A || rgb == 0x1E293B)
+        val fillCol = if (isLowAlphaNeutral) p.surfaceContainer else color
+        val effStroke = when {
+            strokeColor != 0 -> strokeColor
+            color == Color.TRANSPARENT -> 0
+            fillCol == p.surface || fillCol == p.surfaceContainer || fillCol == p.bgRoot -> p.outline
+            else -> 0
         }
-        // Colored / primary / status buttons -> tinted solid baked frosted glass with soft corner specular sheen
-        val opaqueCol = if (a < 230) (0xFF shl 24) or rgb else color
-        return tintedFrostedBg(ctx, opaqueCol, effR)
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(fillCol)
+            cornerRadius = if (effR >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
+            if (effStroke != 0) setStroke(dp(ctx, 1, false).coerceAtLeast(1), effStroke)
+        }
     }
 
     fun surfaceBg(ctx: Context, p: Palette, radiusDp: Int = 18): Drawable {
-        val style = getUiStyle(ctx)
         val effR = effectiveRadiusDp(ctx, radiusDp)
-        val strokePx = dp(ctx, if (style == UiStyle.WINDOWS_METRO || style == UiStyle.IOS_LIQUID_GLASS) 1 else 1, false).coerceAtLeast(1)
-        if (style == UiStyle.WINDOWS_METRO) {
-            return GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(p.surface)
-                cornerRadius = 0f
-                setStroke(strokePx, p.outline)
-            }
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(p.surface)
+            cornerRadius = dp(ctx, effR, applyUiScale = false).toFloat()
+            setStroke(dp(ctx, 1, false).coerceAtLeast(1), p.outline)
         }
-        val (topCol, botCol) = when (style) {
-            UiStyle.IOS_LIQUID_GLASS -> if (p.isDark) 0xD41B2536.toInt() to 0xBC101622.toInt() else 0xECFFFFFF.toInt() to 0xD4E8F1FC.toInt()
-            UiStyle.MATERIAL_YOU -> p.surface to blendColors(p.surface, p.primary, if (p.isDark) 0.06f else 0.04f)
-            UiStyle.OEM_SPORT -> if (p.isDark) 0xFF141923.toInt() to 0xFF0C1017.toInt() else 0xFFFFFFFF.toInt() to 0xFFEEF2F7.toInt()
-            else -> if (p.isDark) 0xFF171A21.toInt() to 0xFF12151B.toInt() else 0xFFFFFFFF.toInt() to 0xFFF8FAFC.toInt()
-        }
-        return FrostedGlassDrawable(
-            isDark = p.isDark,
-            isGrey = isGreyNow(ctx),
-            radiusPx = dp(ctx, effR, applyUiScale = false).toFloat(),
-            rimWidthPx = dp(ctx, 1, false).toFloat().coerceAtLeast(1.2f),
-            isCard = true
-        )
     }
 
-    // Baked-in Liquid Frosted Glass (soft top-left & bottom-right specular edge glow, Day/Grey/Night + album-art tint, 0ms blur cost!)
-    // Shared GPU Shader Pool: zero-allocation shader reuse across identical-size frosted buttons/cards
-    private val frostedShaderPool = android.util.LruCache<Long, Pair<android.graphics.Shader, android.graphics.Shader>>(128)
-
-    private class FrostedGlassDrawable(
-        private val isDark: Boolean,
-        private val isGrey: Boolean,
-        private val radiusPx: Float,
-        private val rimWidthPx: Float,
-        private val isCard: Boolean = false,
-        private val forcedAccentColor: Int = 0,
-        private val rimOnly: Boolean = false
-    ) : Drawable() {
-        private val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.FILL
+    fun tintedFrostedBg(ctx: Context, accentColor: Int, radiusDp: Int = 999): Drawable {
+        val effR = if (radiusDp >= 500) 999 else effectiveRadiusDp(ctx, radiusDp)
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(accentColor)
+            cornerRadius = if (effR >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
         }
-        private val rimPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = rimWidthPx
-        }
-        private val rectF = android.graphics.RectF()
-        private var cachedW = -1
-        private var cachedH = -1
-        private var cachedTint = Int.MIN_VALUE
-
-        private fun mixRgb(base: Int, tint: Int, ratio: Float): Int {
-            if (tint == 0 || ratio <= 0f) return base
-            val a = (base ushr 24) and 0xFF
-            val br = (base ushr 16) and 0xFF; val bg = (base ushr 8) and 0xFF; val bb = base and 0xFF
-            val tr = (tint ushr 16) and 0xFF; val tg = (tint ushr 8) and 0xFF; val tb = tint and 0xFF
-            val r = (br + (tr - br) * ratio).toInt().coerceIn(0, 255)
-            val g = (bg + (tg - bg) * ratio).toInt().coerceIn(0, 255)
-            val b = (bb + (tb - bb) * ratio).toInt().coerceIn(0, 255)
-            return (a shl 24) or (r shl 16) or (g shl 8) or b
-        }
-
-        private fun ensureShaders(w: Int, h: Int, tint: Int) {
-            val effTint = if (forcedAccentColor != 0) forcedAccentColor else tint
-            val secTint = if (forcedAccentColor != 0) 0 else activeMusicSecondaryAccent
-            val combinedKey = effTint xor (secTint * 31)
-            if (w == cachedW && h == cachedH && combinedKey == cachedTint) return
-            cachedW = w; cachedH = h; cachedTint = combinedKey
-            val modeBits = (if (isDark) 1 else 0) or (if (isGrey) 2 else 0) or (if (isCard) 4 else 0) or (if (forcedAccentColor != 0) 8 else 0) or (if (rimOnly) 16 else 0)
-            val poolKey = ((w.toLong() and 0xFFF) shl 44) or ((h.toLong() and 0xFFF) shl 32) or ((modeBits.toLong() and 0x1F) shl 24) or ((combinedKey.toLong()) and 0xFFFFFF)
-            val hit = frostedShaderPool.get(poolKey)
-            if (hit != null) {
-                fillPaint.shader = hit.first
-                rimPaint.shader = hit.second
-                return
-            }
-            val baseTop: Int; val baseMid: Int; val baseBot: Int; val tr: Float
-            if (forcedAccentColor != 0) {
-                baseTop = mixRgb(forcedAccentColor, 0xFFFFFFFF.toInt(), 0.20f)
-                baseMid = forcedAccentColor
-                baseBot = mixRgb(forcedAccentColor, 0xFF000000.toInt(), 0.16f)
-                tr = 0f
-            } else if (!isDark) {
-                baseTop = 0xFFF4F8FD.toInt(); baseMid = 0xFFEBF2FA.toInt(); baseBot = 0xFFE2EBF7.toInt(); tr = 0.20f
-            } else if (isGrey) {
-                baseTop = if (isCard) 0xFF1F283B.toInt() else 0xFF2A354C.toInt()
-                baseMid = if (isCard) 0xFF192132.toInt() else 0xFF222C40.toInt()
-                baseBot = if (isCard) 0xFF1E273A.toInt() else 0xFF283349.toInt()
-                tr = 0.30f
-            } else {
-                baseTop = if (isCard) 0xFF0D172B.toInt() else 0xFF14223D.toInt()
-                baseMid = if (isCard) 0xFF091121.toInt() else 0xFF0E1A30.toInt()
-                baseBot = if (isCard) 0xFF0C1528.toInt() else 0xFF12203A.toInt()
-                tr = 0.32f
-            }
-            val botTint = if (secTint != 0) secTint else effTint
-            val c0 = mixRgb(baseTop, effTint, tr * 1.10f)
-            val c1 = mixRgb(baseMid, effTint, tr * 0.78f)
-            val c2 = mixRgb(baseBot, botTint, tr * 1.05f)
-            val fShader = android.graphics.LinearGradient(
-                0f, 0f, w.toFloat(), h.toFloat(),
-                intArrayOf(c0, c1, c2), floatArrayOf(0f, 0.50f, 1f),
-                android.graphics.Shader.TileMode.CLAMP
-            )
-            val hiBase = when {
-                rimOnly -> 0x88FFFFFF.toInt()
-                forcedAccentColor != 0 -> 0xB8FFFFFF.toInt()
-                !isDark -> 0xD4FFFFFF.toInt()
-                isGrey -> 0x9EFFFFFF.toInt()
-                else -> 0x84FFFFFF.toInt()
-            }
-            val hi = if (secTint != 0) mixRgb(hiBase, secTint, 0.32f) else if (effTint != 0 && forcedAccentColor == 0) mixRgb(hiBase, effTint, 0.24f) else hiBase
-            val lo = when {
-                rimOnly -> 0x0AFFFFFF
-                !isDark -> 0x24FFFFFF
-                isGrey -> 0x16FFFFFF
-                else -> 0x10FFFFFF
-            }
-            val rShader = android.graphics.SweepGradient(
-                w * 0.5f, h * 0.5f,
-                intArrayOf(lo, hi, lo, lo, hi, lo),
-                floatArrayOf(0.0f, 0.13f, 0.34f, 0.50f, 0.63f, 1.0f)
-            )
-            frostedShaderPool.put(poolKey, fShader to rShader)
-            fillPaint.shader = fShader
-            rimPaint.shader = rShader
-        }
-
-        override fun draw(canvas: android.graphics.Canvas) {
-            val b = bounds
-            val w = b.width(); val h = b.height()
-            if (w <= 0 || h <= 0) return
-            ensureShaders(w, h, activeMusicTintColor)
-            val r = minOf(radiusPx, minOf(w, h) * 0.5f)
-            rectF.set(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
-            if (!rimOnly) canvas.drawRoundRect(rectF, r, r, fillPaint)
-            val inset = rimWidthPx * 0.55f
-            rectF.inset(inset, inset)
-            canvas.drawRoundRect(rectF, (r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f), rimPaint)
-        }
-        override fun setAlpha(alpha: Int) { fillPaint.alpha = alpha; rimPaint.alpha = alpha }
-        override fun setColorFilter(cf: android.graphics.ColorFilter?) { fillPaint.colorFilter = cf }
-        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = if (rimOnly) android.graphics.PixelFormat.TRANSLUCENT else android.graphics.PixelFormat.OPAQUE
     }
 
-    fun tintedFrostedBg(ctx: Context, accentColor: Int, radiusDp: Int = 999): Drawable = FrostedGlassDrawable(
-        isDark = true,
-        isGrey = false,
-        radiusPx = if (radiusDp >= 500) 999f else dp(ctx, effectiveRadiusDp(ctx, radiusDp), applyUiScale = false).toFloat(),
-        rimWidthPx = dp(ctx, 1, false).toFloat().coerceAtLeast(1.4f),
-        forcedAccentColor = accentColor
-    )
-
-    fun posterGlassRimDrawable(ctx: Context, radiusDp: Int = 14): Drawable = FrostedGlassDrawable(
-        isDark = true,
-        isGrey = false,
-        radiusPx = dp(ctx, radiusDp, applyUiScale = false).toFloat(),
-        rimWidthPx = dp(ctx, 1, false).toFloat().coerceAtLeast(1.3f),
-        rimOnly = true
-    )
+    fun posterGlassRimDrawable(ctx: Context, radiusDp: Int = 14): Drawable {
+        val p = getPalette(ctx)
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(Color.TRANSPARENT)
+            cornerRadius = dp(ctx, radiusDp, applyUiScale = false).toFloat()
+            setStroke(dp(ctx, 1, false).coerceAtLeast(1), p.outline)
+        }
+    }
 
     fun floatingSurfaceBg(ctx: Context, p: Palette, radiusDp: Int = 999): Drawable {
-        val style = getUiStyle(ctx)
         val effR = if (radiusDp >= 500) 999 else effectiveRadiusDp(ctx, radiusDp)
-        val strokePx = dp(ctx, 1, false).coerceAtLeast(1)
-        if (style == UiStyle.WINDOWS_METRO) {
-            return GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(if (p.isDark) 0xF2121212.toInt() else 0xF8FFFFFF.toInt())
-                cornerRadius = 0f
-                setStroke(strokePx, p.outline)
-            }
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(p.surfaceContainer)
+            cornerRadius = if (effR >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat()
+            setStroke(dp(ctx, 1, false).coerceAtLeast(1), p.outline)
         }
-        return FrostedGlassDrawable(
-            isDark = p.isDark,
-            isGrey = isGreyNow(ctx),
-            radiusPx = if (effR >= 500) 999f else dp(ctx, effR, applyUiScale = false).toFloat(),
-            rimWidthPx = dp(ctx, 1, false).toFloat().coerceAtLeast(1.4f),
-            isCard = false
-        )
     }
 
     fun styleDialogWindow(window: Window?) {
@@ -1853,89 +1599,11 @@ object AppConfig {
     }
 
 
-    // --- Dedicated Vektor Cockpit Settings (separate from main Settings) ---
-    fun getCockpitTheme(ctx: Context): String =
-        prefs(ctx).getString("cockpit_theme", "nline") ?: "nline"
-
-    fun setCockpitTheme(ctx: Context, theme: String) {
-        prefs(ctx).edit().putString("cockpit_theme", theme).apply()
-    }
-
-    fun getCockpitGaugeScale(ctx: Context): Float =
-        prefs(ctx).getFloat("cockpit_gauge_scale", 0.86f).coerceIn(0.72f, 1.12f)
-
-    fun setCockpitGaugeScale(ctx: Context, scale: Float) {
-        prefs(ctx).edit().putFloat("cockpit_gauge_scale", scale.coerceIn(0.72f, 1.12f)).apply()
-    }
-
-    fun getCockpitAccent(ctx: Context): String =
-        prefs(ctx).getString("cockpit_accent", "cyan") ?: "cyan"
-
-    fun setCockpitAccent(ctx: Context, accent: String) {
-        prefs(ctx).edit().putString("cockpit_accent", accent).apply()
-    }
-
-    fun getCockpitMidWidget(ctx: Context): String =
-        prefs(ctx).getString("cockpit_mid_widget", "car3d") ?: "car3d"
-
-    fun setCockpitMidWidget(ctx: Context, widget: String) {
-        prefs(ctx).edit().putString("cockpit_mid_widget", widget).apply()
-    }
-
-    fun getCockpitShiftRpm(ctx: Context): Int =
-        prefs(ctx).getInt("cockpit_shift_rpm", 5500).coerceIn(4000, 7000)
-
-    fun setCockpitShiftRpm(ctx: Context, rpm: Int) {
-        prefs(ctx).edit().putInt("cockpit_shift_rpm", rpm.coerceIn(4000, 7000)).apply()
-    }
-
-    fun getCockpitUiScale(ctx: Context): Float =
-        prefs(ctx).getFloat("cockpit_ui_scale", 0.95f).coerceIn(0.75f, 1.25f)
-
-    fun setCockpitUiScale(ctx: Context, scale: Float) {
-        prefs(ctx).edit().putFloat("cockpit_ui_scale", scale.coerceIn(0.75f, 1.25f)).apply()
-    }
-
-    fun isCockpitCarAutoRotate(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("cockpit_car_auto_rotate", true)
-
-    fun setCockpitCarAutoRotate(ctx: Context, enabled: Boolean) {
-        prefs(ctx).edit().putBoolean("cockpit_car_auto_rotate", enabled).apply()
-    }
-
-    fun getCockpitBeamOffset(ctx: Context): Int =
-        prefs(ctx).getInt("cockpit_beam_offset", 0).coerceIn(-15, 15)
-
-    fun setCockpitBeamOffset(ctx: Context, offset: Int) {
-        prefs(ctx).edit().putInt("cockpit_beam_offset", offset.coerceIn(-15, 15)).apply()
-    }
-
-    fun isCockpitGaugesTransparent(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("cockpit_gauges_transparent", true)
-
-    fun setCockpitGaugesTransparent(ctx: Context, enabled: Boolean) {
-        prefs(ctx).edit().putBoolean("cockpit_gauges_transparent", enabled).apply()
-    }
-
     fun isExhaustSmokeEnabled(ctx: Context): Boolean =
         prefs(ctx).getBoolean("exhaust_smoke_enabled", true)
 
     fun setExhaustSmokeEnabled(ctx: Context, enabled: Boolean) {
         prefs(ctx).edit().putBoolean("exhaust_smoke_enabled", enabled).apply()
-    }
-
-    fun getCockpitTextScale(ctx: Context): Float =
-        prefs(ctx).getFloat("cockpit_text_scale", 1.00f).coerceIn(0.75f, 1.35f)
-
-    fun setCockpitTextScale(ctx: Context, scale: Float) {
-        prefs(ctx).edit().putFloat("cockpit_text_scale", scale.coerceIn(0.75f, 1.35f)).apply()
-    }
-
-    fun isCockpitRedlineFlash(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("cockpit_redline_flash", true)
-
-    fun setCockpitRedlineFlash(ctx: Context, enabled: Boolean) {
-        prefs(ctx).edit().putBoolean("cockpit_redline_flash", enabled).apply()
     }
 
     // --- Smart Offline Auto-Fallback helper ---

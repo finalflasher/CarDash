@@ -606,23 +606,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val dp1 = ctx.resources.displayMetrics.density
         val activeAccent = p.primary
 
-        // 1. Clean Apple Dark-Glass / Day Vector Map Background (subtly tinted by music primary highlight if active)
-        val tint = AppConfig.activeMusicTintColor
-        val bgTopBase = when {
-            !isDark -> 0xFFEAF0F8.toInt()
-            isGrey -> 0xFF1A1F2B.toInt()
-            else -> 0xFF070D19.toInt()
-        }
-        val bgBotBase = when {
-            !isDark -> 0xFFF6F8FC.toInt()
-            isGrey -> 0xFF232936.toInt()
-            else -> 0xFF0D1629.toInt()
-        }
-        val bgTop = if (tint != 0) AppConfig.blendColors(bgTopBase, tint, if (isDark) 0.14f else 0.08f) else bgTopBase
-        val bgBot = if (tint != 0) AppConfig.blendColors(bgBotBase, tint, if (isDark) 0.10f else 0.06f) else bgBotBase
-        bgPaint.shader = LinearGradient(0f, 0f, 0f, h, bgTop, bgBot, Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
-        bgPaint.shader = null
+        // 1. Ultra-Fast Flat Monotone Vector Map Background (0 shader allocations per frame, 100% UI-matched)
+        canvas.drawColor(p.bgRoot)
 
         val pxPerMeter = currentPxPerMeter()
         val effTilt = if (isOverviewMode) 0f else tiltFactor.coerceIn(0f, 1f)
@@ -661,12 +646,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             return sx to sy
         }
 
-        // 2. Subtle World-Anchored Reference Grid
-        gridPaint.color = when {
-            !isDark -> 0x120F172A
-            isGrey -> 0x1694A3B8
-            else -> 0x1838BDF8
-        }
+        // 2. Subtle Monotone World-Anchored Reference Grid
+        gridPaint.color = ((if (isDark) 0x1A else 0x14) shl 24) or (p.primary and 0xFFFFFF)
         val gridStepM = when {
             pxPerMeter < 0.08f -> 2000.0
             pxPerMeter < 0.25f -> 600.0
@@ -727,10 +708,10 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
             mapRoadPaint.strokeWidth = roadW
             mapRoadPaint.color = when (road.tier) {
-                3 -> if (isDark) 0xCC4B6A9B.toInt() else 0xCCF59E0B.toInt()
-                2 -> if (isDark) 0xAA334B70.toInt() else 0xBB94A3B8.toInt()
-                1 -> if (isDark) 0x88243654.toInt() else 0x99CBD5E1.toInt()
-                else -> if (isDark) 0x661C2A42.toInt() else 0x77CBD5E1.toInt()
+                3 -> AppConfig.blendColors(p.surfaceContainer, p.primary, if (isDark) 0.42f else 0.36f)
+                2 -> AppConfig.blendColors(p.surfaceContainer, p.primary, if (isDark) 0.24f else 0.20f)
+                1 -> AppConfig.blendColors(p.surface, p.surfaceContainer, 0.85f)
+                else -> AppConfig.blendColors(p.bgRoot, p.surfaceContainer, 0.65f)
             }
             canvas.drawPath(roadPath, mapRoadPaint)
 

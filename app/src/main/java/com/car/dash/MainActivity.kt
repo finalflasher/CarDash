@@ -99,25 +99,7 @@ class MainActivity : AppCompatActivity() {
     private var lastMiniPlaying = false
     private var lastMiniHasMedia = false
     private var headunitSensors: HeadunitSensors? = null
-    private var obdManager: ObdTelemetryManager? = null
-    private var clusterOverlay: SpeedometerClusterOverlay? = null
-    private val clusterTicker = object : Runnable {
-        override fun run() {
-            val ov = clusterOverlay ?: return
-            val mf = supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment
-            ov.updateTelemetry(
-                gpsSpeedKmh = mf?.getCurrentSpeedKmh()?.toFloat() ?: 0f,
-                tripDistanceKm = (mf?.getCurrentTripKm() ?: 0.0).toFloat(),
-                speedLimit = mf?.getCurrentSpeedLimitKmh() ?: 60,
-                cngRangeKm = (AppConfig.getCngFullRangeKm(this@MainActivity) - AppConfig.getCngTankDrivenMeters(this@MainActivity) / 1000f).coerceAtLeast(0f).toInt(),
-                gForce = lastGForce,
-                batteryVolts = lastVoltVal ?: 0f,
-                cpuTempC = lastCpuTemp.toFloat(),
-                obd = obdManager?.latest ?: ClusterObdData()
-            )
-            handler.postDelayed(this, 250L)
-        }
-    }
+
     private var bootSplash: BootSplashOverlay? = null
     private var activeSettingsDialogView: View? = null
     private var lastVoltVal: Float? = null
@@ -272,7 +254,6 @@ class MainActivity : AppCompatActivity() {
 
         fun openSplitView() {
             if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
-            if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnSplit
             panelA.isVisible = true
             panelB.isVisible = true
@@ -295,7 +276,6 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.btnMapOnly).setOnClickListener {
             if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
-            if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnMapOnly
             panelA.isVisible = true
             panelB.isVisible = false
@@ -311,7 +291,6 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.btnMediaOnly).setOnClickListener {
             if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
-            if (clusterOverlay != null) closeSpeedometerCluster()
             activeDockModeId = R.id.btnMediaOnly
             panelA.isVisible = false
             panelB.isVisible = true
@@ -327,11 +306,6 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.btnAllApps).setOnClickListener {
             showAppDrawerDialog()
-            resetDockTimer()
-        }
-
-        findViewById<View>(R.id.btnSpeedometer).setOnClickListener {
-            openSpeedometerCluster()
             resetDockTimer()
         }
 
@@ -430,7 +404,6 @@ class MainActivity : AppCompatActivity() {
             R.id.btnMapOnly to R.drawable.ic_map,
             R.id.btnMediaOnly to R.drawable.ic_media,
             R.id.btnAllApps to R.drawable.ic_apps,
-            R.id.btnSpeedometer to R.drawable.ic_speedometer,
             R.id.btnDockUpdate to R.drawable.ic_download,
             R.id.btnSettings to R.drawable.ic_settings,
             R.id.btnHideDock to R.drawable.ic_chevron_left,
@@ -461,10 +434,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshMiniPlayerVisibility() {
-        if (clusterOverlay != null) {
-            miniPlayerPill.isVisible = false
-            return
-        }
         val mapOnlyMode = panelA.isVisible && !panelB.isVisible
         miniPlayerPill.isVisible = mapOnlyMode && lastMiniHasMedia
     }
@@ -604,7 +573,6 @@ class MainActivity : AppCompatActivity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         val media = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
-        if (clusterOverlay != null) { closeSpeedometerCluster(); return }
         if (media?.handleBackPress() == true) return
         // Keep Home launcher alive in RAM instead of finish()
     }
@@ -879,7 +847,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSettingsDialog(initialTab: Int = 0, preserveScrollY: Int = 0) {
         val ctx = this
-        if (clusterOverlay != null) closeSpeedometerCluster()
         // If user is in Map-Only mode, temporarily open the right panel slot for docked Settings
         if (!panelB.isVisible) {
             settingsOpenedFromMapOnly = true
@@ -1004,14 +971,6 @@ class MainActivity : AppCompatActivity() {
 
             // 3D Garage Model Selector (18 Sketchfab 3D Models + 3D Arrow in clean 3-column grid)
             val effectsCard = addCard(rightPane, "3D Car Effects & Motion")
-            addToggle(
-                effectsCard,
-                "Auto-Rotate 3D Car (Cockpit)",
-                AppConfig.isCockpitCarAutoRotate(ctx)
-            ) { on ->
-                AppConfig.setCockpitCarAutoRotate(ctx, on)
-                Toast.makeText(ctx, if (on) "Cockpit Auto-Rotate ON" else "Cockpit Auto-Rotate OFF", Toast.LENGTH_SHORT).show()
-            }
             addToggle(
                 effectsCard,
                 "Exhaust Smoke Particles (When Moving)",
@@ -2792,160 +2751,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private var prevDockModeBeforeCockpit: Int = R.id.btnSplit
-
-    private fun openSpeedometerCluster() {
-        if (clusterOverlay != null) return
-        if (activeDockModeId != R.id.btnSpeedometer) {
-            prevDockModeBeforeCockpit = activeDockModeId
-        }
-        if (obdManager == null) {
-            obdManager = ObdTelemetryManager { _ -> }
-        }
-        val ov = SpeedometerClusterOverlay(
-            ctx = this,
-            onConnectObdClick = { showObdDevicePicker() },
-            onCloseClick = { closeSpeedometerCluster() },
-            onCockpitInteract = { if (AppConfig.isDockAutoHide(this)) animateDock(false) }
-        )
-        clusterOverlay = ov
-        activeDockModeId = R.id.btnSpeedometer
-        val mainRow = findViewById<LinearLayout>(R.id.mainRow)
-        val splitRootV = findViewById<View>(R.id.splitRoot)
-        splitRootV.visibility = View.GONE
-        mainRow.addView(ov, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        refreshDockButtonStyles()
-        refreshMiniPlayerVisibility()
-        if (AppConfig.isDockAutoHide(this)) {
-            handler.removeCallbacks(hideDockRunnable)
-            animateDock(false)
-        }
-        handler.removeCallbacks(clusterTicker)
-        handler.post(clusterTicker)
-    }
-
-    private fun closeSpeedometerCluster() {
-        handler.removeCallbacks(clusterTicker)
-        val mainRow = findViewById<LinearLayout>(R.id.mainRow)
-        clusterOverlay?.let { mainRow.removeView(it) }
-        clusterOverlay = null
-        findViewById<View>(R.id.splitRoot)?.visibility = View.VISIBLE
-        if (activeDockModeId == R.id.btnSpeedometer) {
-            activeDockModeId = prevDockModeBeforeCockpit
-        }
-        refreshDockButtonStyles()
-        refreshMiniPlayerVisibility()
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun showObdDevicePicker() {
-        val mgr = obdManager ?: ObdTelemetryManager { _ -> }.also { obdManager = it }
-        val devices = mgr.listPairedDevices()
-        if (devices.isEmpty()) {
-            Toast.makeText(this, "No paired Bluetooth OBD-II devices found. Pair ELM327 in Android Bluetooth Settings first.", Toast.LENGTH_LONG).show()
-            try { startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) {}
-            return
-        }
-        val names = devices.map { "${it.name ?: "Unknown"} (${it.address})" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Select OBD-II Bluetooth Adapter")
-            .setItems(names) { _, which ->
-                mgr.connect(devices[which])
-            }
-            .setNeutralButton("Disconnect") { _, _ -> mgr.disconnect() }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showDock() {
-        animateDock(true)
-        resetDockTimer()
-    }
-
-    private fun resetDockTimer() {
-        handler.removeCallbacks(hideDockRunnable)
-        if (AppConfig.isDockAutoHide(this)) handler.postDelayed(hideDockRunnable, 5000)
-    }
-
-    private fun requestLocationPermissions() {
-        val needed = arrayOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ).filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-        if (needed.isNotEmpty()) ActivityCompat.requestPermissions(this, needed.toTypedArray(), 1001)
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1001 && grantResults.any { it == PackageManager.PERMISSION_GRANTED }) {
-            (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.onLocationPermissionGranted()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun enableImmersiveMode() {
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            )
-    }
-
-    @Suppress("DEPRECATION")
-    private fun enableHighRefreshRate() {
-        try {
-            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display
-            } else {
-                windowManager.defaultDisplay
-            } ?: return
-            val curMode = activeDisplay.mode
-            val modes = activeDisplay.supportedModes ?: return
-            // Pick highest refresh rate matching current physical resolution (120Hz/144Hz on Pad 6, 60Hz on headunit)
-            val bestMode = modes
-                .filter { it.physicalWidth == curMode.physicalWidth && it.physicalHeight == curMode.physicalHeight }
-                .maxByOrNull { it.refreshRate }
-                ?: modes.maxByOrNull { it.refreshRate }
-                ?: return
-            val lp = window.attributes
-            if (lp.preferredDisplayModeId != bestMode.modeId || lp.preferredRefreshRate != bestMode.refreshRate) {
-                lp.preferredDisplayModeId = bestMode.modeId
-                lp.preferredRefreshRate = bestMode.refreshRate
-                window.attributes = lp
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        enableHighRefreshRate()
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            enableImmersiveMode()
-            enableHighRefreshRate()
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        enableImmersiveMode()
-    }
-
     override fun onDestroy() {
         stopActiveVoiceRecognizer()
         headunitSensors?.stop()
         headunitSensors = null
-        obdManager?.disconnect()
-        obdManager = null
-        closeSpeedometerCluster()
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
     }
