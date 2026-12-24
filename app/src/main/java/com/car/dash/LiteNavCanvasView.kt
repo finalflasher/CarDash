@@ -57,6 +57,9 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         private set
     private var isOverviewMode: Boolean = false
     private var is3DPerspective: Boolean = true
+    private var tiltFactor: Float = 0.78f       // 0.0 = flat 2D (0°), 1.0 = max 3D tilt (72°)
+    private var targetTiltFactor: Float = 0.78f
+    private var lastTiltTouchMs: Long = 0L
     private var isTrafficVisible: Boolean = true
     private var userZoomFactor: Float = 1.0f
     private var targetZoomFactor: Float = 1.0f
@@ -69,6 +72,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private var isDragging = false
     private var isRotating = false
     private var lastTwistAngleDeg = 0f
+    private var lastTwoFingerMidY = 0f
+    private var lastTwoFingerSpan = 0f
 
     // Background OSM Vector Roads + Places snapshot (lock-free reads on UI thread)
     @Volatile private var cachedRoads: List<VectorRoad> = emptyList()
@@ -195,6 +200,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     isRotating = true
                     isDragging = false
                     lastTwistAngleDeg = pointerAngleDeg(event)
+                    lastTwoFingerMidY = (event.getY(0) + event.getY(1)) * 0.5f
+                    lastTwoFingerSpan = hypot((event.getX(1) - event.getX(0)).toDouble(), (event.getY(1) - event.getY(0)).toDouble()).toFloat()
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -203,15 +210,35 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     var delta = ang - lastTwistAngleDeg
                     while (delta > 180f) delta -= 360f
                     while (delta < -180f) delta += 360f
-                    if (abs(delta) > 0.35f && abs(delta) < 45f) {
+
+                    val midY = (event.getY(0) + event.getY(1)) * 0.5f
+                    val span = hypot((event.getX(1) - event.getX(0)).toDouble(), (event.getY(1) - event.getY(0)).toDouble()).toFloat()
+                    val dMidY = midY - lastTwoFingerMidY
+                    val dSpan = abs(span - lastTwoFingerSpan)
+
+                    var changed = false
+                    // 2-Finger vertical swipe tilt (swipe UP = deeper 3D tilt, swipe DOWN = flatter 2D)
+                    if (abs(dMidY) > 2.0f && abs(dMidY) > dSpan * 0.85f && abs(delta) < 3.5f) {
+                        isOverviewMode = false
+                        val sensitivity = (height.coerceAtLeast(300) * 0.42f)
+                        tiltFactor = (tiltFactor - dMidY / sensitivity).coerceIn(0f, 1f)
+                        targetTiltFactor = tiltFactor
+                        is3DPerspective = tiltFactor > 0.08f
+                        lastTiltTouchMs = System.currentTimeMillis()
+                        changed = true
+                    }
+                    // 2-Finger twist rotation
+                    if (abs(delta) > 0.45f && abs(delta) < 45f) {
                         isOverviewMode = false
                         setExploring(true)
-                        // Twisting fingers clockwise rotates map clockwise -> decreases heading angle
                         userBearingOffsetDeg = ((userBearingOffsetDeg - delta) % 360f + 360f) % 360f
                         targetBearingOffsetDeg = userBearingOffsetDeg
-                        invalidate()
+                        changed = true
                     }
                     lastTwistAngleDeg = ang
+                    lastTwoFingerMidY = midY
+                    lastTwoFingerSpan = span
+                    if (changed) invalidate()
                 } else if (isDragging && !scaleDetector.isInProgress && event.pointerCount == 1) {
                     val dx = event.x - lastTouchX
                     val dy = event.y - lastTouchY
@@ -219,7 +246,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                         isOverviewMode = false
                         setExploring(true)
                         val pxPerM = currentPxPerMeter().coerceAtLeast(0.002f)
-                        val yScale = if (is3DPerspective) 0.45f else 1.0f
+                        val yScale = (1.0f - tiltFactor * 0.62f).coerceIn(0.36f, 1.0f)
                         val dRightM = -(dx / pxPerM).toDouble()
                         val dForwardM = (dy / (pxPerM * yScale)).toDouble()
                         val effectiveBrg = Math.toRadians(effectiveDisplayBearingDeg().toDouble())
@@ -280,7 +307,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
     fun setPerspective3D(enabled: Boolean) {
         is3DPerspective = enabled
-        if (visibility == VISIBLE) invalidate()
+        targetTiltFactor = if (enabled) 0.78f else 0.0f
+        if (visibility == VISIBLE) postInvalidateOnAnimation()
     }
 
     fun setTrafficVisible(enabled: Boolean) {
@@ -547,7 +575,10 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val dZoom = targetZoomFactor - userZoomFactor
         userZoomFactor += dZoom * 0.24f
 
-        if (abs(dLat) > 1e-6 || abs(dLon) > 1e-6 || abs(dBrg) > 0.35f || abs(dRot) > 0.35f || abs(dZoom) > 0.004f) {
+        val dTilt = targetTiltFactor - tiltFactor
+        tiltFactor += dTilt * 0.24f
+
+        if (abs(dLat) > 1e-6 || abs(dLon) > 1e-6 || abs(dBrg) > 0.35f || abs(dRot) > 0.35f || abs(dZoom) > 0.004f || abs(dTilt) > 0.004f) {
             postInvalidateOnAnimation()
         }
 
@@ -576,12 +607,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         bgPaint.shader = null
 
         val pxPerMeter = currentPxPerMeter()
-        val use3D = is3DPerspective && !isOverviewMode
+        val effTilt = if (isOverviewMode) 0f else tiltFactor.coerceIn(0f, 1f)
         val anchorX = w * 0.5f
         val anchorY = when {
             isOverviewMode || isUserExploring -> h * 0.54f
-            use3D -> h * 0.75f
-            else -> h * 0.66f
+            else -> h * (0.64f + effTilt * 0.13f)
         }
         val effectiveBrg = Math.toRadians(effectiveDisplayBearingDeg().toDouble())
         val cosB = cos(effectiveBrg)
@@ -590,8 +620,10 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val metersPerDegLon = 111320.0 * cos(Math.toRadians(dispLat)).coerceAtLeast(0.2)
         val (camLat, camLon) = currentViewCenter()
 
-        // True projective 3D tilt (strong 60° driving camera pitch with horizon foreshortening)
-        val horizonDist = h * 0.92f
+        // Continuous projective 3D tilt: 0% = flat 2D (0°), 100% = ultra-deep 3D driving view (72°)
+        val horizonDist = h * 0.90f
+        val yComp = 1.0f - effTilt * 0.64f
+        val perspStrength = effTilt * 1.15f
         fun project(lat: Double, lon: Double): Pair<Float, Float> {
             val northM = (lat - camLat) * metersPerDegLat
             val eastM = (lon - camLon) * metersPerDegLon
@@ -599,11 +631,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val rightM = -northM * sinB + eastM * cosB
             val rawX = (rightM * pxPerMeter).toFloat()
             val rawY = (forwardM * pxPerMeter).toFloat()
-            if (!use3D) {
+            if (effTilt < 0.01f) {
                 return (anchorX + rawX) to (anchorY - rawY)
             }
-            val tiltedY = rawY * 0.44f
-            val depthDenom = (1f + (tiltedY / horizonDist) * 0.95f).coerceIn(0.38f, 2.8f)
+            val tiltedY = rawY * yComp
+            val depthDenom = (1f + (tiltedY / horizonDist) * perspStrength).coerceIn(0.35f, 3.0f)
             val perspScale = 1f / depthDenom
             val sx = anchorX + rawX * perspScale
             val sy = anchorY - tiltedY * perspScale
@@ -835,6 +867,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         accentPaint.color = p.onPrimary
         canvas.drawPath(carPath, accentPaint)
         canvas.restore()
+
+        // Live 2-finger tilt angle HUD readout (auto-fades after 1.1s)
+        if (System.currentTimeMillis() - lastTiltTouchMs < 1100L) {
+            val deg = (tiltFactor * 72f).roundToInt()
+            drawMapLabel(canvas, "3D Tilt ${deg}°", w * 0.5f, h - 22f * dp1, 12.5f * dp1, isDark, isHighlight = true, dp1 = dp1)
+            postInvalidateDelayed(180L)
+        }
     }
 
     private fun drawMapLabel(

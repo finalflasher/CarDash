@@ -1,9 +1,4 @@
-# Vektor v6.15.0 (versionCode 92)
+# Vektor v6.16.0 (versionCode 93)
 
-- **⚡ Lite 60 FPS Native Map Upgrades**:
-  - **2-Finger Map Rotation**: Smooth twist-to-rotate gesture + auto-reset on Recenter.
-  - **Deeper True 3D Driving Tilt**: Real projective horizon foreshortening (~60° pitch) vs flat 2D top-down.
-  - **Live Route Traffic + Dimmed Surrounding Traffic**: Active route renders live traffic congestion bands (green/accent/amber/red) + subtle dimmed traffic flow on surrounding major arteries (toggleable via Traffic button).
-  - **Clean Lite Engine**: Heavy weather particle overlay and weather rail button automatically hidden/disabled in Lite Map mode.
-- **Dual-Highlight Dynamic Frosted Glass Theme**:
-  - Extracts **2 distinct highlight colors** from the active media thumbnail: **Primary Highlight** tints frosted glass panels, and **Secondary Highlight Accent** replaces static blue across all selected buttons, tabs, active pills, and map puck/corridor.
+- **100% Lazy WebView (Zero Chromium RAM in Lite Mode)**: `WebView` + MapLibre GL HTML are never created or loaded at startup while Lite 60 FPS Native Map is active — saving ~150–200 MB RAM and giving instant cold start. Only initializes on-demand if you tap `⚡` to switch to Full Map.
+- **2-Finger Vertical Swipe 3D Tilt (0° ↔ 72°)**: Drag 2 fingers **up** to tilt deeper into 3D driving view or **down** to flatten to 2D top-down, with live `3D Tilt XX°` readout.

@@ -459,240 +459,10 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         mapRoot = FrameLayout(ctx)
 
-        // Single Unified OpenFreeMap (MapLibre GL) WebView Engine
-        val dragSlopPx = AppConfig.dp(ctx, 12, false).toFloat()
-        var wvDownX = 0f
-        var wvDownY = 0f
-        webMapView = WebView(ctx).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.databaseEnabled = true
-            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-            settings.loadsImagesAutomatically = true
-            settings.blockNetworkImage = false
-            @Suppress("DEPRECATION")
-            try { settings.setRenderPriority(android.webkit.WebSettings.RenderPriority.HIGH) } catch (_: Exception) {}
-            webViewClient = object : android.webkit.WebViewClient() {
-                private val tileClient = TurboNetwork.playbackClient
-                private val mapDiskCacheDir = java.io.File(ctx.filesDir, "vektor_map_cache").apply { mkdirs() }
-                private val diskWriteExec = java.util.concurrent.Executors.newSingleThreadExecutor()
-                private val bgTilePrefetchExec = java.util.concurrent.Executors.newFixedThreadPool(3)
-                private val inflightTiles = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
-                private val ramTileCache = object : android.util.LruCache<String, ByteArray>(24 * 1024 * 1024) {
-                    override fun sizeOf(key: String, value: ByteArray): Int = value.size
-                }
-                private var diskTrimCounter = 0
-
-                private fun cacheKey(url: String): String {
-                    val md = java.security.MessageDigest.getInstance("SHA-1")
-                    val d = md.digest(url.toByteArray(Charsets.UTF_8))
-                    val sb = StringBuilder(d.size * 2)
-                    for (b in d) sb.append(String.format("%02x", b))
-                    return sb.toString()
-                }
-
-                private fun guessVectorMime(url: String): Pair<String, String?> {
-                    val clean = url.substringBefore("?").lowercase()
-                    return when {
-                        clean.endsWith(".json") || clean.contains("/styles/") -> "application/json" to "UTF-8"
-                        clean.endsWith(".pbf") || clean.endsWith(".mvt") -> "application/x-protobuf" to null
-                        clean.endsWith(".png") -> "image/png" to null
-                        clean.endsWith(".webp") -> "image/webp" to null
-                        clean.endsWith(".jpg") || clean.endsWith(".jpeg") -> "image/jpeg" to null
-                        else -> "application/octet-stream" to null
-                    }
-                }
-
-                private fun scheduleDiskWrite(file: java.io.File, bytes: ByteArray) {
-                    diskWriteExec.execute {
-                        try {
-                            val tmp = java.io.File(mapDiskCacheDir, file.name + ".tmp")
-                            tmp.writeBytes(bytes)
-                            tmp.renameTo(file)
-                            diskTrimCounter++
-                            if (diskTrimCounter % 80 == 0) {
-                                val files = mapDiskCacheDir.listFiles() ?: return@execute
-                                var total = 0L
-                                for (f in files) total += f.length()
-                                val maxBytes = 120L * 1024L * 1024L
-                                if (total > maxBytes) {
-                                    files.sortBy { it.lastModified() }
-                                    for (f in files) {
-                                        if (total <= (96L * 1024L * 1024L)) break
-                                        total -= f.length()
-                                        f.delete()
-                                    }
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                }
-
-                override fun shouldInterceptRequest(
-                    view: WebView?,
-                    request: android.webkit.WebResourceRequest?
-                ): android.webkit.WebResourceResponse? {
-                    val u = request?.url?.toString() ?: return null
-                    if (u.contains("/__vektor_local__/")) {
-                        val assetRel = u.substringAfter("/__vektor_local__/").substringBefore("?")
-                        val mime = when {
-                            assetRel.endsWith(".js") -> "application/javascript"
-                            assetRel.endsWith(".css") -> "text/css"
-                            assetRel.endsWith(".glb") -> "model/gltf-binary"
-                            else -> "application/octet-stream"
-                        }
-                        return try {
-                            val enc = if (assetRel.endsWith(".glb")) null else "UTF-8"
-                            val resp = android.webkit.WebResourceResponse(mime, enc, ctx.assets.open(assetRel))
-                            resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
-                            resp
-                        } catch (_: Exception) { null }
-                    }
-                    // Hyper-fast dual-tier RAM (24 MB) + persistent Disk (120 MB) cache for Ola Maps & OpenFreeMap vector tiles, styles, glyphs & sprites
-                    val isCacheableVector = (u.startsWith("https://tiles.openfreemap.org/") || u.startsWith("https://api.olamaps.io/tiles/"))
-                    if (isCacheableVector && (request?.method == null || request.method.equals("GET", ignoreCase = true))) {
-                        val (mime, enc) = guessVectorMime(u)
-                        val key = cacheKey(u.replace(Regex("([?&])api_key=[^&]*"), "$1"))
-                        val corsHeaders = mapOf(
-                            "Access-Control-Allow-Origin" to "*",
-                            "Cache-Control" to "public, max-age=604800"
-                        )
-                        ramTileCache.get(key)?.let { cached ->
-                            val r = android.webkit.WebResourceResponse(mime, enc, java.io.ByteArrayInputStream(cached))
-                            r.responseHeaders = corsHeaders
-                            return r
-                        }
-                        val diskFile = java.io.File(mapDiskCacheDir, key)
-                        if (diskFile.exists() && diskFile.length() > 16L) {
-                            try {
-                                val bytes = diskFile.readBytes()
-                                if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
-                                diskFile.setLastModified(System.currentTimeMillis())
-                                val r = android.webkit.WebResourceResponse(mime, enc, java.io.ByteArrayInputStream(bytes))
-                                r.responseHeaders = corsHeaders
-                                return r
-                            } catch (_: Exception) {}
-                        }
-                        // ZERO IO-thread stall: on cold cache miss, let Chromium's multi-socket C++ stack fetch in parallel
-                        // while our background pool silently warms RAM + Disk for <1ms instant loads next time!
-                        if (AppConfig.isNetworkOnline(ctx) && inflightTiles.add(key)) {
-                            bgTilePrefetchExec.execute {
-                                try {
-                                    val req = okhttp3.Request.Builder()
-                                        .url(u)
-                                        .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
-                                        .build()
-                                    val resp = tileClient.newCall(req).execute()
-                                    if (resp.isSuccessful) {
-                                        val bytes = resp.body?.bytes()
-                                        resp.close()
-                                        if (bytes != null && bytes.isNotEmpty()) {
-                                            if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
-                                            scheduleDiskWrite(diskFile, bytes)
-                                        }
-                                    } else {
-                                        resp.close()
-                                    }
-                                } catch (_: Exception) {
-                                } finally {
-                                    inflightTiles.remove(key)
-                                }
-                            }
-                        }
-                    }
-                    val m = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
-                    if (m != null) {
-                        val z = m.groupValues[1].toIntOrNull() ?: return null
-                        val x = m.groupValues[2].toIntOrNull() ?: return null
-                        val y = m.groupValues[3].toIntOrNull() ?: return null
-                        val f = OfflineMapManager.tileFile(ctx, z, x, y)
-                        if (f.exists() && f.length() > 512L) {
-                            return try {
-                                android.webkit.WebResourceResponse("image/png", null, java.io.FileInputStream(f))
-                            } catch (_: Exception) { null }
-                        }
-                        if (!AppConfig.isNetworkOnline(ctx)) {
-                            val emptyPng = android.util.Base64.decode(
-                                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
-                                android.util.Base64.DEFAULT
-                            )
-                            return android.webkit.WebResourceResponse("image/png", null, java.io.ByteArrayInputStream(emptyPng))
-                        }
-                        // Fetch OSM tile with compliant identifying User-Agent so OSM never blocks Android WebView with 403!
-                        try {
-                            val req = okhttp3.Request.Builder()
-                                .url(u)
-                                .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
-                                .build()
-                            val resp = tileClient.newCall(req).execute()
-                            if (resp.isSuccessful) {
-                                val bytes = resp.body?.bytes()
-                                resp.close()
-                                if (bytes != null && bytes.size > 200) {
-                                    return android.webkit.WebResourceResponse("image/png", null, java.io.ByteArrayInputStream(bytes))
-                                }
-                            } else {
-                                resp.close()
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    return super.shouldInterceptRequest(view, request)
-                }
-            }
-            addJavascriptInterface(object {
-                @JavascriptInterface
-                fun onZeroWebGlActivated(active: Boolean) {
-                    activity?.runOnUiThread {
-                        if (!isAdded) return@runOnUiThread
-                        usingZeroWebGlEngine = active
-                    }
-                }
-
-                @JavascriptInterface
-                fun getI20GlbBase64(): String {
-                    return cachedI20GlbBase64 ?: try {
-                        ctx.assets.open("cars/i20.glb").use {
-                            Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)
-                        }.also { cachedI20GlbBase64 = it }
-                    } catch (_: Exception) { "" }
-                }
-
-                @JavascriptInterface
-                fun onCarTapped() {
-                    activity?.runOnUiThread {
-                        if (isAdded) (activity as? MainActivity)?.showQuickCarPicker()
-                    }
-                }
-            }, "VektorMapBridge")
-            setOnTouchListener { _, ev ->
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        wvDownX = ev.x
-                        wvDownY = ev.y
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        if (abs(ev.x - wvDownX) > dragSlopPx || abs(ev.y - wvDownY) > dragSlopPx) {
-                            userExploringMap = true
-                            autoRelockHandler.removeCallbacks(clearExploreRunnable)
-                        }
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (userExploringMap && !isOverviewMode && !isPickingOfflineArea && !isPickingOriginPin) {
-                            autoRelockHandler.removeCallbacks(clearExploreRunnable)
-                            autoRelockHandler.postDelayed(clearExploreRunnable, 3500L)
-                        }
-                    }
-                }
-                false
-            }
-        }
         val startLite = AppConfig.isLiteNavMapEnabled(ctx)
-        if (startLite) {
-            webMapView?.visibility = View.GONE
-            webMapView?.onPause()
+        if (!startLite) {
+            ensureWebMapInitialized(ctx)
         }
-        mapRoot.addView(webMapView, FrameLayout.LayoutParams(-1, -1))
         liteNavView = LiteNavCanvasView(ctx).apply {
             visibility = if (startLite) View.VISIBLE else View.GONE
             setPerspective3D(!AppConfig.isMapPerformanceMode(ctx))
@@ -758,7 +528,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             })
         }
         mapRoot.addView(pinPickerOverlay, FrameLayout.LayoutParams(-1, -1))
-        loadOpenFreeMapHtml(webMapView!!)
+        // WebView HTML is lazy-loaded inside ensureWebMapInitialized() only when Full Map mode is active
 
         // Top Search Bar (zero-elevation for 60fps Android 9 HWUI compositing over WebView)
         searchBar = LinearLayout(ctx).apply {
@@ -1509,6 +1279,242 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     // ==================== CAMERA PRESETS & PERFORMANCE MODE (2D / 3D) ====================
 
+    private fun ensureWebMapInitialized(ctx: Context): WebView {
+        webMapView?.let { return it }
+        // Single Unified OpenFreeMap (MapLibre GL) WebView Engine
+        val dragSlopPx = AppConfig.dp(ctx, 12, false).toFloat()
+        var wvDownX = 0f
+        var wvDownY = 0f
+        webMapView = WebView(ctx).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+            settings.loadsImagesAutomatically = true
+            settings.blockNetworkImage = false
+            @Suppress("DEPRECATION")
+            try { settings.setRenderPriority(android.webkit.WebSettings.RenderPriority.HIGH) } catch (_: Exception) {}
+            webViewClient = object : android.webkit.WebViewClient() {
+                private val tileClient = TurboNetwork.playbackClient
+                private val mapDiskCacheDir = java.io.File(ctx.filesDir, "vektor_map_cache").apply { mkdirs() }
+                private val diskWriteExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+                private val bgTilePrefetchExec = java.util.concurrent.Executors.newFixedThreadPool(3)
+                private val inflightTiles = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+                private val ramTileCache = object : android.util.LruCache<String, ByteArray>(24 * 1024 * 1024) {
+                    override fun sizeOf(key: String, value: ByteArray): Int = value.size
+                }
+                private var diskTrimCounter = 0
+
+                private fun cacheKey(url: String): String {
+                    val md = java.security.MessageDigest.getInstance("SHA-1")
+                    val d = md.digest(url.toByteArray(Charsets.UTF_8))
+                    val sb = StringBuilder(d.size * 2)
+                    for (b in d) sb.append(String.format("%02x", b))
+                    return sb.toString()
+                }
+
+                private fun guessVectorMime(url: String): Pair<String, String?> {
+                    val clean = url.substringBefore("?").lowercase()
+                    return when {
+                        clean.endsWith(".json") || clean.contains("/styles/") -> "application/json" to "UTF-8"
+                        clean.endsWith(".pbf") || clean.endsWith(".mvt") -> "application/x-protobuf" to null
+                        clean.endsWith(".png") -> "image/png" to null
+                        clean.endsWith(".webp") -> "image/webp" to null
+                        clean.endsWith(".jpg") || clean.endsWith(".jpeg") -> "image/jpeg" to null
+                        else -> "application/octet-stream" to null
+                    }
+                }
+
+                private fun scheduleDiskWrite(file: java.io.File, bytes: ByteArray) {
+                    diskWriteExec.execute {
+                        try {
+                            val tmp = java.io.File(mapDiskCacheDir, file.name + ".tmp")
+                            tmp.writeBytes(bytes)
+                            tmp.renameTo(file)
+                            diskTrimCounter++
+                            if (diskTrimCounter % 80 == 0) {
+                                val files = mapDiskCacheDir.listFiles() ?: return@execute
+                                var total = 0L
+                                for (f in files) total += f.length()
+                                val maxBytes = 120L * 1024L * 1024L
+                                if (total > maxBytes) {
+                                    files.sortBy { it.lastModified() }
+                                    for (f in files) {
+                                        if (total <= (96L * 1024L * 1024L)) break
+                                        total -= f.length()
+                                        f.delete()
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    val u = request?.url?.toString() ?: return null
+                    if (u.contains("/__vektor_local__/")) {
+                        val assetRel = u.substringAfter("/__vektor_local__/").substringBefore("?")
+                        val mime = when {
+                            assetRel.endsWith(".js") -> "application/javascript"
+                            assetRel.endsWith(".css") -> "text/css"
+                            assetRel.endsWith(".glb") -> "model/gltf-binary"
+                            else -> "application/octet-stream"
+                        }
+                        return try {
+                            val enc = if (assetRel.endsWith(".glb")) null else "UTF-8"
+                            val resp = android.webkit.WebResourceResponse(mime, enc, ctx.assets.open(assetRel))
+                            resp.responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+                            resp
+                        } catch (_: Exception) { null }
+                    }
+                    // Hyper-fast dual-tier RAM (24 MB) + persistent Disk (120 MB) cache for Ola Maps & OpenFreeMap vector tiles, styles, glyphs & sprites
+                    val isCacheableVector = (u.startsWith("https://tiles.openfreemap.org/") || u.startsWith("https://api.olamaps.io/tiles/"))
+                    if (isCacheableVector && (request?.method == null || request.method.equals("GET", ignoreCase = true))) {
+                        val (mime, enc) = guessVectorMime(u)
+                        val key = cacheKey(u.replace(Regex("([?&])api_key=[^&]*"), "$1"))
+                        val corsHeaders = mapOf(
+                            "Access-Control-Allow-Origin" to "*",
+                            "Cache-Control" to "public, max-age=604800"
+                        )
+                        ramTileCache.get(key)?.let { cached ->
+                            val r = android.webkit.WebResourceResponse(mime, enc, java.io.ByteArrayInputStream(cached))
+                            r.responseHeaders = corsHeaders
+                            return r
+                        }
+                        val diskFile = java.io.File(mapDiskCacheDir, key)
+                        if (diskFile.exists() && diskFile.length() > 16L) {
+                            try {
+                                val bytes = diskFile.readBytes()
+                                if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
+                                diskFile.setLastModified(System.currentTimeMillis())
+                                val r = android.webkit.WebResourceResponse(mime, enc, java.io.ByteArrayInputStream(bytes))
+                                r.responseHeaders = corsHeaders
+                                return r
+                            } catch (_: Exception) {}
+                        }
+                        // ZERO IO-thread stall: on cold cache miss, let Chromium's multi-socket C++ stack fetch in parallel
+                        // while our background pool silently warms RAM + Disk for <1ms instant loads next time!
+                        if (AppConfig.isNetworkOnline(ctx) && inflightTiles.add(key)) {
+                            bgTilePrefetchExec.execute {
+                                try {
+                                    val req = okhttp3.Request.Builder()
+                                        .url(u)
+                                        .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                                        .build()
+                                    val resp = tileClient.newCall(req).execute()
+                                    if (resp.isSuccessful) {
+                                        val bytes = resp.body?.bytes()
+                                        resp.close()
+                                        if (bytes != null && bytes.isNotEmpty()) {
+                                            if (bytes.size <= 2 * 1024 * 1024) ramTileCache.put(key, bytes)
+                                            scheduleDiskWrite(diskFile, bytes)
+                                        }
+                                    } else {
+                                        resp.close()
+                                    }
+                                } catch (_: Exception) {
+                                } finally {
+                                    inflightTiles.remove(key)
+                                }
+                            }
+                        }
+                    }
+                    val m = Regex("tile\\.openstreetmap\\.(?:org|de)/(\\d+)/(\\d+)/(\\d+)\\.png").find(u)
+                    if (m != null) {
+                        val z = m.groupValues[1].toIntOrNull() ?: return null
+                        val x = m.groupValues[2].toIntOrNull() ?: return null
+                        val y = m.groupValues[3].toIntOrNull() ?: return null
+                        val f = OfflineMapManager.tileFile(ctx, z, x, y)
+                        if (f.exists() && f.length() > 512L) {
+                            return try {
+                                android.webkit.WebResourceResponse("image/png", null, java.io.FileInputStream(f))
+                            } catch (_: Exception) { null }
+                        }
+                        if (!AppConfig.isNetworkOnline(ctx)) {
+                            val emptyPng = android.util.Base64.decode(
+                                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+                                android.util.Base64.DEFAULT
+                            )
+                            return android.webkit.WebResourceResponse("image/png", null, java.io.ByteArrayInputStream(emptyPng))
+                        }
+                        // Fetch OSM tile with compliant identifying User-Agent so OSM never blocks Android WebView with 403!
+                        try {
+                            val req = okhttp3.Request.Builder()
+                                .url(u)
+                                .header("User-Agent", "VektorCarDash/${AppConfig.APP_VERSION} (com.car.dash)")
+                                .build()
+                            val resp = tileClient.newCall(req).execute()
+                            if (resp.isSuccessful) {
+                                val bytes = resp.body?.bytes()
+                                resp.close()
+                                if (bytes != null && bytes.size > 200) {
+                                    return android.webkit.WebResourceResponse("image/png", null, java.io.ByteArrayInputStream(bytes))
+                                }
+                            } else {
+                                resp.close()
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+            }
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun onZeroWebGlActivated(active: Boolean) {
+                    activity?.runOnUiThread {
+                        if (!isAdded) return@runOnUiThread
+                        usingZeroWebGlEngine = active
+                    }
+                }
+
+                @JavascriptInterface
+                fun getI20GlbBase64(): String {
+                    return cachedI20GlbBase64 ?: try {
+                        ctx.assets.open("cars/i20.glb").use {
+                            Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)
+                        }.also { cachedI20GlbBase64 = it }
+                    } catch (_: Exception) { "" }
+                }
+
+                @JavascriptInterface
+                fun onCarTapped() {
+                    activity?.runOnUiThread {
+                        if (isAdded) (activity as? MainActivity)?.showQuickCarPicker()
+                    }
+                }
+            }, "VektorMapBridge")
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        wvDownX = ev.x
+                        wvDownY = ev.y
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (abs(ev.x - wvDownX) > dragSlopPx || abs(ev.y - wvDownY) > dragSlopPx) {
+                            userExploringMap = true
+                            autoRelockHandler.removeCallbacks(clearExploreRunnable)
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (userExploringMap && !isOverviewMode && !isPickingOfflineArea && !isPickingOriginPin) {
+                            autoRelockHandler.removeCallbacks(clearExploreRunnable)
+                            autoRelockHandler.postDelayed(clearExploreRunnable, 3500L)
+                        }
+                    }
+                }
+                false
+            }
+        }
+        val wv = webMapView!!
+        mapRoot.addView(wv, 0, FrameLayout.LayoutParams(-1, -1))
+        loadOpenFreeMapHtml(wv)
+        return wv
+    }
+
     fun applyMapRenderMode() {
         if (!isAdded) return
         val lite = AppConfig.isLiteNavMapEnabled(requireContext())
@@ -1523,8 +1529,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 liteNavView?.updateRoute(r.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, r.destPoint.latitude to r.destPoint.longitude, r.destName)
             }
         } else {
-            webMapView?.visibility = View.VISIBLE
-            webMapView?.onResume()
+            val wv = ensureWebMapInitialized(requireContext())
+            wv.visibility = View.VISIBLE
+            wv.onResume()
         }
         updateLiteNavChipStyle()
         applyRightRailSimpleVisibility()
