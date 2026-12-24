@@ -1309,6 +1309,7 @@ class MainActivity : AppCompatActivity() {
                     setOnClickListener {
                         AppConfig.setNavApiProvider(ctx, id)
                         applyGlobalAppearance(rebuildSettings = true)
+                        mapFragment()?.onNavProviderChanged(label)
                     }
                 }
                 provRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = if (idx < 2) 6 else 0 })

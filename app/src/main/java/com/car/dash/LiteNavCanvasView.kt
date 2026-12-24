@@ -8,6 +8,12 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import org.json.JSONObject
 import java.io.File
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -397,7 +403,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val spanNorthM = ((maxLat - minLat) * metersPerDegLat).coerceAtLeast(250.0)
         val spanEastM = ((maxLon - minLon) * metersPerDegLon).coerceAtLeast(250.0)
 
-        val topInset = 0.16f
+        val topInset = 0.24f
         val availW = width * 0.72f
         val availH = height * (1f - topInset - overviewBottomInsetFraction).coerceAtLeast(0.28f)
         val neededPxPerM = min(availW / spanEastM.toFloat(), availH / spanNorthM.toFloat())
@@ -412,6 +418,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         userZoomFactor = (neededPxPerM / basePxPerM).coerceIn(0.008f, 3.0f)
         targetZoomFactor = userZoomFactor
         invalidate()
+        maybeFetchNearbyVectors()
     }
 
     fun exitOverview() {
@@ -422,6 +429,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         targetBearingOffsetDeg = 0f
         targetZoomFactor = 2.25f
         postInvalidateOnAnimation()
+        maybeFetchNearbyVectors()
     }
 
     fun updateCarState(lat: Double, lon: Double, bearingDeg: Float, speedKmh: Float) {
@@ -479,10 +487,10 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
     private fun basePxPerMeter(): Float {
         val baseMpp = when {
-            curSpeedKmh > 80f -> 3.6f
-            curSpeedKmh > 50f -> 2.4f
-            curSpeedKmh > 25f -> 1.6f
-            else -> 1.15f
+            curSpeedKmh > 80f -> 2.40f
+            curSpeedKmh > 50f -> 1.65f
+            curSpeedKmh > 25f -> 1.10f
+            else -> 0.78f
         }
         return (1f / baseMpp) * (ctx.resources.displayMetrics.density / 1.5f).coerceIn(0.75f, 1.8f)
     }
@@ -497,34 +505,111 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         return cLat to cLon
     }
 
+    private val vectorZoneCache = object : LinkedHashMap<String, Pair<List<VectorRoad>, List<VectorPlace>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<List<VectorRoad>, List<VectorPlace>>>?): Boolean = size > 12
+    }
+    @Volatile private var lastFetchZoomBucket: Int = -1
+
+    private val offlineRegionalCities = listOf(
+        VectorPlace("New Delhi", 28.6139, 77.2090, 2),
+        VectorPlace("Ghaziabad", 28.6692, 77.4538, 2),
+        VectorPlace("Noida", 28.5355, 77.3910, 2),
+        VectorPlace("Greater Noida", 28.4744, 77.5040, 2),
+        VectorPlace("Meerut", 28.9845, 77.7064, 2),
+        VectorPlace("Modinagar", 28.8315, 77.5810, 2),
+        VectorPlace("Muradnagar", 28.7824, 77.5046, 1),
+        VectorPlace("Hapur", 28.7306, 77.7759, 2),
+        VectorPlace("Indirapuram", 28.6415, 77.3714, 1),
+        VectorPlace("Vaishali", 28.6490, 77.3413, 1),
+        VectorPlace("Crossings Republik", 28.6304, 77.4342, 1),
+        VectorPlace("Raj Nagar Ext", 28.7041, 77.4280, 1),
+        VectorPlace("Gaur City", 28.6064, 77.4295, 1),
+        VectorPlace("Pilkhuwa", 28.7118, 77.6540, 1),
+        VectorPlace("Partapur", 28.9182, 77.6485, 1),
+        VectorPlace("Gurugram", 28.4595, 77.0266, 2),
+        VectorPlace("Faridabad", 28.4089, 77.3178, 2),
+        VectorPlace("Sonipat", 28.9931, 77.0151, 2),
+        VectorPlace("Panipat", 29.3909, 76.9635, 2),
+        VectorPlace("Bulandshahr", 28.4070, 77.8498, 2),
+        VectorPlace("Muzaffarnagar", 29.4727, 77.7085, 2),
+        VectorPlace("Roorkee", 29.8543, 77.8880, 2),
+        VectorPlace("Haridwar", 29.9457, 78.1642, 2),
+        VectorPlace("Dehradun", 30.3165, 78.0322, 2),
+        VectorPlace("Mathura", 27.4924, 77.6737, 2),
+        VectorPlace("Agra", 27.1767, 78.0081, 2),
+        VectorPlace("Aligarh", 27.8974, 78.0880, 2),
+        VectorPlace("Jaipur", 26.9124, 75.7873, 2),
+        VectorPlace("Chandigarh", 30.7333, 76.7794, 2)
+    )
+
+    private fun currentZoomBucket(): Int {
+        val ppm = currentPxPerMeter()
+        return when {
+            isOverviewMode || ppm < 0.12f -> 2 // Wide / Overview (cities + highways)
+            ppm < 0.42f -> 1                   // Far / Zoom Out (arterials + suburbs)
+            else -> 0                          // Street / Driving (all local roads + colonies)
+        }
+    }
+
+    private fun zoneKey(lat: Double, lon: Double, bucket: Int): String {
+        val step = when (bucket) {
+            2 -> 0.18
+            1 -> 0.045
+            else -> 0.015
+        }
+        return "${bucket}_${(lat / step).roundToInt()}_${(lon / step).roundToInt()}"
+    }
+
     private fun maybeFetchNearbyVectors() {
         if (!diskCacheLoaded) loadDiskVectorCacheAsync()
         if (visibility != VISIBLE) return
         val (cLat, cLon) = currentViewCenter()
+        val bucket = currentZoomBucket()
+        val key = zoneKey(cLat, cLon, bucket)
+
+        // Instant 0ms restore from multi-zone RAM cache when toggling Overview <-> Car!
+        synchronized(vectorZoneCache) {
+            vectorZoneCache[key]?.let { (r, pl) ->
+                if (lastFetchZoomBucket != bucket || cachedRoads.isEmpty()) {
+                    cachedRoads = r
+                    cachedPlaces = pl
+                    lastFetchLat = cLat
+                    lastFetchLon = cLon
+                    lastFetchZoomBucket = bucket
+                    postInvalidate()
+                }
+                return
+            }
+        }
+
         val now = System.currentTimeMillis()
         if (isFetchingVectors) return
         val movedM = if (lastFetchLat.isNaN()) Double.MAX_VALUE else approxDistM(lastFetchLat, lastFetchLon, cLat, cLon)
         val stale = (now - lastFetchMs) > 120_000L
-        if (movedM < 700.0 && !stale && cachedRoads.isNotEmpty()) return
-        if (now - lastFetchMs < 5_000L) return
+        val bucketChanged = bucket != lastFetchZoomBucket
+        val moveThresh = when (bucket) { 2 -> 8000.0; 1 -> 2200.0; else -> 700.0 }
+        if (!bucketChanged && movedM < moveThresh && !stale && cachedRoads.isNotEmpty()) return
+        if (!bucketChanged && now - lastFetchMs < 4_000L) return
 
         isFetchingVectors = true
         lastFetchMs = now
         vectorExec.execute {
             try {
-                val (roads, places) = fetchOverpassVectors(cLat, cLon)
+                val (roads, places) = fetchOverpassVectors(cLat, cLon, bucket)
                 if (roads.isNotEmpty() || places.isNotEmpty()) {
+                    synchronized(vectorZoneCache) { vectorZoneCache[key] = roads to places }
                     cachedRoads = roads
                     cachedPlaces = places
                     lastFetchLat = cLat
                     lastFetchLon = cLon
+                    lastFetchZoomBucket = bucket
                     postInvalidate()
                 } else if (cachedRoads.isEmpty()) {
-                    postDelayed({ maybeFetchNearbyVectors() }, 6500L)
+                    postDelayed({ maybeFetchNearbyVectors() }, 5500L)
                 }
             } catch (_: Exception) {
                 if (cachedRoads.isEmpty()) {
-                    postDelayed({ maybeFetchNearbyVectors() }, 6500L)
+                    postDelayed({ maybeFetchNearbyVectors() }, 5500L)
                 }
             } finally {
                 isFetchingVectors = false
@@ -532,49 +617,81 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         }
     }
 
-    private fun fetchOverpassVectors(lat: Double, lon: Double): Pair<List<VectorRoad>, List<VectorPlace>> {
-        val radiusM = 1600
-        val query = """
-            [out:json][timeout:10];
-            (
-              way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified)$"](around:$radiusM,$lat,$lon);
-              node["place"~"^(city|town|suburb|neighbourhood|locality|quarter)$"](around:3500,$lat,$lon);
-              node["amenity"~"^(hospital|fuel)$"](around:$radiusM,$lat,$lon);
-              node["railway"="station"](around:2500,$lat,$lon);
-            );
-            out geom 420;
-        """.trimIndent()
-        val body = "data=" + URLEncoder.encode(query, "UTF-8")
+    private fun fetchOverpassVectors(lat: Double, lon: Double, zoomBucket: Int): Pair<List<VectorRoad>, List<VectorPlace>> {
+        val query = when (zoomBucket) {
+            2 -> """
+                [out:json][timeout:8];
+                (
+                  way["highway"~"^(motorway|trunk|primary)$"](around:22000,$lat,$lon);
+                  node["place"~"^(city|town|suburb)$"](around:35000,$lat,$lon);
+                );
+                out geom 260;
+            """.trimIndent()
+            1 -> """
+                [out:json][timeout:8];
+                (
+                  way["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"](around:6000,$lat,$lon);
+                  node["place"~"^(city|town|suburb|neighbourhood|locality|quarter)$"](around:10000,$lat,$lon);
+                );
+                out geom 320;
+            """.trimIndent()
+            else -> """
+                [out:json][timeout:8];
+                (
+                  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified)$"](around:1800,$lat,$lon);
+                  node["place"~"^(city|town|suburb|neighbourhood|locality|quarter)$"](around:4000,$lat,$lon);
+                  node["amenity"~"^(hospital|fuel)$"](around:1800,$lat,$lon);
+                  node["railway"="station"](around:3000,$lat,$lon);
+                );
+                out geom 380;
+            """.trimIndent()
+        }
+        val bodyStr = "data=" + URLEncoder.encode(query, "UTF-8")
+        val mediaType = "application/x-www-form-urlencoded; charset=utf-8".toMediaType()
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
             "https://overpass.kumi.systems/api/interpreter",
             "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
             "https://overpass.private.coffee/api/interpreter"
         )
-        var jsonStr: String? = null
+        // Race all 4 Overpass mirrors in parallel via TurboNetwork (bundled Android 9 ISRG Root SSL!)
+        val winner = AtomicReference<String?>(null)
+        val latch = CountDownLatch(1)
+        val calls = ArrayList<okhttp3.Call>(endpoints.size)
         for (ep in endpoints) {
-            try {
-                val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 5000
-                    readTimeout = 8500
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                    setRequestProperty("User-Agent", "VektorCarDash/6.15")
+            val req = Request.Builder()
+                .url(ep)
+                .post(bodyStr.toRequestBody(mediaType))
+                .header("User-Agent", "VektorCarDash/10.4")
+                .build()
+            val call = TurboNetwork.backgroundClient.newCall(req)
+            calls.add(call)
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    response.use { resp ->
+                        if (resp.isSuccessful) {
+                            val txt = resp.body?.string()
+                            if (!txt.isNullOrBlank() && txt.contains("\"elements\"")) {
+                                if (winner.compareAndSet(null, txt)) {
+                                    latch.countDown()
+                                }
+                            }
+                        }
+                    }
                 }
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode in 200..299) {
-                    jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
-                    conn.disconnect()
-                    break
-                }
-                conn.disconnect()
-            } catch (_: Exception) {
-            }
+            })
         }
+        try {
+            latch.await(7500L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {}
+        for (c in calls) {
+            try { c.cancel() } catch (_: Exception) {}
+        }
+        val jsonStr = winner.get()
         if (jsonStr.isNullOrBlank()) return emptyList<VectorRoad>() to emptyList()
         val parsed = parseOverpassJson(jsonStr)
-        if (parsed.first.isNotEmpty()) {
+        if (zoomBucket == 0 && parsed.first.isNotEmpty()) {
             try {
                 File(ctx.cacheDir, "lite_roads_cache.json").writeText(jsonStr, Charsets.UTF_8)
             } catch (_: Exception) {}
@@ -895,6 +1012,19 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         }
 
         // 5. Nearby Places / Colonies / Landmarks + Non-Overlapping Street Names
+        // Always show major offline regional cities/towns when zoomed out or in Overview (0ms Frame-1 labels!)
+        if (isOverviewMode || pxPerMeter < 0.35f) {
+            for (city in offlineRegionalCities) {
+                val (cx, cy) = project(city.lat, city.lon)
+                if (cx < 20f || cx > w - 20f || cy < 20f || cy > h - 20f) continue
+                val cSz = if (city.kind >= 2) 12.5f * dp1 else 11f * dp1
+                if (drawMapLabel(canvas, city.name, cx, cy, cSz, isDark, isHighlight = city.kind >= 2, dp1 = dp1)) {
+                    accentPaint.style = Paint.Style.FILL
+                    accentPaint.color = if (isDark) 0xCC94A3B8.toInt() else 0xCC475569.toInt()
+                    canvas.drawCircle(cx, cy + 7f * dp1, 2.6f * dp1, accentPaint)
+                }
+            }
+        }
         val places = cachedPlaces
         for (pl in places) {
             val (px, py) = project(pl.lat, pl.lon)

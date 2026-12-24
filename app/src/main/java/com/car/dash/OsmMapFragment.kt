@@ -1692,10 +1692,6 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun updateTelemetryBarVisibility() {
         if (!isAdded || !::telemetryBar.isInitialized) return
-        if (AppConfig.isCarPlaySimpleMap(requireContext())) {
-            telemetryBar.isVisible = false
-            return
-        }
         val showTrip = ::tripMeterPill.isInitialized && tripMeterPill.isVisible
         val showCng = ::cngRangePill.isInitialized && cngRangePill.isVisible
         val showObd = ::obdPill.isInitialized && obdPill.isVisible
@@ -2523,6 +2519,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
             }
         }
+
+    fun onNavProviderChanged(providerLabel: String) {
+        if (!isAdded) return
+        Toast.makeText(requireContext(), "Routing Engine: $providerLabel", Toast.LENGTH_SHORT).show()
+        val r = pendingRoute
+        if (r != null) {
+            previewRouteToPoint(r.destPt, r.destName, r.destSubtitle, autoResumeNav = isNavigating)
+        }
+    }
 
     private fun refreshActiveRouteTrafficOverlay(route: ActiveRouteData) {
         routeTrafficJob?.cancel()
