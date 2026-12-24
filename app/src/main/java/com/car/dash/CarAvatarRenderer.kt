@@ -57,7 +57,7 @@ class Car3DPreviewView(ctx: Context) : FrameLayout(ctx) {
         private val sprites3D: Array<Bitmap?> by lazy {
             Array(12) { idx ->
                 try {
-                    context.assets.open("cars/i20_3d_${idx}.png").use { BitmapFactory.decodeStream(it) }
+                    context.assets.open("cars/i20_3d_low_${idx}.png").use { BitmapFactory.decodeStream(it) }
                 } catch (_: Exception) {
                     null
                 }

@@ -84,6 +84,14 @@ class MainActivity : AppCompatActivity() {
     private var isRefreshingSettingsUi: Boolean = false
     private var activeSettingsScrollView: ScrollView? = null
     private lateinit var divider: View
+    private lateinit var dividerHandle: View
+    private var dividerWidthAnim: ValueAnimator? = null
+    private var dividerTouchHandler: ((MotionEvent) -> Unit)? = null
+    private var dividerTouchCaptured = false
+    private val divLocBuf = IntArray(2)
+    private var edgeSwipeTracking = false
+    private var edgeDownX = 0f
+    private var edgeDownY = 0f
     private lateinit var leftDock: View
     private lateinit var dockContent: LinearLayout
     private lateinit var dockClock: TextClock
@@ -186,6 +194,7 @@ class MainActivity : AppCompatActivity() {
         panelB = findViewById(R.id.panelB)
         settingsPanelHost = findViewById(R.id.settingsPanelHost)
         divider = findViewById(R.id.splitDivider)
+        dividerHandle = findViewById(R.id.dividerHandle)
         leftDock = findViewById(R.id.leftDock)
         dockContent = findViewById(R.id.dockContent)
         dockClock = findViewById(R.id.dockClock)
@@ -348,7 +357,7 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
         })
-        divider.setOnTouchListener { _, ev ->
+        val handleDividerEvent: (MotionEvent) -> Unit = { ev ->
             dividerGesture.onTouchEvent(ev)
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -356,6 +365,7 @@ class MainActivity : AppCompatActivity() {
                     dividerMoved = false
                     dividerDoubleTapped = false
                     splitRoot.getLocationOnScreen(splitLocBuf)
+                    animateDividerExpanded(true)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (!dividerDoubleTapped && splitRoot.width > 0) {
@@ -377,7 +387,6 @@ class MainActivity : AppCompatActivity() {
                                     applySplitState(deferHeavyRefresh = true)
                                 }
                             } else {
-                                // Lightweight placeholder guide: move only divider bar during drag, zero panel re-layout until finger lifts!
                                 val curCenterX = divider.left + divider.width * 0.5f
                                 divider.translationX = relX - curCenterX
                                 divider.alpha = 0.95f
@@ -388,6 +397,7 @@ class MainActivity : AppCompatActivity() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     divider.translationX = 0f
                     divider.alpha = 1f
+                    animateDividerExpanded(false)
                     if (dividerMoved) {
                         applySplitState(deferHeavyRefresh = false)
                         (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.setPanelResizing(false)
@@ -396,6 +406,10 @@ class MainActivity : AppCompatActivity() {
                     dividerMoved = false
                 }
             }
+        }
+        dividerTouchHandler = handleDividerEvent
+        divider.setOnTouchListener { _, ev ->
+            handleDividerEvent(ev)
             true
         }
 
@@ -468,18 +482,17 @@ class MainActivity : AppCompatActivity() {
         (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.setLeftDockHidden(!open)
         dockAnimator?.cancel()
 
-        val targetWidth = if (open) AppConfig.dp(this, AppConfig.getDockWidthDp(this), false) else 0
-        val targetMargin = if (open) AppConfig.dp(this, 8, false) else 0
+        val targetWidth = if (open) AppConfig.dp(this, 68, true) else 0
+        val targetMargin = if (open) AppConfig.dp(this, 6, false) else 0
         val lp = leftDock.layoutParams as LinearLayout.LayoutParams
         val startWidth = lp.width.coerceAtLeast(0)
 
-        if (open) edgePill.isVisible = false
+        edgePill.isVisible = false
 
         if (!AppConfig.isSmoothAnimations(this)) {
             lp.width = targetWidth
             lp.marginEnd = targetMargin
             leftDock.layoutParams = lp
-            edgePill.isVisible = !open
             return
         }
 
@@ -492,7 +505,6 @@ class MainActivity : AppCompatActivity() {
                 lp.width = w
                 lp.marginEnd = if (w > 0) targetMargin else 0
                 leftDock.layoutParams = lp
-                if (w == 0 && !open) edgePill.isVisible = true
             }
             addListener(object : AnimatorListenerAdapter() {
                 private fun finish() {
@@ -550,7 +562,84 @@ class MainActivity : AppCompatActivity() {
             ?.onMediaSplitWidthChanged(mediaPct, isSplit)
     }
 
+    private fun animateDividerExpanded(expanded: Boolean) {
+        if (!::divider.isInitialized || !::dividerHandle.isInitialized) return
+        val p = AppConfig.getPalette(this)
+        val lp = divider.layoutParams as LinearLayout.LayoutParams
+        val targetW = AppConfig.dp(this, if (expanded) 22 else 6, false)
+        dividerWidthAnim?.cancel()
+        dividerWidthAnim = ValueAnimator.ofInt(lp.width, targetW).apply {
+            duration = if (expanded) 130L else 220L
+            interpolator = FastOutSlowInInterpolator()
+            addUpdateListener { a ->
+                lp.width = a.animatedValue as Int
+                divider.layoutParams = lp
+            }
+            start()
+        }
+        val hLp = dividerHandle.layoutParams
+        hLp.width = AppConfig.dp(this, if (expanded) 5 else 3, false)
+        hLp.height = AppConfig.dp(this, if (expanded) 76 else 44, false)
+        dividerHandle.layoutParams = hLp
+        dividerHandle.background = AppConfig.roundedBg(
+            this,
+            if (expanded) p.primary else ((0x55 shl 24) or (p.textSecondary and 0xFFFFFF)),
+            999
+        )
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // 1. Wide invisible touch hitbox (±22dp around slim split divider) for effortless panel resize
+        if (::divider.isInitialized && divider.isVisible && panelA.isVisible && panelB.isVisible) {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                divider.getLocationOnScreen(divLocBuf)
+                val divCenterX = divLocBuf[0] + divider.width * 0.5f
+                val hitHalf = AppConfig.dp(this, 22, false).toFloat()
+                if (kotlin.math.abs(ev.rawX - divCenterX) <= hitHalf &&
+                    ev.rawY >= divLocBuf[1] && ev.rawY <= divLocBuf[1] + divider.height
+                ) {
+                    dividerTouchCaptured = true
+                    dividerTouchHandler?.invoke(ev)
+                    return true
+                }
+            } else if (dividerTouchCaptured) {
+                dividerTouchHandler?.invoke(ev)
+                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    dividerTouchCaptured = false
+                }
+                return true
+            }
+        }
+
+        // 2. Left 100px edge swipe-to-right opens hidden left sidebar cleanly (no '>' arrow needed)
+        if (!dockOpen) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (ev.rawX <= 100f) {
+                        edgeSwipeTracking = true
+                        edgeDownX = ev.rawX
+                        edgeDownY = ev.rawY
+                    } else {
+                        edgeSwipeTracking = false
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (edgeSwipeTracking) {
+                        val dx = ev.rawX - edgeDownX
+                        val dy = kotlin.math.abs(ev.rawY - edgeDownY)
+                        if (dx > 48f && dx > dy * 1.35f) {
+                            edgeSwipeTracking = false
+                            showDock()
+                            return true
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    edgeSwipeTracking = false
+                }
+            }
+        }
+
         if (ev.action == MotionEvent.ACTION_DOWN) {
             (supportFragmentManager.findFragmentByTag("MAP") as? OsmMapFragment)?.dismissSearchOverlaysIfOutside(ev.rawX, ev.rawY)
             (supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment)?.dismissSearchOverlaysIfOutside(ev.rawX, ev.rawY)
@@ -778,13 +867,28 @@ class MainActivity : AppCompatActivity() {
         btnMiniNext.setColorFilter(p.textPrimary)
 
         val divLp = divider.layoutParams as LinearLayout.LayoutParams
-        divLp.width = AppConfig.dp(this, AppConfig.getDividerWidthDp(this), applyUiScale = false)
+        divLp.width = AppConfig.dp(this, 6, applyUiScale = false)
         divider.layoutParams = divLp
+        if (::dividerHandle.isInitialized) {
+            dividerHandle.background = AppConfig.roundedBg(this, (0x55 shl 24) or (p.textSecondary and 0xFFFFFF), 999)
+        }
+        edgePill.isVisible = false
 
         if (dockOpen) {
             val dockLp = leftDock.layoutParams as LinearLayout.LayoutParams
-            dockLp.width = AppConfig.dp(this, AppConfig.getDockWidthDp(this), false)
+            dockLp.width = AppConfig.dp(this, 68, true)
             leftDock.layoutParams = dockLp
+        }
+        val dBtnW = AppConfig.dp(this, 46, true)
+        val dBtnH = AppConfig.dp(this, 40, true)
+        listOf(R.id.btnSplit, R.id.btnMapOnly, R.id.btnMediaOnly, R.id.btnAllApps, R.id.btnDockUpdate, R.id.btnSettings, R.id.btnHideDock).forEach { id ->
+            findViewById<View>(id)?.let { v ->
+                (v.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                    lp.width = dBtnW
+                    lp.height = dBtnH
+                    v.layoutParams = lp
+                }
+            }
         }
 
         dockClock.setTextColor(p.textPrimary)
@@ -1426,37 +1530,14 @@ class MainActivity : AppCompatActivity() {
             addSlider("UI Scale: ${(AppConfig.getUiScale(ctx) * 100).toInt()}%", 80, ((AppConfig.getUiScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 80)) { prog, tv ->
                 val v = 0.75f + (prog / 100f)
                 AppConfig.setUiScale(ctx, v)
+                AppConfig.setIconScale(ctx, v)
                 tv.text = "UI Scale: ${(v * 100).toInt()}%"
                 applyGlobalAppearance()
             }
-            addSlider("Icon Size: ${(AppConfig.getIconScale(ctx) * 100).toInt()}%", 80, ((AppConfig.getIconScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 80)) { prog, tv ->
-                val v = 0.75f + (prog / 100f)
-                AppConfig.setIconScale(ctx, v)
-                tv.text = "Icon Size: ${(v * 100).toInt()}%"
-                applyGlobalAppearance()
-            }
-            addSlider("Text Size: ${(AppConfig.getFontScale(ctx) * 100).toInt()}%", 85, ((AppConfig.getFontScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 85)) { prog, tv ->
+            addSlider("Font Scale: ${(AppConfig.getFontScale(ctx) * 100).toInt()}%", 85, ((AppConfig.getFontScale(ctx) - 0.75f) * 100).toInt().coerceIn(0, 85)) { prog, tv ->
                 val v = 0.75f + (prog / 100f)
                 AppConfig.setFontScale(ctx, v)
-                tv.text = "Text Size: ${(v * 100).toInt()}%"
-                applyGlobalAppearance()
-            }
-            val weightNames = arrayOf("Regular", "Medium", "Bold")
-            addSlider("Font Thickness: ${weightNames[AppConfig.getFontWeightLevel(ctx)]}", 2, AppConfig.getFontWeightLevel(ctx)) { prog, tv ->
-                AppConfig.setFontWeightLevel(ctx, prog)
-                tv.text = "Font Thickness: ${weightNames[prog]}"
-                applyGlobalAppearance()
-            }
-            addSlider("Split Divider Gap: ${AppConfig.getDividerWidthDp(ctx)}dp", 32, AppConfig.getDividerWidthDp(ctx) - 8) { prog, tv ->
-                val dpVal = 8 + prog
-                AppConfig.setDividerWidthDp(ctx, dpVal)
-                tv.text = "Split Divider Gap: ${dpVal}dp"
-                applyGlobalAppearance()
-            }
-            addSlider("Left Dock Width: ${AppConfig.getDockWidthDp(ctx)}dp", 48, AppConfig.getDockWidthDp(ctx) - 48) { prog, tv ->
-                val dpVal = (48 + prog).coerceIn(48, 96)
-                AppConfig.setDockWidthDp(ctx, dpVal)
-                tv.text = "Left Dock Width: ${dpVal}dp"
+                tv.text = "Font Scale: ${(v * 100).toInt()}%"
                 applyGlobalAppearance()
             }
         }
@@ -1830,10 +1911,11 @@ class MainActivity : AppCompatActivity() {
             otaCard.addView(btnCheckUpdate, LinearLayout.LayoutParams(-1, -2))
         }
 
-        val tabLabels = listOf("Appearance", "Navigation", "Vehicle", "Media & App")
+        val tabLabels = listOf("Appearance", "Navigation", "Media")
         val tabBtns = mutableListOf<Button>()
 
-        fun selectTab(idx: Int) {
+        fun selectTab(rawIdx: Int) {
+            val idx = rawIdx.coerceIn(0, tabLabels.lastIndex)
             selectedTab = idx
             lastSettingsCategory = idx
             tabBtns.forEachIndexed { i, b ->
@@ -1844,9 +1926,11 @@ class MainActivity : AppCompatActivity() {
             rightPane.removeAllViews()
             rightScroll.scrollTo(0, 0)
             when (idx) {
-                0 -> renderAppearanceTab()
+                0 -> {
+                    renderAppearanceTab()
+                    renderVehicleTab()
+                }
                 1 -> renderNavigationTab()
-                2 -> renderVehicleTab()
                 else -> renderMediaSystemTab()
             }
         }

@@ -156,7 +156,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var gpsBadge: TextView
     private lateinit var gpsStatusDot: View
     private lateinit var btnTrafficToggle: ImageButton
-    private lateinit var btnViewMode: Button
+    private lateinit var btnViewMode: ImageButton
     private lateinit var btnPinCam: ImageButton
     private lateinit var btnThemeToggle: ImageButton
     private lateinit var btnVoiceMode: ImageButton
@@ -887,25 +887,16 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         btnRecenterRef = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Zoom / Recenter") { handleCameraOrRecenterTap() }
 
-        // 1-Tap 2D Performance Mode <-> 3D Map Mode Toggle
-        btnViewMode = Button(ctx).apply {
-            text = "2D"
-            isAllCaps = false
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                val nextPerf = !AppConfig.isMapPerformanceMode(ctx)
-                AppConfig.setMapPerformanceMode(ctx, nextPerf)
-                applyPerformanceMode(nextPerf)
-                Toast.makeText(
-                    ctx,
-                    if (nextPerf) "Performance Mode: 2D Top-Down" else "3D Map Mode",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+        // 1-Tap 2D Performance Mode <-> 3D Map Mode Toggle (3D Cube icon, always visible above Recenter)
+        btnViewMode = makeIconBtn(ctx, R.drawable.ic_cube_3d, "Toggle 2D / 3D") {
+            val nextPerf = !AppConfig.isMapPerformanceMode(ctx)
+            AppConfig.setMapPerformanceMode(ctx, nextPerf)
+            applyPerformanceMode(nextPerf)
+            Toast.makeText(
+                ctx,
+                if (nextPerf) "2D Top-Down Mode" else "3D Chase Mode",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         btnTrafficToggle = makeIconBtn(ctx, R.drawable.ic_traffic, "Toggle Live Traffic") {
@@ -1109,7 +1100,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val topBarH = AppConfig.dp(ctx, 42, false)
+        val topBarH = AppConfig.dp(ctx, 42, true)
         topRow.addView(mapTimePill, LinearLayout.LayoutParams(-2, topBarH).apply { marginEnd = AppConfig.dp(ctx, 8) })
         topRow.addView(searchBar, LinearLayout.LayoutParams(0, topBarH, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
         topRow.addView(speedCluster, LinearLayout.LayoutParams(-2, topBarH))
@@ -1273,13 +1264,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
         val perf2D = AppConfig.isMapPerformanceMode(ctx)
-        btnViewMode.text = if (perf2D) "2D" else "3D"
+        btnViewMode.setImageResource(R.drawable.ic_cube_3d)
         btnViewMode.background = if (!perf2D) {
             AppConfig.roundedBg(ctx, p.primary, 12)
         } else {
             AppConfig.floatingSurfaceBg(ctx, p, 12)
         }
-        btnViewMode.setTextColor(if (!perf2D) p.onPrimary else p.textPrimary)
+        btnViewMode.setColorFilter(if (!perf2D) p.onPrimary else p.textPrimary)
     }
 
     private fun applyCameraPreset(idx: Int, showToast: Boolean) {
@@ -1682,7 +1673,6 @@ class OsmMapFragment : Fragment(), LocationListener {
             btnRailMore.setTextColor(if (railExpandedInSimpleMode) p.onPrimary else p.textPrimary)
         }
         listOfNotNull(
-            if (::btnViewMode.isInitialized) btnViewMode else null,
             if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
             if (::btnPinCam.isInitialized) btnPinCam else null,
             if (::btnVoiceMode.isInitialized) btnVoiceMode else null,
@@ -3972,7 +3962,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (::trafficDelayPill.isInitialized) trafficDelayPill.isVisible = false
         lastBroadcastEtaMin = 0
         (activity as? MainActivity)?.updateNavigationEta(0, "")
-        webMapView?.evaluateJavascript("window.clearTrafficRoute && window.clearTrafficRoute();", null)
+        val (rz, rp) = computeCameraParams(currentSpeedKmh)
+        webMapView?.evaluateJavascript("window.clearTrafficRoute && window.clearTrafficRoute(); window.resumeChaseCamera && window.resumeChaseCamera($rz, $rp, $currentLat, $currentLon, $currentBearing);", null)
     }
 
     private fun updateTurnByTurnProgress(curPt: MapPt) {
@@ -5604,12 +5595,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
+        val scaledTopH = AppConfig.dp(ctx, 42, true)
         if (::mapTimePill.isInitialized) {
             mapTimePill.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             mapTimePill.setTextColor(p.textPrimary)
             mapTimePill.textSize = AppConfig.sp(ctx, 14.5f)
             mapTimePill.typeface = tfBold
-            mapTimePill.setPadding(AppConfig.dp(ctx, 13, false), 0, AppConfig.dp(ctx, 13, false), 0)
+            mapTimePill.setPadding(AppConfig.dp(ctx, 13, true), 0, AppConfig.dp(ctx, 13, true), 0)
+            (mapTimePill.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.height = scaledTopH
+                mapTimePill.layoutParams = lp
+            }
         }
         if (::trafficDelayPill.isInitialized) {
             trafficDelayPill.textSize = AppConfig.sp(ctx, 11.5f)
@@ -5618,7 +5614,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (!AppConfig.isTrafficDelayPillEnabled(ctx)) trafficDelayPill.isVisible = false
         }
         searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
-        searchBar.setPadding(AppConfig.dp(ctx, 14, false), 0, AppConfig.dp(ctx, 5, false), 0)
+        searchBar.setPadding(AppConfig.dp(ctx, 14, true), 0, AppConfig.dp(ctx, 5, true), 0)
+        (searchBar.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.height = scaledTopH
+            searchBar.layoutParams = lp
+        }
+        (speedCluster.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.height = scaledTopH
+            speedCluster.layoutParams = lp
+        }
 
         speedCard.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false))
 
@@ -5710,6 +5714,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val railIconPad = ((railSz - targetGlyphPx) / 2).coerceIn(AppConfig.dp(ctx, 3, false), (railSz * 0.36f).toInt())
 
         val allRightIconBtns = listOfNotNull(
+            if (::btnViewMode.isInitialized) btnViewMode else null,
             if (::btnRecenterRef.isInitialized) btnRecenterRef else null,
             if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
             if (::btnPinCam.isInitialized) btnPinCam else null,
@@ -5734,15 +5739,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         updateTrafficChipLabel()
         updateVoiceModeButton()
 
-        btnViewMode.textSize = AppConfig.sp(ctx, 11f * iconScale.coerceIn(0.82f, 1.38f))
-        btnViewMode.typeface = tfBold
-        btnViewMode.setPadding(0, 0, 0, 0)
-        (btnViewMode.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-            lp.width = railSz
-            lp.height = railSz
-            btnViewMode.layoutParams = lp
-        }
-        btnViewMode.requestLayout()
         updateViewModeChipStyle()
         if (::btnRailMore.isInitialized) {
             btnRailMore.typeface = tfBold
@@ -5801,8 +5797,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         gpsBadge.setPadding(AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4))
         updateGpsBadgeUi()
 
-        val sBtnSz = AppConfig.dp(ctx, 32, false)
-        val sBtnPad = AppConfig.dp(ctx, 7, false)
+        val sBtnSz = AppConfig.dp(ctx, 32, true)
+        val sBtnPad = AppConfig.dp(ctx, 7, true)
         for (i in 1 until searchBar.childCount) {
             (searchBar.getChildAt(i) as? ImageButton)?.apply {
                 background = AppConfig.floatingSurfaceBg(ctx, p, 999)
