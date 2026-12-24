@@ -1,5 +1,3 @@
-## Vektor v10.5.2
-
-- **3-Tier 3D Tilt i20 Sprites:** Added 12 mid-tilt (36°) sprites (`i20_3d_mid_0..11.png`) between max-tilt (21° Close) and high-tilt (52° Far/Zoom-Out) for smooth progression across every camera preset.
-- **Full Sector & Colony Coverage (`nwr["place"]` + `out center;`):** Fetches both point nodes and polygon centroids so Noida & Greater Noida West sectors/societies load across all 4 corners.
-- **Zero Road Disappearance:** Guarded `cachedRoads` & zone cache so slow/empty road fetches never wipe already-loaded roads.
+- **Balanced Far & Zoom-Out Detail**: Keeps collector roads, landuse/park/water blocks, and sector/road labels rich in Zoom-Out while hiding tiny residential alleys & building clutter in Far view.
+- **Zero Disappearing on Tap/Pan**: Roads, buildings, traffic, and place labels stay 100% visible while tapping or panning at every zoom level.
+- **Smooth Zero-GC 3D Rendering**: Eliminated per-frame projection allocations with screen-space vertex decimation.
