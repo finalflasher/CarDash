@@ -1129,7 +1129,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             canvas.drawPath(roadPath, mapRoadPaint)
 
             // Crisp live surrounding traffic flow overlay (skipped during active pan/drag for 60 FPS)
-            if (!isOverviewMode && isTrafficVisible && road.tier >= 1) {
+            if (!isOverviewMode && isTrafficVisible && road.tier >= 1 && pxPerMeter >= 0.35f) {
                 val flowSlot = abs((road.hash xor trafficBucket) % 10)
                 dimTrafficPaint.strokeWidth = (roadW * 0.62f).coerceAtLeast(2.4f * dp1)
                 dimTrafficPaint.color = when {

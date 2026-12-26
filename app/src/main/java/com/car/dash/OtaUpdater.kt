@@ -10,6 +10,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
 
 data class ReleaseInfo(
     val version: String,
@@ -18,7 +19,13 @@ data class ReleaseInfo(
 )
 
 object OtaUpdater {
-    private val client = OkHttpClient.Builder().followRedirects(true).build()
+    private val client = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
 
     suspend fun checkLatest(): ReleaseInfo? = withContext(Dispatchers.IO) {
         val req = Request.Builder()
@@ -59,9 +66,23 @@ object OtaUpdater {
         return false
     }
 
+    @Suppress("DEPRECATION")
+    private fun isValidApkFile(ctx: Context, f: File): Boolean {
+        if (!f.exists() || f.length() < 2_000_000L) return false
+        return try {
+            val info = ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0)
+            info != null && info.packageName == ctx.packageName
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun getCachedApkIfValid(ctx: Context, version: String): File? {
         val f = File(ctx.cacheDir, "Vektor-update-$version.apk")
-        return if (f.exists() && f.length() > 1_000_000L) f else null
+        if (!f.exists()) return null
+        if (isValidApkFile(ctx, f)) return f
+        runCatching { f.delete() }
+        return null
     }
 
     suspend fun downloadApk(
@@ -71,23 +92,46 @@ object OtaUpdater {
         onProgress: (Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val outFile = File(ctx.cacheDir, "Vektor-update-$version.apk")
-        val req = Request.Builder().url(apkUrl).build()
+        val tmpFile = File(ctx.cacheDir, "Vektor-update-$version.apk.tmp")
+        runCatching { tmpFile.delete() }
+
+        val req = Request.Builder()
+            .url(apkUrl)
+            .header("User-Agent", "Vektor-Android")
+            .build()
         client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
             val body = resp.body ?: error("Empty download body")
-            val total = body.contentLength().coerceAtLeast(1L)
+            val total = body.contentLength()
             var downloaded = 0L
             body.byteStream().use { input ->
-                FileOutputStream(outFile).use { output ->
-                    val buf = ByteArray(8192)
+                FileOutputStream(tmpFile).use { output ->
+                    val buf = ByteArray(16384)
                     while (true) {
                         val read = input.read(buf)
                         if (read == -1) break
                         output.write(buf, 0, read)
                         downloaded += read
-                        onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
+                        if (total > 0L) {
+                            onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
+                        }
                     }
+                    output.flush()
                 }
             }
+            if (total > 0L && downloaded < total) {
+                runCatching { tmpFile.delete() }
+                error("Incomplete download ($downloaded / $total bytes)")
+            }
+        }
+        if (!isValidApkFile(ctx, tmpFile)) {
+            runCatching { tmpFile.delete() }
+            error("Downloaded APK failed integrity check — please retry")
+        }
+        runCatching { outFile.delete() }
+        if (!tmpFile.renameTo(outFile)) {
+            tmpFile.copyTo(outFile, overwrite = true)
+            runCatching { tmpFile.delete() }
         }
         outFile
     }
@@ -112,6 +156,10 @@ object OtaUpdater {
     }
 
     fun installApk(ctx: Context, apkFile: File) {
+        if (!isValidApkFile(ctx, apkFile)) {
+            runCatching { apkFile.delete() }
+            throw IllegalStateException("Corrupted update APK removed — tap Update again")
+        }
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")

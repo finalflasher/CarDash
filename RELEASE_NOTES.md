@@ -1,2 +1,3 @@
-- **Map Area Blocks Toggle + Auto-Hide in Far/Zoom-Out**: New Settings toggle (`Show Area & Building Blocks`) to turn blocks ON/OFF anytime; even when ON, surrounding blocks automatically hide in Far & Zoom-Out views so only crisp roads & labels render with zero lag.
-- **Simplified 1-Tap Music Save Offline Panel**: Replaced confusing checkboxes/slider with 3 clear cards — **This Song**, **Current Queue** (shows exact new song count & MB), and **Auto Offline Mix** (`15 / 30 / 50 Songs` pills + 1-tap playlist save + live Stop button).
+- **Fixed OTA "Problem Parsing Package" Error**: Atomic `.tmp` APK download with 120s timeout, HTTP + Content-Length check, and `PackageArchiveInfo` integrity verification (auto-clears corrupted/partial cached APKs).
+- **Lag-Free Zoom Out**: Disabled surrounding road traffic overlay in Zoom-Out view (stays active in Close/Medium/Far and on your active route ribbon).
+- **Ultra-Simple Save Offline Panel**: Just 3 clean rows — **Save This Song**, **Save Current Queue**, and **Auto-Save Recent Songs** toggle, with live progress + Stop button.
