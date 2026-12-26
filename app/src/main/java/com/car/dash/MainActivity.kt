@@ -1139,6 +1139,25 @@ class MainActivity : AppCompatActivity() {
                 text = "Default ON: flat top-down 2D map with zero tilt & lower GPU load. Turn OFF for 3D buildings & chase camera."
                 textSize = 11.5f
                 setTextColor(p.textSecondary)
+                setPadding(0, 2, 0, 8)
+            })
+            addToggle(
+                perfCard,
+                "Show Area & Building Blocks (Close & Medium)",
+                AppConfig.isMapAreaBlocksEnabled(ctx)
+            ) { on ->
+                AppConfig.setMapAreaBlocksEnabled(ctx, on)
+                mapFragment()?.applyAppearance()
+                Toast.makeText(
+                    ctx,
+                    if (on) "Area Blocks: ON (Close & Medium)" else "Area Blocks: Hidden (Roads Only)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            perfCard.addView(TextView(ctx).apply {
+                text = "Automatically hidden in Far & Zoom-Out views for lag-free panning. Turn OFF for roads-only everywhere."
+                textSize = 11.5f
+                setTextColor(p.textSecondary)
                 setPadding(0, 2, 0, 2)
             })
 

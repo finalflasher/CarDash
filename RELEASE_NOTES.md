@@ -1,3 +1,2 @@
-- **Balanced Far & Zoom-Out Detail**: Keeps collector roads, landuse/park/water blocks, and sector/road labels rich in Zoom-Out while hiding tiny residential alleys & building clutter in Far view.
-- **Zero Disappearing on Tap/Pan**: Roads, buildings, traffic, and place labels stay 100% visible while tapping or panning at every zoom level.
-- **Smooth Zero-GC 3D Rendering**: Eliminated per-frame projection allocations with screen-space vertex decimation.
+- **Map Area Blocks Toggle + Auto-Hide in Far/Zoom-Out**: New Settings toggle (`Show Area & Building Blocks`) to turn blocks ON/OFF anytime; even when ON, surrounding blocks automatically hide in Far & Zoom-Out views so only crisp roads & labels render with zero lag.
+- **Simplified 1-Tap Music Save Offline Panel**: Replaced confusing checkboxes/slider with 3 clear cards — **This Song**, **Current Queue** (shows exact new song count & MB), and **Auto Offline Mix** (`15 / 30 / 50 Songs` pills + 1-tap playlist save + live Stop button).

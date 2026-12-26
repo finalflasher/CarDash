@@ -372,6 +372,10 @@ object AppConfig {
     fun isMapPerformanceMode(ctx: Context): Boolean = prefs(ctx).getBoolean("map_perf_mode_2d", true)
     fun setMapPerformanceMode(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_perf_mode_2d", enabled).apply()
 
+    // Surrounding Map Area & Building Blocks (Default ON in Close & Medium; auto-hidden in Far & Zoom Out)
+    fun isMapAreaBlocksEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_area_blocks", true)
+    fun setMapAreaBlocksEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_area_blocks", enabled).apply()
+
     // 3D Vehicle Model + Paint Color
     fun getCarAvatarStyle(ctx: Context): CarAvatarStyle =
         CarAvatarStyle.fromId(prefs(ctx).getInt("car_avatar_style", CarAvatarStyle.HYUNDAI_I20.id))

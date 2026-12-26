@@ -1013,9 +1013,9 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             canvas.drawLine(x1, y1, x2, y2, gridPaint)
         }
 
-        // 2.5 Flat 2D Landuse, Park, Water & Building Footprint Blocks (LOD + Zero-GC + Pan Fast-Mode)
+        // 2.5 Flat 2D Area & Building Blocks (Close & Medium only when Settings toggle is ON; hidden in Far/Zoom-Out)
         val polys = cachedPolys
-        if (polys.isNotEmpty()) {
+        if (AppConfig.isMapAreaBlocksEnabled(ctx) && !isOverviewMode && pxPerMeter >= 1.15f && polys.isNotEmpty()) {
             val colLanduse = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt(), if (isDark) 0.055f else 0.045f)
             val colPark = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFF22C55E.toInt() else 0xFF16A34A.toInt(), if (isDark) 0.14f else 0.14f)
             val colWater = AppConfig.blendColors(p.bgRoot, if (isDark) 0xFF38BDF8.toInt() else 0xFF0284C7.toInt(), if (isDark) 0.20f else 0.18f)
