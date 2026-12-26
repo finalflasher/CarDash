@@ -936,11 +936,11 @@ class MediaHubFragment : Fragment() {
             }
         }
 
-        val sbIconSz = AppConfig.dp(ctx, 34, false)
+        val sbIconSz = AppConfig.dp(ctx, 32, true)
+        searchBar.addView(inputBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        searchBar.addView(mediaClearBtn, LinearLayout.LayoutParams(AppConfig.dp(ctx, 28, false), sbIconSz).apply { marginEnd = AppConfig.dp(ctx, 4, false) })
+        searchBar.addView(micBtn, LinearLayout.LayoutParams(sbIconSz, sbIconSz).apply { marginEnd = AppConfig.dp(ctx, 4, false) })
         searchBar.addView(searchIconBtn, LinearLayout.LayoutParams(sbIconSz, sbIconSz))
-        searchBar.addView(inputBox, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        searchBar.addView(mediaClearBtn, LinearLayout.LayoutParams(AppConfig.dp(ctx, 30, false), sbIconSz))
-        searchBar.addView(micBtn, LinearLayout.LayoutParams(sbIconSz, sbIconSz))
 
         suggestBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -2904,31 +2904,58 @@ class MediaHubFragment : Fragment() {
             mediaRoot.setPadding(pad, AppConfig.dp(ctx, 8), pad, AppConfig.dp(ctx, 8))
         }
 
+        val scaledTopH = AppConfig.dp(ctx, 42, true)
         if (::tabBarRef.isInitialized) {
             tabBarRef.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             val tabPad = AppConfig.dp(ctx, 3, false)
             tabBarRef.setPadding(tabPad, tabPad, tabPad, tabPad)
+            (tabBarRef.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.height = scaledTopH
+                tabBarRef.layoutParams = lp
+            }
         }
 
         listOf(btnMusic, btnYt, btnKino).forEach { b ->
-            b.textSize = AppConfig.sp(ctx, 11.5f)
+            b.textSize = AppConfig.sp(ctx, 14f)
             b.typeface = tfBold
-            b.minHeight = AppConfig.dp(ctx, 30, false)
-            b.minimumHeight = AppConfig.dp(ctx, 30, false)
-            b.setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 2, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 2, false))
+            b.includeFontPadding = false
+            b.minHeight = 0
+            b.minimumHeight = 0
+            b.setPadding(AppConfig.dp(ctx, 8, false), 0, AppConfig.dp(ctx, 8, false), 0)
+            (b.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.height = LinearLayout.LayoutParams.MATCH_PARENT
+                b.layoutParams = lp
+            }
         }
         searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
-        searchIconBtn.background = ColorDrawable(Color.TRANSPARENT)
-        searchIconBtn.setColorFilter(p.textSecondary)
-        micBtn.background = ColorDrawable(Color.TRANSPARENT)
-        micBtn.setColorFilter(p.textSecondary)
+        searchBar.setPadding(AppConfig.dp(ctx, 14, true), 0, AppConfig.dp(ctx, 5, true), 0)
+        (searchBar.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.height = scaledTopH
+            searchBar.layoutParams = lp
+        }
+        val sbIconSz = AppConfig.dp(ctx, 32, true)
+        val sbIconPad = AppConfig.dp(ctx, 7, true)
+        listOf(micBtn, searchIconBtn).forEach { ib ->
+            ib.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
+            ib.setColorFilter(p.textPrimary)
+            ib.setPadding(sbIconPad, sbIconPad, sbIconPad, sbIconPad)
+            ib.minimumWidth = sbIconSz
+            ib.minimumHeight = sbIconSz
+            (ib.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = sbIconSz
+                lp.height = sbIconSz
+                ib.layoutParams = lp
+            }
+        }
 
         inputBox.background = ColorDrawable(Color.TRANSPARENT)
-        inputBox.setPadding(AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 6), AppConfig.dp(ctx, 8))
+        inputBox.setPadding(0, 0, AppConfig.dp(ctx, 6, false), 0)
         inputBox.setTextColor(p.textPrimary)
         inputBox.setHintTextColor(p.textSecondary)
-        inputBox.textSize = AppConfig.sp(ctx, 13.5f)
+        inputBox.textSize = AppConfig.sp(ctx, 14f)
         inputBox.typeface = tf
+        inputBox.includeFontPadding = false
+        inputBox.gravity = Gravity.CENTER_VERTICAL
         syncShelfPillsVisibility()
 
         videoContainer.background = if (isPanelTheatreMode) ColorDrawable(Color.BLACK) else AppConfig.roundedBg(ctx, Color.BLACK, 12)
@@ -6172,7 +6199,171 @@ class MediaHubFragment : Fragment() {
         }
         autoRow.addView(autoCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp8 })
         autoRow.addView(sw)
-        offlineMixBox.addView(autoRow, LinearLayout.LayoutParams(-1, -2))
+        offlineMixBox.addView(autoRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp8 })
+
+        // 4. Download Playlist (Signed-in YT Music Playlists OR Quick Mix Playlists)
+        val ytPlaylists = playlistCache[MediaSourceType.YT_MUSIC].orEmpty()
+        val plCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.surfaceBg(ctx, p, 14)
+            setPadding(dp14, dp10, dp12, dp8)
+        }
+        plCard.addView(TextView(ctx).apply {
+            text = "Download Playlist"
+            textSize = AppConfig.sp(ctx, 12.5f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+            setPadding(0, 0, 0, AppConfig.dp(ctx, 6, false))
+        })
+        if (ytPlaylists.isNotEmpty()) {
+            ytPlaylists.take(8).forEach { pl ->
+                val pRow = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp4, 0, dp4)
+                }
+                pRow.addView(TextView(ctx).apply {
+                    text = pl.title
+                    textSize = AppConfig.sp(ctx, 12f)
+                    typeface = tf
+                    setTextColor(p.textPrimary)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp8 })
+                pRow.addView(Button(ctx).apply {
+                    text = "Download"
+                    isAllCaps = false
+                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                    textSize = AppConfig.sp(ctx, 11.5f)
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+                    setTextColor(p.textPrimary)
+                    setPadding(dp12, AppConfig.dp(ctx, 6, false), dp12, AppConfig.dp(ctx, 6, false))
+                    setOnClickListener {
+                        progressCard.visibility = View.VISIBLE
+                        progBar.progress = 0
+                        statusTv.text = "Loading ${pl.title}..."
+                        offlineMixDownloadJob?.cancel()
+                        offlineMixDownloadJob = lifecycleScope.launch {
+                            val tracks = try { YtExtractor.fetchPlaylistItems(ctx, pl.browseId, isMusic = true) } catch (_: Exception) { emptyList() }
+                            if (!isAdded) return@launch
+                            if (tracks.isEmpty()) {
+                                progressCard.visibility = View.GONE
+                                showTransientStatus("Could not load ${pl.title}")
+                            } else {
+                                startDownload(tracks, maxCount = 30)
+                            }
+                        }
+                    }
+                })
+                plCard.addView(pRow, LinearLayout.LayoutParams(-1, -2))
+            }
+        } else {
+            val quickMixes = listOf(
+                "Top Bollywood" to "top bollywood hit songs 2025 2026 audio",
+                "Romantic Drive" to "best bollywood romantic hindi songs arijit singh",
+                "Punjabi Hits" to "latest punjabi hit songs driving mix",
+                "90s Retro" to "90s bollywood evergreen hit hindi songs",
+                "Lo-Fi Night Drive" to "hindi lofi slow reverb night drive songs"
+            )
+            quickMixes.forEach { (mTitle, mQuery) ->
+                val pRow = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp4, 0, dp4)
+                }
+                pRow.addView(TextView(ctx).apply {
+                    text = mTitle
+                    textSize = AppConfig.sp(ctx, 12f)
+                    typeface = tf
+                    setTextColor(p.textPrimary)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp8 })
+                pRow.addView(Button(ctx).apply {
+                    text = "Download"
+                    isAllCaps = false
+                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                    textSize = AppConfig.sp(ctx, 11.5f)
+                    typeface = tfBold
+                    background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
+                    setTextColor(p.textPrimary)
+                    setPadding(dp12, AppConfig.dp(ctx, 6, false), dp12, AppConfig.dp(ctx, 6, false))
+                    setOnClickListener {
+                        progressCard.visibility = View.VISIBLE
+                        progBar.progress = 0
+                        statusTv.text = "Finding $mTitle..."
+                        offlineMixDownloadJob?.cancel()
+                        offlineMixDownloadJob = lifecycleScope.launch {
+                            val tracks = try { YtExtractor.search(ctx, mQuery, isMusic = true) } catch (_: Exception) { emptyList() }
+                            if (!isAdded) return@launch
+                            if (tracks.isEmpty()) {
+                                progressCard.visibility = View.GONE
+                                showTransientStatus("No tracks found for $mTitle")
+                            } else {
+                                startDownload(tracks, maxCount = 20)
+                            }
+                        }
+                    }
+                })
+                plCard.addView(pRow, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+        offlineMixBox.addView(plCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp8 })
+
+        // 5. Visual Storage Usage Bar (Device Used vs Free + Offline Music share)
+        val statFs = try { android.os.StatFs(ctx.filesDir.absolutePath) } catch (_: Exception) { null }
+        val totalBytes = statFs?.totalBytes?.coerceAtLeast(1L) ?: (info.freeBytes + info.usedBytes).coerceAtLeast(1L)
+        val availBytes = statFs?.availableBytes ?: info.freeBytes
+        val usedDeviceBytes = (totalBytes - availBytes).coerceAtLeast(0L)
+        val usedPct = ((usedDeviceBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+
+        val storageCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppConfig.surfaceBg(ctx, p, 14)
+            setPadding(dp14, dp10, dp14, dp12)
+        }
+        val stHdr = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        stHdr.addView(TextView(ctx).apply {
+            text = "Device Storage"
+            textSize = AppConfig.sp(ctx, 12f)
+            typeface = tfBold
+            setTextColor(p.textPrimary)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        stHdr.addView(TextView(ctx).apply {
+            text = "$usedPct% full  •  ${OfflineMusicManager.formatBytes(availBytes)} free"
+            textSize = AppConfig.sp(ctx, 11f)
+            typeface = tfBold
+            setTextColor(if (usedPct >= 88) 0xFFEF4444.toInt() else p.textSecondary)
+        })
+        storageCard.addView(stHdr)
+
+        val barTrack = FrameLayout(ctx).apply {
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
+            clipToOutline = true
+        }
+        val barFill = View(ctx).apply {
+            background = AppConfig.roundedBg(ctx, if (usedPct >= 88) 0xFFEF4444.toInt() else p.primary, 999)
+        }
+        barTrack.addView(barFill, FrameLayout.LayoutParams(0, -1, Gravity.START))
+        barTrack.post {
+            val fillW = ((barTrack.width * usedPct) / 100f).toInt().coerceAtLeast(AppConfig.dp(ctx, 6, false))
+            barFill.layoutParams = FrameLayout.LayoutParams(fillW, -1, Gravity.START)
+        }
+        storageCard.addView(barTrack, LinearLayout.LayoutParams(-1, AppConfig.dp(ctx, 8, false)).apply {
+            topMargin = dp8
+            bottomMargin = AppConfig.dp(ctx, 6, false)
+        })
+        storageCard.addView(TextView(ctx).apply {
+            text = "${OfflineMusicManager.formatBytes(usedDeviceBytes)} / ${OfflineMusicManager.formatBytes(totalBytes)} used  •  Offline Music: ${OfflineMusicManager.formatBytes(info.usedBytes)} (${info.count} songs)"
+            textSize = AppConfig.sp(ctx, 10.5f)
+            typeface = tf
+            setTextColor(p.textSecondary)
+        })
+        offlineMixBox.addView(storageCard, LinearLayout.LayoutParams(-1, -2))
     }
     fun handleBackPressIfNeeded(): Boolean {
         if (isFullscreen) {
@@ -6366,11 +6557,12 @@ class MediaHubFragment : Fragment() {
             }
 
             // YouTube / Music Row with Thumbnail
+            val hGap = AppConfig.dp(ctx, 3, false)
             val row = LinearLayout(parent.context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutParams = RecyclerView.LayoutParams(-1, -2).apply {
-                    bottomMargin = AppConfig.dp(ctx, 7, false)
+                    setMargins(hGap, 0, hGap, AppConfig.dp(ctx, 7, false))
                 }
             }
             val thumb = ImageView(parent.context).apply {

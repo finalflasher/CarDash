@@ -5622,11 +5622,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (::mapTimePill.isInitialized) {
             mapTimePill.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             mapTimePill.setTextColor(p.textPrimary)
-            mapTimePill.textSize = AppConfig.sp(ctx, 14.5f)
+            mapTimePill.textSize = AppConfig.sp(ctx, 14f)
             mapTimePill.typeface = tfBold
-            mapTimePill.setPadding(AppConfig.dp(ctx, 13, true), 0, AppConfig.dp(ctx, 13, true), 0)
+            mapTimePill.includeFontPadding = false
+            mapTimePill.gravity = Gravity.CENTER
+            mapTimePill.setPadding(AppConfig.dp(ctx, 14, true), 0, AppConfig.dp(ctx, 14, true), 0)
             (mapTimePill.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 lp.height = scaledTopH
+                lp.gravity = Gravity.CENTER_VERTICAL
                 mapTimePill.layoutParams = lp
             }
         }
@@ -5727,6 +5730,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         searchInput.setHintTextColor(p.textSecondary)
         searchInput.textSize = AppConfig.sp(ctx, 14f)
         searchInput.typeface = tf
+        searchInput.includeFontPadding = false
+        searchInput.gravity = Gravity.CENTER_VERTICAL
 
         speedText.textSize = AppConfig.sp(ctx, 17f)
         speedText.typeface = tfBold
