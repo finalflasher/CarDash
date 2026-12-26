@@ -1,3 +1,2 @@
-- **Fixed OTA "Problem Parsing Package" Error**: Atomic `.tmp` APK download with 120s timeout, HTTP + Content-Length check, and `PackageArchiveInfo` integrity verification (auto-clears corrupted/partial cached APKs).
-- **Lag-Free Zoom Out**: Disabled surrounding road traffic overlay in Zoom-Out view (stays active in Close/Medium/Far and on your active route ribbon).
-- **Ultra-Simple Save Offline Panel**: Just 3 clean rows — **Save This Song**, **Save Current Queue**, and **Auto-Save Recent Songs** toggle, with live progress + Stop button.
+- **Permanent Fix for False OTA Update Loop**: `AppConfig.APP_VERSION` now reads directly from `BuildConfig.VERSION_NAME` (single source of truth in Gradle) instead of a hardcoded version string, so an already-installed build will never prompt to re-update itself again.
+- **OTA Dialog Polish**: Added clean horizontal padding on the Install button so text never clips against rounded edges.

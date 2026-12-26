@@ -2278,6 +2278,7 @@ class MainActivity : AppCompatActivity() {
         var downloadedApk: java.io.File? = OtaUpdater.getCachedApkIfValid(ctx, rel.version)
         val btnInstall = Button(ctx).apply {
             text = if (downloadedApk != null) "Install v${rel.version} Now" else "Download & Install"
+            setPadding(AppConfig.dp(ctx, 18, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 18, false), AppConfig.dp(ctx, 8, false))
             isAllCaps = false
             typeface = tfBold
             background = AppConfig.roundedBg(ctx, p.primary, 12)
