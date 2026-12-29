@@ -12,7 +12,7 @@ android {
         minSdk = 28
         targetSdk = 34
         versionCode = 115
-        versionName = "10.6.5"
+        versionName = "10.6.6"
     }
 
     val fixedKeystore = file("cardash.p12")

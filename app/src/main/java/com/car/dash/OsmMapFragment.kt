@@ -4080,6 +4080,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         lastSpokenKey = ""
         previewCard.isVisible = false
         if (::inlineOriginPanel.isInitialized) inlineOriginPanel.isVisible = false
+        // Immediately seed banner text so the top turn-by-turn pill is never blank (even before first GPS fix or with a custom origin)
+        val firstInstr = route.steps.firstOrNull()?.instruction?.takeIf { it.isNotBlank() }
+            ?: "Head to ${route.destName}"
+        navBannerText.text = firstInstr
+        val startEtaClock = java.text.SimpleDateFormat("h:mm a", Locale.US)
+            .format(java.util.Date(System.currentTimeMillis() + route.totalDurMin * 60_000L))
+        val startDurLbl = if (route.totalDurMin >= 60) "${route.totalDurMin / 60}h ${route.totalDurMin % 60}m" else "${route.totalDurMin} min"
+        navSubText.text = "$startDurLbl • ${String.format(Locale.US, "%.1f", route.totalDistKm)} km • $startEtaClock"
         navBannerCard.isVisible = true
         applyRightRailSimpleVisibility()
         syncRightRailOverlayVisibility()
@@ -4460,7 +4468,17 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun updateTurnByTurnProgress(curPt: MapPt) {
         val route = pendingRoute ?: return
-        if (customOriginPt != null) return
+        if (customOriginPt != null) {
+            // Keep previewed custom-origin route info visible in the banner instead of leaving only the ✕ button!
+            val firstInstr = route.steps.firstOrNull()?.instruction?.takeIf { it.isNotBlank() }
+                ?: "Head to ${route.destName}"
+            navBannerText.text = firstInstr
+            val etaClock = java.text.SimpleDateFormat("h:mm a", Locale.US)
+                .format(java.util.Date(System.currentTimeMillis() + route.totalDurMin * 60_000L))
+            val durLbl = if (route.totalDurMin >= 60) "${route.totalDurMin / 60}h ${route.totalDurMin % 60}m" else "${route.totalDurMin} min"
+            navSubText.text = "$durLbl • ${String.format(Locale.US, "%.1f", route.totalDistKm)} km • $etaClock"
+            return
+        }
 
         if (activeStops.isNotEmpty()) {
             val nextStop = activeStops.first()
