@@ -309,6 +309,7 @@ object GoogleAuthManager {
                 val curCookies = AppConfig.getGoogleCookies(activity)
                 val input = EditText(activity).apply {
                     hint = "Paste Vektor session cookie from Pad/Phone..."
+                    imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
                     setTextColor(p.textPrimary)
                     setHintTextColor(p.textSecondary)
                     minLines = 2

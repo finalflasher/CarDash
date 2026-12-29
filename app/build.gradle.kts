@@ -12,24 +12,35 @@ android {
         minSdk = 28
         targetSdk = 34
         versionCode = 115
-        versionName = "10.6.2"
+        versionName = "10.6.5"
     }
 
+    val fixedKeystore = file("cardash.p12")
     signingConfigs {
-        create("fixed") {
-            storeFile = file("cardash.p12")
-            storePassword = "cardash123"
-            keyAlias = "cardash"
-            keyPassword = "cardash123"
+        if (fixedKeystore.exists()) {
+            create("fixed") {
+                storeFile = fixedKeystore
+                storePassword = "cardash123"
+                keyAlias = "cardash"
+                keyPassword = "cardash123"
+            }
         }
     }
 
     buildTypes {
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("fixed")
+            if (fixedKeystore.exists()) {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = if (fixedKeystore.exists()) {
+                signingConfigs.getByName("fixed")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

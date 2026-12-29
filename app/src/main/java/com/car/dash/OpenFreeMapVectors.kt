@@ -2,32 +2,39 @@ package com.car.dash
 
 import android.content.Context
 import android.util.Log
+import android.util.LruCache
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import kotlin.math.*
 
-data class LiteVectorRoad(
+/**
+ * Compact flat-array road representation: pts = [lat0, lon0, lat1, lon1, ...]
+ * ~4x smaller RAM & zero GC pressure vs List<Pair<Double, Double>>.
+ */
+class LiteVectorRoad(
     val name: String,
     val tier: Int, // 3=highway/trunk, 2=primary/secondary, 1=tertiary, 0=residential/other
-    val pts: List<Pair<Double, Double>>,
+    val pts: DoubleArray,
     val hash: Int
 )
 
-data class LiteVectorPlace(
+class LiteVectorPlace(
     val name: String,
     val kind: Int, // 2=city/town/suburb, 1=neighbourhood/locality, 0=poi
     val lat: Double,
-    val lon: Double
+    val lon: Double,
+    val normName: String = name.trim().lowercase()
 )
 
-data class LiteVectorPoly(
+class LiteVectorPoly(
     val kind: Int, // 0=landuse/sector block, 1=park/green, 2=water, 3=2D building footprint
-    val pts: List<Pair<Double, Double>>
+    val pts: DoubleArray
 )
 
 data class OfmVectorBundle(
@@ -45,18 +52,37 @@ object OpenFreeMapVectors {
     private const val TILEJSON_URL = "https://tiles.openfreemap.org/planet"
     private const val FALLBACK_TILE_TEMPLATE = "https://tiles.openfreemap.org/planet/20261220_080001_pt/{z}/{x}/{y}.pbf"
     private const val MAX_DISK_TILES = 96
+    private const val PREF_TILE_TPL = "ofm_tile_tpl_v1"
+    private const val PREF_TILE_TPL_TS = "ofm_tile_tpl_ts_v1"
 
     @Volatile private var tileTemplate: String? = null
     @Volatile private var tileJsonFetchedMs: Long = 0L
 
-    private fun resolveTileTemplate(): String {
-        val cached = tileTemplate
+    // Bounded daemon executor (replaces spawning 10 raw OS threads per pan/zoom)
+    private val tileExec = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "VektorTileIO").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+    }
+    // In-memory LRU cache of decoded tiles (0ms instant zone revisits, zero re-parse)
+    private val decodedTileCache = LruCache<String, OfmVectorBundle>(28)
+
+    private fun resolveTileTemplate(ctx: Context): String {
         val now = System.currentTimeMillis()
+        var cached = tileTemplate
+        if (cached.isNullOrBlank()) {
+            val sp = ctx.getSharedPreferences("cardash_prefs", Context.MODE_PRIVATE)
+            val saved = sp.getString(PREF_TILE_TPL, null)
+            val savedTs = sp.getLong(PREF_TILE_TPL_TS, 0L)
+            if (!saved.isNullOrBlank() && saved.contains("{z}")) {
+                cached = saved
+                tileTemplate = saved
+                tileJsonFetchedMs = savedTs
+            }
+        }
         if (!cached.isNullOrBlank() && (now - tileJsonFetchedMs) < 3_600_000L) return cached
         try {
             val req = Request.Builder()
                 .url(TILEJSON_URL)
-                .header("User-Agent", "VektorCarDash/10.5")
+                .header("User-Agent", "VektorCarDash/10.6")
                 .build()
             TurboNetwork.backgroundClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -67,6 +93,11 @@ object OpenFreeMapVectors {
                         if (!tpl.isNullOrBlank() && tpl.contains("{z}")) {
                             tileTemplate = tpl
                             tileJsonFetchedMs = now
+                            ctx.getSharedPreferences("cardash_prefs", Context.MODE_PRIVATE)
+                                .edit()
+                                .putString(PREF_TILE_TPL, tpl)
+                                .putLong(PREF_TILE_TPL_TS, now)
+                                .apply()
                             return tpl
                         }
                     }
@@ -137,7 +168,6 @@ object OpenFreeMapVectors {
                 }
                 try {
                     cacheFile.writeBytes(data)
-                    pruneDiskCache(dir)
                 } catch (_: Exception) {}
                 data
             }
@@ -164,7 +194,7 @@ object OpenFreeMapVectors {
             1 -> 13
             else -> 14
         }
-        val tpl = resolveTileTemplate()
+        val tpl = resolveTileTemplate(ctx)
         val (cx, cy) = latLonToTile(lat, lon, z)
         val maxTile = (1 shl z) - 1
         val jobs = ArrayList<Triple<Int, Int, Int>>(10)
@@ -181,28 +211,47 @@ object OpenFreeMapVectors {
             jobs.add(Triple(12, px, py))
         }
 
-        val allRoads = ArrayList<LiteVectorRoad>(2000)
+        val allRoads = ArrayList<LiteVectorRoad>(1600)
         val allPlaces = ArrayList<LiteVectorPlace>(260)
-        val allPolys = ArrayList<LiteVectorPoly>(600)
+        val allPolys = ArrayList<LiteVectorPoly>(520)
         val seenPlaces = HashSet<String>(260)
         val lock = Any()
         val latch = CountDownLatch(jobs.size)
+        var wroteAnyTile = false
 
         for ((tz, tx, ty) in jobs) {
-            Thread {
+            val placesOnly = (zoomBucket == 0 && tz == 12)
+            val memKey = "${tz}_${tx}_${ty}_${zoomBucket}_${if (placesOnly) 1 else 0}"
+            val memHit = decodedTileCache.get(memKey)
+            if (memHit != null) {
+                synchronized(lock) {
+                    if (!placesOnly) {
+                        allRoads.addAll(memHit.roads)
+                        allPolys.addAll(memHit.polys)
+                    }
+                    for (pl in memHit.places) {
+                        if (pl.normName.isNotEmpty() && seenPlaces.add(pl.normName)) {
+                            allPlaces.add(pl)
+                        }
+                    }
+                }
+                latch.countDown()
+                continue
+            }
+            tileExec.execute {
                 try {
                     val bytes = fetchTileBytes(ctx, tpl, tz, tx, ty)
                     if (bytes != null) {
-                        val placesOnly = (zoomBucket == 0 && tz == 12)
+                        wroteAnyTile = true
                         val bundle = decodeMvtTile(bytes, tz, tx, ty, zoomBucket, placesOnly)
+                        decodedTileCache.put(memKey, bundle)
                         synchronized(lock) {
                             if (!placesOnly) {
                                 allRoads.addAll(bundle.roads)
                                 allPolys.addAll(bundle.polys)
                             }
                             for (pl in bundle.places) {
-                                val k = pl.name.trim().lowercase()
-                                if (k.isNotEmpty() && seenPlaces.add(k)) {
+                                if (pl.normName.isNotEmpty() && seenPlaces.add(pl.normName)) {
                                     allPlaces.add(pl)
                                 }
                             }
@@ -212,12 +261,14 @@ object OpenFreeMapVectors {
                 } finally {
                     latch.countDown()
                 }
-            }.start()
+            }
         }
 
         try {
             latch.await(7000L, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {}
+
+        if (wroteAnyTile) pruneDiskCache(tileCacheDir(ctx))
 
         // Distance-prioritize roads around (lat, lon) so nearby streets NEVER get dropped by distant tiles!
         val maxRoadDegSq = when (zoomBucket) {
@@ -225,49 +276,55 @@ object OpenFreeMapVectors {
             1 -> 0.14 * 0.14
             else -> 0.038 * 0.038
         }
-        val roadCap = when (zoomBucket) { 2 -> 850; 1 -> 1050; else -> 1150 }
-        val scoredRoads = ArrayList<Pair<Double, LiteVectorRoad>>(allRoads.size)
+        val roadCap = when (zoomBucket) { 2 -> 550; 1 -> 700; else -> 1150 }
+        val scoredRoads = ArrayList<LiteVectorRoad>(allRoads.size)
+        val weights = DoubleArray(allRoads.size)
+        var nScored = 0
         for (rd in allRoads) {
-            val mid = rd.pts[rd.pts.size / 2]
-            val d2 = sqDistDeg(lat, lon, mid.first, mid.second)
+            val midIdx = (rd.pts.size / 4) * 2
+            val d2 = sqDistDeg(lat, lon, rd.pts[midIdx], rd.pts[midIdx + 1])
             if (d2 <= maxRoadDegSq) {
-                // Give highways/arterials a priority boost while staying anchored near (lat, lon)
                 val weight = when (rd.tier) {
                     3 -> d2 * 0.25
                     2 -> d2 * 0.55
                     1 -> d2 * 0.85
                     else -> d2
                 }
-                scoredRoads.add(weight to rd)
+                weights[nScored++] = weight
+                scoredRoads.add(rd)
             }
         }
-        scoredRoads.sortBy { it.first }
-        val finalRoads = ArrayList<LiteVectorRoad>(minOf(roadCap, scoredRoads.size))
-        for (i in 0 until minOf(roadCap, scoredRoads.size)) {
-            finalRoads.add(scoredRoads[i].second)
+        val roadOrder = (0 until nScored).sortedBy { weights[it] }
+        val takeRoads = minOf(roadCap, nScored)
+        val finalRoads = ArrayList<LiteVectorRoad>(takeRoads)
+        for (i in 0 until takeRoads) {
+            finalRoads.add(scoredRoads[roadOrder[i]])
         }
         // Draw lower-tier streets first, highways cleanly on top
         finalRoads.sortBy { it.tier }
 
         // Distance-prioritize 2D building/landuse/park/water blocks around (lat, lon)
-        val polyCap = when (zoomBucket) { 2 -> 320; 1 -> 420; else -> 450 }
+        val polyCap = when (zoomBucket) { 2 -> 180; 1 -> 260; else -> 450 }
         val maxPolyDegSq = when (zoomBucket) {
             2 -> 0.30 * 0.30
             1 -> 0.12 * 0.12
             else -> 0.028 * 0.028
         }
-        val scoredPolys = ArrayList<Pair<Double, LiteVectorPoly>>(allPolys.size)
+        val scoredPolys = ArrayList<LiteVectorPoly>(allPolys.size)
+        val polyWeights = DoubleArray(allPolys.size)
+        var nPolys = 0
         for (pl in allPolys) {
-            val p0 = pl.pts[0]
-            val d2 = sqDistDeg(lat, lon, p0.first, p0.second)
+            val d2 = sqDistDeg(lat, lon, pl.pts[0], pl.pts[1])
             if (d2 <= maxPolyDegSq) {
-                scoredPolys.add(d2 to pl)
+                polyWeights[nPolys++] = d2
+                scoredPolys.add(pl)
             }
         }
-        scoredPolys.sortBy { it.first }
-        val finalPolys = ArrayList<LiteVectorPoly>(minOf(polyCap, scoredPolys.size))
-        for (i in 0 until minOf(polyCap, scoredPolys.size)) {
-            finalPolys.add(scoredPolys[i].second)
+        val polyOrder = (0 until nPolys).sortedBy { polyWeights[it] }
+        val takePolys = minOf(polyCap, nPolys)
+        val finalPolys = ArrayList<LiteVectorPoly>(takePolys)
+        for (i in 0 until takePolys) {
+            finalPolys.add(scoredPolys[polyOrder[i]])
         }
         // Draw landuse (0) -> parks (1) -> water (2) -> 2D buildings (3) on top
         finalPolys.sortBy { it.kind }
@@ -500,7 +557,7 @@ object OpenFreeMapVectors {
                 }.trim()
                 val lines = decodeLineStrings(buf, gs.first, gs.second, z, tx, ty, extent)
                 for (pts in lines) {
-                    if (pts.size >= 2) {
+                    if (pts.size >= 4) {
                         outRoads.add(LiteVectorRoad(rName, tier, pts, (featId xor (tx.toLong() shl 16) xor ty.toLong()).hashCode()))
                     }
                 }
@@ -554,12 +611,32 @@ object OpenFreeMapVectors {
         tx: Int,
         ty: Int,
         extent: Int
-    ): List<List<Pair<Double, Double>>> {
+    ): List<DoubleArray> {
         val gr = PbReader(buf, start, end)
-        val lines = ArrayList<List<Pair<Double, Double>>>(4)
-        var cur: ArrayList<Pair<Double, Double>>? = null
+        val lines = ArrayList<DoubleArray>(4)
+        val n = (1 shl z).toDouble()
+        val invN = 360.0 / n
+        val invExt = 1.0 / extent.toDouble()
+        val twoPiOverN = 2.0 * PI / n
+        var coords = DoubleArray(16)
+        var len = 0
         var cx = 0
         var cy = 0
+
+        fun pushPoint(px: Int, py: Int) {
+            if (len + 2 > coords.size) coords = coords.copyOf(coords.size * 2)
+            val fx = tx.toDouble() + px.toDouble() * invExt
+            val fy = ty.toDouble() + py.toDouble() * invExt
+            val lon = fx * invN - 180.0
+            val lat = Math.toDegrees(atan(sinh(PI - fy * twoPiOverN)))
+            coords[len++] = lat
+            coords[len++] = lon
+        }
+
+        fun flush() {
+            if (len >= 4) lines.add(coords.copyOf(len))
+            len = 0
+        }
 
         while (gr.hasMore()) {
             val cmdInt = gr.readVarint().toInt()
@@ -572,10 +649,8 @@ object OpenFreeMapVectors {
                         cx += zigzag(gr.readVarint().toInt())
                         if (!gr.hasMore()) break
                         cy += zigzag(gr.readVarint().toInt())
-                        cur?.let { if (it.size >= 2) lines.add(it) }
-                        cur = ArrayList<Pair<Double, Double>>(8).apply {
-                            add(tilePixelToLatLon(z, tx, ty, cx, cy, extent))
-                        }
+                        flush()
+                        pushPoint(cx, cy)
                     }
                 }
                 2 -> { // LineTo
@@ -584,16 +659,20 @@ object OpenFreeMapVectors {
                         cx += zigzag(gr.readVarint().toInt())
                         if (!gr.hasMore()) break
                         cy += zigzag(gr.readVarint().toInt())
-                        cur?.add(tilePixelToLatLon(z, tx, ty, cx, cy, extent))
+                        pushPoint(cx, cy)
                     }
                 }
                 7 -> { // ClosePath
-                    cur?.firstOrNull()?.let { cur?.add(it) }
+                    if (len >= 2) {
+                        if (len + 2 > coords.size) coords = coords.copyOf(coords.size * 2)
+                        coords[len++] = coords[0]
+                        coords[len++] = coords[1]
+                    }
                 }
                 else -> break
             }
         }
-        cur?.let { if (it.size >= 2) lines.add(it) }
+        flush()
         return lines
     }
 
@@ -606,12 +685,27 @@ object OpenFreeMapVectors {
         ty: Int,
         extent: Int,
         maxRings: Int
-    ): List<List<Pair<Double, Double>>> {
+    ): List<DoubleArray> {
         val gr = PbReader(buf, start, end)
-        val rings = ArrayList<List<Pair<Double, Double>>>(8)
-        var cur: ArrayList<Pair<Double, Double>>? = null
+        val rings = ArrayList<DoubleArray>(8)
+        val n = (1 shl z).toDouble()
+        val invN = 360.0 / n
+        val invExt = 1.0 / extent.toDouble()
+        val twoPiOverN = 2.0 * PI / n
+        var coords = DoubleArray(16)
+        var len = 0
         var cx = 0
         var cy = 0
+
+        fun pushPoint(px: Int, py: Int) {
+            if (len + 2 > coords.size) coords = coords.copyOf(coords.size * 2)
+            val fx = tx.toDouble() + px.toDouble() * invExt
+            val fy = ty.toDouble() + py.toDouble() * invExt
+            val lon = fx * invN - 180.0
+            val lat = Math.toDegrees(atan(sinh(PI - fy * twoPiOverN)))
+            coords[len++] = lat
+            coords[len++] = lon
+        }
 
         while (gr.hasMore() && rings.size < maxRings) {
             val cmdInt = gr.readVarint().toInt()
@@ -624,9 +718,8 @@ object OpenFreeMapVectors {
                         cx += zigzag(gr.readVarint().toInt())
                         if (!gr.hasMore()) break
                         cy += zigzag(gr.readVarint().toInt())
-                        cur = ArrayList<Pair<Double, Double>>(8).apply {
-                            add(tilePixelToLatLon(z, tx, ty, cx, cy, extent))
-                        }
+                        len = 0
+                        pushPoint(cx, cy)
                     }
                 }
                 2 -> { // LineTo
@@ -635,14 +728,12 @@ object OpenFreeMapVectors {
                         cx += zigzag(gr.readVarint().toInt())
                         if (!gr.hasMore()) break
                         cy += zigzag(gr.readVarint().toInt())
-                        cur?.add(tilePixelToLatLon(z, tx, ty, cx, cy, extent))
+                        pushPoint(cx, cy)
                     }
                 }
                 7 -> { // ClosePath
-                    cur?.let {
-                        if (it.size >= 3) rings.add(it)
-                    }
-                    cur = null
+                    if (len >= 6) rings.add(coords.copyOf(len))
+                    len = 0
                 }
                 else -> break
             }

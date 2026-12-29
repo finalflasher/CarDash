@@ -91,6 +91,7 @@ object VektorIcons {
             color = Color.WHITE
             style = Paint.Style.FILL
         }
+        private val scratchRect = RectF()
 
         override fun getIntrinsicWidth(): Int = 72
         override fun getIntrinsicHeight(): Int = 72
@@ -159,14 +160,14 @@ object VektorIcons {
 
             fun drawRectShape(l: Float, t: Float, r: Float, bt: Float, rad: Float = cr, allowFill: Boolean = true) {
                 val rr = if (sharp) 0f else rad
-                val rect = RectF(l, t, r, bt)
+                scratchRect.set(l, t, r, bt)
                 val fa = if (allowFill) bodyFillAlpha() else 0
                 if (fa > 0) {
                     fillPaint.alpha = fa
-                    canvas.drawRoundRect(rect, rr, rr, fillPaint)
+                    canvas.drawRoundRect(scratchRect, rr, rr, fillPaint)
                 }
                 if (!isFilled || !allowFill) {
-                    canvas.drawRoundRect(rect, rr, rr, strokePaint)
+                    canvas.drawRoundRect(scratchRect, rr, rr, strokePaint)
                 }
             }
 

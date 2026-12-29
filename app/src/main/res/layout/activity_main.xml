@@ -31,15 +31,17 @@
                 android:gravity="center_horizontal"
                 android:orientation="vertical"
                 android:paddingVertical="14dp"
-                android:paddingHorizontal="6dp">
+                android:paddingHorizontal="2dp">
 
                 <TextClock
                     android:id="@+id/dockClock"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:format12Hour="hh:mm"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:textColor="@color/text_primary"
-                    android:textSize="16sp"
+                    android:textSize="12sp"
                     android:textStyle="bold" />
 
                 <View

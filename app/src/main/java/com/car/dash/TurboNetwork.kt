@@ -88,18 +88,30 @@ object TurboNetwork {
     const val CHROME_MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
-    private fun fastDispatcher(maxReq: Int, maxPerHost: Int): Dispatcher =
-        Dispatcher(Executors.newCachedThreadPool()).apply {
+    private fun fastDispatcher(maxReq: Int, maxPerHost: Int, name: String = "VektorNet"): Dispatcher {
+        val pool = java.util.concurrent.ThreadPoolExecutor(
+            0,
+            maxReq.coerceAtLeast(4),
+            45L,
+            TimeUnit.SECONDS,
+            java.util.concurrent.SynchronousQueue(),
+            java.util.concurrent.ThreadFactory { r ->
+                Thread(r, name).apply { isDaemon = true }
+            },
+            java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy()
+        )
+        return Dispatcher(pool).apply {
             maxRequests = maxReq
             maxRequestsPerHost = maxPerHost
         }
+    }
 
     // High-concurrency foreground client (Innertube, OSRM, Overpass, album fetch)
     val playbackClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(fastDispatcher(64, 24))
+        .dispatcher(fastDispatcher(32, 16, "VektorPlayNet"))
         .dns(Ipv4FirstDns)
         .pingInterval(15, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
+        .connectionPool(ConnectionPool(12, 60, TimeUnit.SECONDS))
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
@@ -110,10 +122,10 @@ object TurboNetwork {
 
     // Ultra-snappy fail-fast probe client for Kino DASH/MP4 stream races (<5s cap)
     val fastProbeClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(fastDispatcher(64, 24))
+        .dispatcher(fastDispatcher(24, 12, "VektorProbeNet"))
         .dns(Ipv4FirstDns)
         .pingInterval(15, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
+        .connectionPool(ConnectionPool(12, 60, TimeUnit.SECONDS))
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
         .writeTimeout(5, TimeUnit.SECONDS)
@@ -123,10 +135,10 @@ object TurboNetwork {
         .build()
 
     val playbackNoRedirectClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(fastDispatcher(64, 24))
+        .dispatcher(fastDispatcher(24, 12, "VektorNoRedirNet"))
         .dns(Ipv4FirstDns)
         .pingInterval(15, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
+        .connectionPool(ConnectionPool(12, 60, TimeUnit.SECONDS))
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
         .writeTimeout(6, TimeUnit.SECONDS)
@@ -139,9 +151,9 @@ object TurboNetwork {
     // Isolated low-priority background client for Kino pre-warming & title HEAD lookups
     // Never blocks foreground taps or ExoPlayer sockets!
     val backgroundClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(fastDispatcher(12, 4))
+        .dispatcher(fastDispatcher(10, 4, "VektorBgNet"))
         .dns(Ipv4FirstDns)
-        .connectionPool(ConnectionPool(6, 30, TimeUnit.SECONDS))
+        .connectionPool(ConnectionPool(6, 45, TimeUnit.SECONDS))
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(7, TimeUnit.SECONDS)
         .writeTimeout(5, TimeUnit.SECONDS)
@@ -150,12 +162,12 @@ object TurboNetwork {
         .followRedirects(true)
         .build()
 
-    // Dedicated ExoPlayer OkHttpDataSource client with 2MB TCP receive buffer & 16-connection pool
+    // Dedicated ExoPlayer OkHttpDataSource client with 2MB TCP receive buffer & 12-connection pool
     val mediaClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(fastDispatcher(48, 16))
+        .dispatcher(fastDispatcher(24, 12, "VektorMediaNet"))
         .dns(Ipv4FirstDns)
         .socketFactory(TurboSocketFactory())
-        .connectionPool(ConnectionPool(16, 45, TimeUnit.SECONDS))
+        .connectionPool(ConnectionPool(12, 60, TimeUnit.SECONDS))
         .pingInterval(15, TimeUnit.SECONDS)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)

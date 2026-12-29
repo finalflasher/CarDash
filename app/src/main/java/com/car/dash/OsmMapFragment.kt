@@ -163,7 +163,33 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var btnVoiceMode: ImageButton
     private lateinit var btnMapFullscreen: ImageButton
     private lateinit var btnRailMore: Button
+    private lateinit var mapRightRailOuterRef: View
+    private lateinit var inlineOriginPanel: LinearLayout
+    private lateinit var inlineOriginInput: EditText
+    private lateinit var inlineOriginResults: LinearLayout
     private var railExpandedInSimpleMode: Boolean = false
+    private val railAutoCollapseRunnable = Runnable {
+        if (isAdded && railExpandedInSimpleMode) {
+            railExpandedInSimpleMode = false
+            applyRightRailSimpleVisibility()
+        }
+    }
+    private fun resetRailAutoCollapseTimer() {
+        autoRelockHandler.removeCallbacks(railAutoCollapseRunnable)
+        if (railExpandedInSimpleMode) {
+            autoRelockHandler.postDelayed(railAutoCollapseRunnable, 5_000L)
+        }
+    }
+    private fun railButtonSizePx(ctx: Context): Int {
+        val dm = resources.displayMetrics
+        val heightDp = dm.heightPixels / dm.density.coerceAtLeast(1f)
+        return AppConfig.dp(ctx, if (heightDp < 460f) 32 else 38)
+    }
+    private fun railGapPx(ctx: Context): Int {
+        val dm = resources.displayMetrics
+        val heightDp = dm.heightPixels / dm.density.coerceAtLeast(1f)
+        return AppConfig.dp(ctx, if (heightDp < 460f) 4 else 6, false)
+    }
     private var isPickingOfflineArea: Boolean = false
     private var navTripStartMeters: Double = 0.0
     private var navTripStartMs: Long = 0L
@@ -172,6 +198,12 @@ class OsmMapFragment : Fragment(), LocationListener {
     private lateinit var overviewAltRoutesBar: LinearLayout
     private var overviewAltRefreshJob: Job? = null
     private lateinit var mapTimePill: android.widget.TextClock
+    private lateinit var searchMicBtnRef: View
+    private lateinit var searchGoBtnRef: ImageButton
+    private lateinit var navCollapsedSearchBtn: ImageButton
+    private var navSearchExpanded: Boolean = false
+    private var leftDockIsHidden: Boolean = false
+    private var lastPanelWidthPx: Int = -1
     private lateinit var speedCamBanner: TextView
     private lateinit var avgSpeedZonePill: TextView
     private lateinit var trafficDelayPill: TextView
@@ -449,6 +481,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         currentLat = savedLoc.first
         currentLon = savedLoc.second
         currentBearing = AppConfig.getLastBearing(ctx)
+        activeCamPresetIdx = AppConfig.getLastCamPresetIdx(ctx).coerceIn(0, cameraPresets.lastIndex)
         currentLocSource = "GPS Locking..."
         tripDistanceMeters = AppConfig.getTripDistanceMeters(ctx).toDouble()
         tripActiveMs = AppConfig.getTripActiveMs(ctx)
@@ -456,6 +489,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         cngTankDrivenMeters = AppConfig.getCngTankDrivenMeters(ctx).toDouble()
 
         mapRoot = FrameLayout(ctx)
+        mapRoot.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val newW = right - left
+            val oldW = oldRight - oldLeft
+            if (newW > 0 && newW != oldW) {
+                mapRoot.post { updateMapCompactModeForWidth(newW) }
+            }
+        }
 
         liteNavView = LiteNavCanvasView(ctx).apply {
             visibility = View.VISIBLE
@@ -504,7 +544,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                     setTextColor(pNow.textPrimary)
                     setOnClickListener {
                         isPickingOriginPin = false
+                        liteNavView?.setAutoRecenterBlocked(false)
                         pinPickerOverlay.isVisible = false
+                        syncRightRailOverlayVisibility()
                         webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(false);", null)
                     }
                 }
@@ -548,7 +590,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             includeFontPadding = false
             setPadding(0, 0, AppConfig.dp(ctx, 4, false), 0)
             ellipsize = TextUtils.TruncateAt.END
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
             setOnFocusChangeListener { _, hasFocus ->
                 if (hasFocus) {
                     val q = text?.toString().orEmpty().trim()
@@ -589,15 +631,19 @@ class OsmMapFragment : Fragment(), LocationListener {
                 searchAndPreview(spoken)
             }
         }
+        searchMicBtnRef = btnMic
         val btnGo = makeIconBtn(ctx, R.drawable.ic_search, "Search") {
             hideKeyboard(searchInput)
             val q = searchInput.text?.toString().orEmpty().trim()
             if (q.isEmpty()) showRecentPlacesDropdown() else schedulePlaceSuggestions(q)
         }
+        searchGoBtnRef = btnGo
+        val sbIconSz = AppConfig.dp(ctx, VektorTokens.SEARCH_ICON_DP, true)
+        val sbIconGap = AppConfig.dp(ctx, VektorTokens.SEARCH_ICON_GAP_DP, false)
         searchBar.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
-        searchBar.addView(btnClearSearch, LinearLayout.LayoutParams(AppConfig.dp(ctx, 32), AppConfig.dp(ctx, 32)).apply { marginStart = AppConfig.dp(ctx, 2) })
-        searchBar.addView(btnMic, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 4) })
-        searchBar.addView(btnGo, LinearLayout.LayoutParams(AppConfig.dp(ctx, 36), AppConfig.dp(ctx, 36)).apply { marginStart = AppConfig.dp(ctx, 6) })
+        searchBar.addView(btnClearSearch, LinearLayout.LayoutParams(sbIconSz, sbIconSz).apply { marginEnd = sbIconGap })
+        searchBar.addView(btnMic, LinearLayout.LayoutParams(sbIconSz, sbIconSz).apply { marginEnd = sbIconGap })
+        searchBar.addView(btnGo, LinearLayout.LayoutParams(sbIconSz, sbIconSz))
 
         searchSuggestionsBox = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -612,7 +658,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             visibility = View.GONE
             elevation = 0f
         }
-        speedText = TextView(ctx).apply { text = "0" }
+        speedText = TextView(ctx).apply {
+            text = "0"
+            VektorTokens.applyTabularDigits(this)
+        }
         unitText = TextView(ctx).apply { text = "km/h" }
         gpsStatusDot = View(ctx).apply {
             background = GradientDrawable().apply {
@@ -637,9 +686,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val signSz = AppConfig.dp(ctx, 42)
+        val signSz = AppConfig.dp(ctx, 32, true)
         speedCluster.addView(speedLimitSign, LinearLayout.LayoutParams(signSz, signSz).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
-        speedCluster.addView(speedCard, LinearLayout.LayoutParams(-2, AppConfig.dp(ctx, 42, false)))
+        speedCluster.addView(speedCard, LinearLayout.LayoutParams(-2, AppConfig.dp(ctx, 32, true)))
 
         // Ultra-Minimal Monotone Turn-by-Turn Pill
         navBannerCard = LinearLayout(ctx).apply {
@@ -744,7 +793,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopInput = EditText(ctx).apply {
             hint = "Petrol pump, dhaba, cafe, ATM..."
             isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
             setOnEditorActionListener { v, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
                     hideKeyboard(v)
@@ -801,32 +850,55 @@ class OsmMapFragment : Fragment(), LocationListener {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
-            textSize = AppConfig.sp(ctx, 13.5f)
+            textSize = AppConfig.sp(ctx, 11.5f)
+            includeFontPadding = false
             typeface = AppConfig.getTypeface(ctx, extraBold = true)
-            setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 10, false))
-            setOnClickListener { showChooseOriginDialog() }
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+            setOnClickListener { toggleInlineOriginPicker() }
         }
         previewTitle = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 6, false))
+            includeFontPadding = false
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 4, false))
         }
-        endpointsCol.addView(btnOriginPill, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+        endpointsCol.addView(btnOriginPill, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 3, false) })
         endpointsCol.addView(previewTitle, LinearLayout.LayoutParams(-1, -2))
 
         btnSwapOriginDest = TextView(ctx).apply {
             text = "⇅"
-            textSize = AppConfig.sp(ctx, 18f)
+            textSize = AppConfig.sp(ctx, 15f)
             typeface = AppConfig.getTypeface(ctx, extraBold = true)
             gravity = Gravity.CENTER
-            minWidth = AppConfig.dp(ctx, 44, false)
-            minHeight = AppConfig.dp(ctx, 64, false)
-            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false))
+            minWidth = AppConfig.dp(ctx, 36, false)
+            minHeight = AppConfig.dp(ctx, 44, false)
+            setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 4, false))
             setOnClickListener { swapOriginAndDestination() }
         }
-        endpointsRow.addView(endpointsCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
-        endpointsRow.addView(btnSwapOriginDest, LinearLayout.LayoutParams(AppConfig.dp(ctx, 46, false), LinearLayout.LayoutParams.MATCH_PARENT))
-        previewCard.addView(endpointsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
+        endpointsRow.addView(endpointsCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 6, false) })
+        endpointsRow.addView(btnSwapOriginDest, LinearLayout.LayoutParams(AppConfig.dp(ctx, 38, false), LinearLayout.LayoutParams.MATCH_PARENT))
+        inlineOriginPanel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 6, false))
+        }
+        inlineOriginInput = EditText(ctx).apply {
+            hint = "Search starting point..."
+            isSingleLine = true
+            textSize = AppConfig.sp(ctx, 11.5f)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+            setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 5, false))
+            setOnEditorActionListener { v, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    hideKeyboard(v)
+                    runInlineOriginSearch()
+                    true
+                } else false
+            }
+        }
+        inlineOriginResults = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        previewCard.addView(endpointsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 3, false) })
+        previewCard.addView(inlineOriginPanel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 4, false) })
         previewMeta = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -835,19 +907,28 @@ class OsmMapFragment : Fragment(), LocationListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        val prevBtnH = AppConfig.dp(ctx, 36, true)
         btnStartNav = Button(ctx).apply {
-            text = "Start Navigation"
+            text = "Start"
             isAllCaps = false
+            minHeight = 0
+            minimumHeight = 0
+            includeFontPadding = false
+            textSize = AppConfig.sp(ctx, 13f)
             setTextColor(Color.WHITE)
             setOnClickListener { startActiveNavigation() }
         }
         btnClosePreview = Button(ctx).apply {
-            text = "Close"
+            text = "Cancel"
             isAllCaps = false
+            minHeight = 0
+            minimumHeight = 0
+            includeFontPadding = false
+            textSize = AppConfig.sp(ctx, 12f)
             setOnClickListener { clearRouteAndPreview() }
         }
-        previewBtnRow.addView(btnStartNav, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
-        previewBtnRow.addView(btnClosePreview, LinearLayout.LayoutParams(-2, -2))
+        previewBtnRow.addView(btnStartNav, LinearLayout.LayoutParams(0, prevBtnH, 1f).apply { marginEnd = AppConfig.dp(ctx, 8, false) })
+        previewBtnRow.addView(btnClosePreview, LinearLayout.LayoutParams(-2, prevBtnH))
         routeOptionsRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -890,7 +971,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
-        btnRecenterRef = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Zoom / Recenter") { handleCameraOrRecenterTap() }
+        btnRecenterRef = makeIconBtn(ctx, R.drawable.ic_gps, "Camera Zoom / Recenter") {
+            resetRailAutoCollapseTimer()
+            handleCameraOrRecenterTap()
+        }
 
         // 1-Tap 2D Performance Mode <-> 3D Map Mode Toggle (3D Cube icon, always visible above Recenter)
         val initIsArrow = AppConfig.getCarAvatarStyle(ctx) == CarAvatarStyle.ARROW
@@ -899,6 +983,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             if (initIsArrow) R.drawable.ic_nav_arrow_mode else R.drawable.ic_car_mode,
             "Toggle Car / Arrow"
         ) {
+            resetRailAutoCollapseTimer()
             val c = requireContext()
             val cur = AppConfig.getCarAvatarStyle(c)
             val next = if (cur == CarAvatarStyle.ARROW) CarAvatarStyle.HYUNDAI_I20 else CarAvatarStyle.ARROW
@@ -908,29 +993,28 @@ class OsmMapFragment : Fragment(), LocationListener {
                 if (next == CarAvatarStyle.ARROW) R.drawable.ic_nav_arrow_mode else R.drawable.ic_car_mode
             )
             liteNavView?.invalidate()
-            Toast.makeText(c, if (next == CarAvatarStyle.ARROW) "Nav Arrow" else "3D Car Model", Toast.LENGTH_SHORT).show()
+            showQuickToast(if (next == CarAvatarStyle.ARROW) "Nav Arrow" else "3D Car Model")
         }
         btnViewMode = makeIconBtn(ctx, R.drawable.ic_cube_3d, "Toggle 2D / 3D") {
+            resetRailAutoCollapseTimer()
             val nextPerf = !AppConfig.isMapPerformanceMode(ctx)
             AppConfig.setMapPerformanceMode(ctx, nextPerf)
             applyPerformanceMode(nextPerf)
-            Toast.makeText(
-                ctx,
-                if (nextPerf) "2D Top-Down Mode" else "3D Chase Mode",
-                Toast.LENGTH_SHORT
-            ).show()
+            showQuickToast(if (nextPerf) "2D Top-Down Mode" else "3D Chase Mode")
         }
 
         btnTrafficToggle = makeIconBtn(ctx, R.drawable.ic_traffic, "Toggle Live Traffic") {
+            resetRailAutoCollapseTimer()
             val next = !AppConfig.isTrafficLayerEnabled(ctx)
             AppConfig.setTrafficLayerEnabled(ctx, next)
             liteNavView?.setTrafficVisible(next)
             webMapView?.evaluateJavascript("window.setTrafficVisible && window.setTrafficVisible($next);", null)
             updateTrafficChipLabel()
-            Toast.makeText(ctx, if (next) "Live Traffic: ON" else "Live Traffic: OFF", Toast.LENGTH_SHORT).show()
+            showQuickToast(if (next) "Live Traffic: ON" else "Live Traffic: OFF")
         }
 
         btnPinCam = makeIconBtn(ctx, R.drawable.ic_pin_add, "Pin Road Alert") {
+            resetRailAutoCollapseTimer()
             showPinSpeedCameraDialog()
         }
 
@@ -943,6 +1027,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             },
             "Cycle Day / Grey / Night Theme"
         ) {
+            resetRailAutoCollapseTimer()
             val nextMode = AppConfig.cycleDayGreyNight(ctx)
             (activity as? MainActivity)?.applyGlobalAppearance(rebuildSettings = true)
             val lbl = when (nextMode) {
@@ -950,10 +1035,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                 ThemeMode.GREY -> "Grey Mode"
                 else -> "Night Mode"
             }
-            Toast.makeText(ctx, lbl, Toast.LENGTH_SHORT).show()
+            showQuickToast(lbl)
         }
 
         btnVoiceMode = makeIconBtn(ctx, R.drawable.ic_voice_full, "Voice Guidance Mode") {
+            resetRailAutoCollapseTimer()
             val cur = AppConfig.getVoiceGuidanceMode(ctx)
             val next = when (cur) {
                 VoiceGuidanceMode.FULL -> VoiceGuidanceMode.ALERTS_ONLY
@@ -966,10 +1052,11 @@ class OsmMapFragment : Fragment(), LocationListener {
                 releaseTtsAudioFocus()
             }
             updateVoiceModeButton()
-            Toast.makeText(ctx, "Voice: ${next.label}", Toast.LENGTH_SHORT).show()
+            showQuickToast("Voice: ${next.label}")
         }
 
         btnMapFullscreen = makeIconBtn(ctx, R.drawable.ic_fullscreen, "Toggle Map Fullscreen") {
+            resetRailAutoCollapseTimer()
             val full = (activity as? MainActivity)?.toggleMapFullscreen() ?: false
             VektorIcons.set(btnMapFullscreen, if (full) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen)
         }
@@ -994,16 +1081,14 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnClickListener { showAvgSpeedZoneDialog() }
         }
 
-        val pillPadH = AppConfig.dp(ctx, 8, false)
-        val pillPadV = AppConfig.dp(ctx, 8, false)
-        val pillMinH = AppConfig.dp(ctx, 36, false)
+        val pillPadH = AppConfig.dp(ctx, 4, false)
         tripMeterPill = TextView(ctx).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
-            minHeight = pillMinH
-            setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
-            elevation = AppConfig.dp(ctx, 3, false).toFloat()
+            includeFontPadding = false
+            VektorTokens.applyTabularDigits(this)
+            setPadding(pillPadH, 0, pillPadH, 0)
             setOnClickListener { showTripMeterDialog() }
         }
 
@@ -1011,9 +1096,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
-            minHeight = pillMinH
-            setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
-            elevation = AppConfig.dp(ctx, 3, false).toFloat()
+            includeFontPadding = false
+            VektorTokens.applyTabularDigits(this)
+            setPadding(pillPadH, 0, pillPadH, 0)
             setOnClickListener { showCngRangeDialog() }
         }
 
@@ -1022,9 +1107,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
-            minHeight = pillMinH
-            setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
-            elevation = AppConfig.dp(ctx, 3, false).toFloat()
+            includeFontPadding = false
+            VektorTokens.applyTabularDigits(this)
+            setPadding(pillPadH, 0, pillPadH, 0)
             setOnClickListener { openObdDiagnostics() }
         }
 
@@ -1033,9 +1118,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
-            minHeight = pillMinH
-            setPadding(pillPadH, pillPadV, pillPadH, pillPadV)
-            elevation = AppConfig.dp(ctx, 3, false).toFloat()
+            includeFontPadding = false
+            VektorTokens.applyTabularDigits(this)
+            setPadding(pillPadH, 0, pillPadH, 0)
             setOnClickListener {
                 val info = buildString {
                     if (lastVoltageLabel.isNotBlank()) append("Battery: $lastVoltageLabel")
@@ -1063,6 +1148,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         btnAddStopNav = makeIconBtn(ctx, R.drawable.ic_search, "Add Stop Along Route") {
+            resetRailAutoCollapseTimer()
             toggleAddStopPanel()
         }.apply {
             visibility = View.GONE
@@ -1070,8 +1156,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         btnRailMore = Button(ctx).apply {
-            text = "•••"
+            text = "+"
             isAllCaps = false
+            includeFontPadding = false
             gravity = Gravity.CENTER
             minHeight = 0
             minimumHeight = 0
@@ -1082,10 +1169,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             setOnClickListener {
                 railExpandedInSimpleMode = !railExpandedInSimpleMode
                 applyRightRailSimpleVisibility()
+                if (railExpandedInSimpleMode) {
+                    resetRailAutoCollapseTimer()
+                } else {
+                    autoRelockHandler.removeCallbacks(railAutoCollapseRunnable)
+                }
             }
         }
-        val railSz = AppConfig.dp(ctx, 38)
-        val railGap = AppConfig.dp(ctx, 6, false)
+        val railSz = railButtonSizePx(ctx)
+        val railGap = railGapPx(ctx)
         // Secondary buttons on TOP so tapping ••• expands UPWARDS while ••• stays pinned at the very bottom
         mapRightRail.addView(btnMapFullscreen, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnVoiceMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
@@ -1095,8 +1187,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         mapRightRail.addView(btnViewMode, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnAddStopNav, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
         mapRightRail.addView(btnRecenterRef, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
-        mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz).apply { bottomMargin = railGap })
-        mapRightRail.addView(btnRailMore, LinearLayout.LayoutParams(railSz, railSz))
+        mapRightRail.addView(btnThemeToggle, LinearLayout.LayoutParams(railSz, railSz))
 
         val topOverlay = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         topOverlayRef = topOverlay
@@ -1123,9 +1214,18 @@ class OsmMapFragment : Fragment(), LocationListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val topBarH = AppConfig.dp(ctx, 42, true)
-        topRow.addView(mapTimePill, LinearLayout.LayoutParams(-2, topBarH).apply { marginEnd = AppConfig.dp(ctx, 8) })
-        topRow.addView(searchBar, LinearLayout.LayoutParams(0, topBarH, 1f).apply { marginEnd = AppConfig.dp(ctx, 8) })
+        val topBarH = VektorTokens.barHeightPx(ctx)
+        navCollapsedSearchBtn = makeIconBtn(ctx, R.drawable.ic_search, "Search Destination") {
+            navSearchExpanded = true
+            syncNavSearchCollapseState()
+            searchInput.requestFocus()
+        }.apply {
+            visibility = View.GONE
+        }
+        VektorTokens.applyTabularDigits(mapTimePill)
+        topRow.addView(mapTimePill, LinearLayout.LayoutParams(-2, topBarH).apply { marginEnd = AppConfig.dp(ctx, 6) })
+        topRow.addView(navCollapsedSearchBtn, LinearLayout.LayoutParams(topBarH, topBarH).apply { marginEnd = AppConfig.dp(ctx, 6) })
+        topRow.addView(searchBar, LinearLayout.LayoutParams(0, topBarH, 1f).apply { marginEnd = AppConfig.dp(ctx, 6) })
         topRow.addView(speedCluster, LinearLayout.LayoutParams(-2, topBarH))
         topOverlay.addView(topRow)
         gpsBadge.isVisible = false
@@ -1155,7 +1255,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         telemetryBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = AppConfig.dp(ctx, 38, false)
             elevation = AppConfig.dp(ctx, 2, false).toFloat()
         }
         telemetryBar.addView(tripMeterPill, LinearLayout.LayoutParams(-2, -2))
@@ -1176,7 +1275,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        bottomBarRow.addView(telemetryScroll, LinearLayout.LayoutParams(0, -2, 1f))
+        bottomBarRow.addView(telemetryScroll, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            marginEnd = railButtonSizePx(ctx) + AppConfig.dp(ctx, 10, false)
+        })
 
         overviewAltRoutesBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1188,8 +1289,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         bottomStackRef = bottomStack
         bottomStack.addView(previewCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 6) })
         bottomStack.addView(overviewAltRoutesBar, LinearLayout.LayoutParams(-1, -2).apply {
-            marginEnd = AppConfig.dp(ctx, 56, false)
-            bottomMargin = AppConfig.dp(ctx, 8, false)
+            marginEnd = railButtonSizePx(ctx) + AppConfig.dp(ctx, 20, false)
+            bottomMargin = AppConfig.dp(ctx, 6, false)
         })
         bottomStack.addView(bottomBarRow, LinearLayout.LayoutParams(-1, -2))
         applyNavBannerPosition()
@@ -1202,13 +1303,48 @@ class OsmMapFragment : Fragment(), LocationListener {
                 setMargins(mh, mt, mh, mh)
             }
         )
-        mapRoot.addView(
-            mapRightRail,
-            FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM).apply {
-                marginEnd = AppConfig.dp(ctx, 10, false)
-                bottomMargin = AppConfig.dp(ctx, 14, false)
-            }
-        )
+        // Keep + / − ALWAYS pinned at the bottom-right inside a generous invisible touch square so taps never pan map or grab split divider
+        val mapRightRailScroll = ScrollView(ctx).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(mapRightRail, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
+        }
+        val rSzInit = railButtonSizePx(ctx)
+        val rGapInit = railGapPx(ctx)
+        val railMorePadEnd = AppConfig.dp(ctx, 10, false)
+        val railMorePadBot = AppConfig.dp(ctx, 12, false)
+        val railHitExtra = AppConfig.dp(ctx, 22, false)
+        val btnRailMoreHitArea = FrameLayout(ctx).apply {
+            isClickable = true
+            isFocusable = false
+            background = null
+            setOnClickListener { btnRailMore.performClick() }
+            addView(
+                btnRailMore,
+                FrameLayout.LayoutParams(rSzInit, rSzInit, Gravity.END or Gravity.BOTTOM).apply {
+                    marginEnd = railMorePadEnd
+                    bottomMargin = railMorePadBot
+                }
+            )
+        }
+        val mapRightRailOuter = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END or Gravity.BOTTOM
+            addView(
+                mapRightRailScroll,
+                LinearLayout.LayoutParams(-2, 0, 1f).apply {
+                    marginEnd = railMorePadEnd
+                    bottomMargin = (rGapInit - 0).coerceAtLeast(0)
+                }
+            )
+            addView(
+                btnRailMoreHitArea,
+                LinearLayout.LayoutParams(
+                    rSzInit + railMorePadEnd + railHitExtra,
+                    rSzInit + railMorePadBot + AppConfig.dp(ctx, 10, false)
+                )
+            )
+        }
         mapRoot.addView(
             bottomStack,
             FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.START).apply {
@@ -1216,6 +1352,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                 setMargins(m, m, m, m)
             }
         )
+        // Add right rail AFTER bottomStack so + / − and all rail buttons stay on top & clickable at EVERY panel width!
+        mapRightRailOuterRef = mapRightRailOuter
+        mapRoot.addView(
+            mapRightRailOuter,
+            FrameLayout.LayoutParams(-2, -1, Gravity.END or Gravity.BOTTOM).apply {
+                topMargin = AppConfig.dp(ctx, 44, false)
+            }
+        )
+        mapRightRailOuter.bringToFront()
 
         applyAppearance()
         applyMapRenderMode()
@@ -1247,8 +1392,9 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     fun setLeftDockHidden(hidden: Boolean) {
+        leftDockIsHidden = hidden
         if (::mapTimePill.isInitialized) {
-            mapTimePill.isVisible = hidden
+            mapTimePill.isVisible = hidden && !isMapNarrowCompact
         }
     }
 
@@ -1296,22 +1442,32 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnViewMode.setColorFilter(if (!perf2D) p.onPrimary else p.textPrimary)
     }
 
+    private var quickToast: Toast? = null
+    private fun showQuickToast(msg: String) {
+        if (!isAdded) return
+        try { quickToast?.cancel() } catch (_: Exception) {}
+        quickToast = Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).also { it.show() }
+    }
+
     private fun applyCameraPreset(idx: Int, showToast: Boolean) {
         if (!isAdded) return
         activeCamPresetIdx = ((idx % cameraPresets.size) + cameraPresets.size) % cameraPresets.size
+        context?.let { AppConfig.setLastCamPresetIdx(it, activeCamPresetIdx) }
         val preset = cameraPresets[activeCamPresetIdx]
         userExploringMap = false
         autoRelockHandler.removeCallbacks(clearExploreRunnable)
 
         liteNavView?.setCameraPreset(activeCamPresetIdx)
-        val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
-        val brg = currentBearing
-        webMapView?.evaluateJavascript(
-            "window.applyCamPreset && window.applyCamPreset($zoom, $pitch, $currentLat, $currentLon, $brg);",
-            null
-        )
+        if (webMapView != null) {
+            val (zoom, pitch) = computeCameraParams(currentSpeedKmh)
+            val brg = currentBearing
+            webMapView?.evaluateJavascript(
+                "window.applyCamPreset && window.applyCamPreset($zoom, $pitch, $currentLat, $currentLon, $brg);",
+                null
+            )
+        }
         if (showToast && isAdded) {
-            Toast.makeText(requireContext(), "Camera: ${preset.label}", Toast.LENGTH_SHORT).show()
+            showQuickToast("Camera: ${preset.label}")
         }
     }
 
@@ -1345,6 +1501,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isNavigating) return
         val next = !addStopPanel.isVisible
         addStopPanel.isVisible = next
+        syncRightRailOverlayVisibility()
         if (next) {
             rebuildAddStopCategoryChips()
             addStopResultsBox.removeAllViews()
@@ -1505,6 +1662,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         val route = pendingRoute ?: return
         hideKeyboard(addStopInput)
         addStopPanel.isVisible = false
+        syncRightRailOverlayVisibility()
         activeStops.add(stop)
         updateViaStopBar()
         pushStopPinsToMap()
@@ -1678,16 +1836,68 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnTrafficToggle.setColorFilter(if (on) p.onPrimary else p.textSecondary)
     }
 
+    private var isMapNarrowCompact: Boolean = false
+    private var lastAutoCollapsedForNarrow: Boolean = false
+
+    private fun updateMapCompactModeForWidth(widthPx: Int) {
+        if (!isAdded || widthPx <= 0) return
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val widthDp = widthPx / density
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val shrankSignificantly = lastPanelWidthPx > 0 && widthPx < lastPanelWidthPx - AppConfig.dp(requireContext(), 32, false)
+        lastPanelWidthPx = widthPx
+        // Auto-minimize map UI whenever Movie/Media panel is widened so map stays < 42% screen OR < 370dp
+        val shouldBeCompact = (widthDp < 370f) || (widthPx < (screenW * 0.42f).toInt())
+        if (shouldBeCompact != isMapNarrowCompact || (shouldBeCompact && shrankSignificantly && railExpandedInSimpleMode)) {
+            isMapNarrowCompact = shouldBeCompact
+            if (shouldBeCompact) {
+                lastAutoCollapsedForNarrow = true
+                railExpandedInSimpleMode = false
+            } else if (lastAutoCollapsedForNarrow) {
+                lastAutoCollapsedForNarrow = false
+            }
+            applyRightRailSimpleVisibility()
+            updateTelemetryBarVisibility()
+            if (::gpsBadge.isInitialized) {
+                gpsBadge.isVisible = !shouldBeCompact && !isNavigating
+            }
+            if (::mapTimePill.isInitialized) {
+                mapTimePill.isVisible = leftDockIsHidden && !shouldBeCompact
+            }
+            if (::speedCard.isInitialized && shouldBeCompact) {
+                speedCard.isVisible = false
+            }
+            if (::speedLimitSign.isInitialized && shouldBeCompact) {
+                speedLimitSign.isVisible = false
+            }
+            if (!shouldBeCompact) navSearchExpanded = false
+            syncNavSearchCollapseState()
+        }
+        if (::searchMicBtnRef.isInitialized) {
+            searchMicBtnRef.isVisible = widthDp >= 265f
+        }
+        if (::searchInput.isInitialized) {
+            searchInput.hint = when {
+                widthDp < 245f -> "Find..."
+                widthDp < 340f -> "Search..."
+                else -> "Search destination..."
+            }
+        }
+    }
+
     private fun applyRightRailSimpleVisibility() {
         if (!isAdded) return
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
-        val simple = AppConfig.isCarPlaySimpleMap(ctx)
-        val showSecondary = !simple || railExpandedInSimpleMode
+        val showButtons = railExpandedInSimpleMode
+        if (!showButtons) {
+            autoRelockHandler.removeCallbacks(railAutoCollapseRunnable)
+        }
         if (::btnRailMore.isInitialized) {
-            btnRailMore.isVisible = simple
-            btnRailMore.text = if (railExpandedInSimpleMode) "×" else "•••"
-            btnRailMore.textSize = AppConfig.sp(ctx, if (railExpandedInSimpleMode) 17f else 11.5f)
+            btnRailMore.isVisible = true
+            btnRailMore.text = if (railExpandedInSimpleMode) "\u2212" else "+"
+            btnRailMore.textSize = AppConfig.sp(ctx, 20f)
+            btnRailMore.includeFontPadding = false
             btnRailMore.background = if (railExpandedInSimpleMode) {
                 AppConfig.roundedBg(ctx, p.primary, 12)
             } else {
@@ -1695,15 +1905,31 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             btnRailMore.setTextColor(if (railExpandedInSimpleMode) p.onPrimary else p.textPrimary)
         }
+        // Collapse ALL right-rail buttons (3D car, 2D/3D, camera zoom, theme, traffic, voice, fullscreen) into + / −!
         listOfNotNull(
+            if (::btnCarAvatarToggle.isInitialized) btnCarAvatarToggle else null,
+            if (::btnViewMode.isInitialized) btnViewMode else null,
+            if (::btnRecenterRef.isInitialized) btnRecenterRef else null,
+            if (::btnThemeToggle.isInitialized) btnThemeToggle else null,
             if (::btnTrafficToggle.isInitialized) btnTrafficToggle else null,
             if (::btnVoiceMode.isInitialized) btnVoiceMode else null,
             if (::btnMapFullscreen.isInitialized) btnMapFullscreen else null
-        ).forEach { it.isVisible = showSecondary }
+        ).forEach { it.isVisible = showButtons }
+        if (::btnAddStopNav.isInitialized) {
+            btnAddStopNav.isVisible = showButtons && isNavigating
+        }
+        // Keep map header/telemetry clean when user expands the Movie/Media panel
+        if (::mapTimePill.isInitialized && isMapNarrowCompact) {
+            mapTimePill.isVisible = false
+        }
     }
 
     private fun updateTelemetryBarVisibility() {
         if (!isAdded || !::telemetryBar.isInitialized) return
+        if (isMapNarrowCompact) {
+            telemetryBar.isVisible = false
+            return
+        }
         val showTrip = ::tripMeterPill.isInitialized && tripMeterPill.isVisible
         val showCng = ::cngRangePill.isInitialized && cngRangePill.isVisible
         val showObd = ::obdPill.isInitialized && obdPill.isVisible
@@ -1747,6 +1973,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             val input = EditText(ctx).apply {
                 setText(AppConfig.getSavedPlace(ctx, key, ""))
                 hint = "Enter $label address"
+                isSingleLine = true
+                imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
                 setTextColor(p.textPrimary)
                 setHintTextColor(p.textSecondary)
                 textSize = AppConfig.sp(ctx, 13.5f)
@@ -2244,14 +2472,21 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             row.addView(title)
             if (item.subtitle.isNotBlank()) {
-                val sub = TextView(ctx).apply {
-                    text = item.subtitle
-                    setTextColor(p.textSecondary)
-                    textSize = AppConfig.sp(ctx, 11.5f)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
+                val shortSub = item.subtitle.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !it.equals(item.name, ignoreCase = true) }
+                    .take(2)
+                    .joinToString(", ")
+                if (shortSub.isNotBlank()) {
+                    val sub = TextView(ctx).apply {
+                        text = shortSub
+                        setTextColor(p.textSecondary)
+                        textSize = AppConfig.sp(ctx, 11f)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    }
+                    row.addView(sub)
                 }
-                row.addView(sub)
             }
             searchSuggestionsBox.addView(row, LinearLayout.LayoutParams(-1, -2))
         }
@@ -2287,6 +2522,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         previewCard.isVisible = true
+        syncRightRailOverlayVisibility()
         previewTitle.text = "Searching: $query..."
         previewMeta.text = "Finding closest match..."
         btnStartNav.isEnabled = false
@@ -2677,9 +2913,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         liteNavView?.updateAlternateRoutes(alts)
         liteNavView?.updateRoute(active.points.map { it.latitude to it.longitude }, nextPt?.let { it.latitude to it.longitude }, active.destPoint.latitude to active.destPoint.longitude, active.destName)
         if (!isNavigating) {
-            liteNavView?.fitRouteOverview(bottomInsetFraction = 0.42f)
+            fitLiteRouteOverviewSafe()
         } else if (isOverviewMode) {
-            liteNavView?.fitRouteOverview(bottomInsetFraction = 0.28f)
+            fitLiteRouteOverviewSafe()
         }
         val initialSegments = listOf(active.points to 0xFF1A73E8.toInt())
         pushRouteToMap(initialSegments)
@@ -2725,8 +2961,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             val box = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = AppConfig.roundedBg(ctx, if (selected) p.surface else p.surfaceContainer, 14, if (selected) p.primary else p.outline)
-                setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false))
+                background = AppConfig.roundedBg(ctx, if (selected) p.surface else p.surfaceContainer, 12, if (selected) p.primary else p.outline)
+                setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 5, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 5, false))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { selectPreviewRoute(idx) }
@@ -2737,39 +2973,39 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             val tvTime = TextView(ctx).apply {
                 text = "${r.totalDurMin} min"
-                textSize = AppConfig.sp(ctx, 13f)
+                textSize = AppConfig.sp(ctx, 12f)
+                includeFontPadding = false
+                VektorTokens.applyTabularDigits(this)
                 typeface = tfBold
                 setTextColor(p.textPrimary)
             }
             val tvTag = TextView(ctx).apply {
                 text = " • $tag"
-                textSize = AppConfig.sp(ctx, 10.5f)
+                textSize = AppConfig.sp(ctx, 10f)
+                includeFontPadding = false
                 typeface = tfBold
                 setTextColor(if (selected) p.primary else p.textSecondary)
             }
             topLine.addView(tvTime)
             topLine.addView(tvTag)
 
-            val tvDistToll = TextView(ctx).apply {
-                text = "${String.format(Locale.US, "%.1f", r.totalDistKm)} km  •  $tollLabel"
-                textSize = AppConfig.sp(ctx, 10.8f)
-                typeface = tfBold
-                setTextColor(
-                    if (r.tollCount > 0) 0xFFD4A359.toInt() else p.textSecondary
-                )
+            val shortToll = when {
+                r.tollCount > 0 && r.estTollInr > 0 -> "₹${r.estTollInr}"
+                r.tollCount > 0 -> "${r.tollCount} Toll"
+                else -> "Free"
             }
-            val viaClean = r.summaryRoad.ifBlank { "Standard route" }
-            val tvVia = TextView(ctx).apply {
-                text = "via $viaClean"
-                textSize = AppConfig.sp(ctx, 10f)
+            val tvDistToll = TextView(ctx).apply {
+                text = "${String.format(Locale.US, "%.0f", r.totalDistKm)} km • $shortToll"
+                textSize = AppConfig.sp(ctx, 10.5f)
+                includeFontPadding = false
+                VektorTokens.applyTabularDigits(this)
                 typeface = tfReg
-                maxLines = 2
+                maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                setTextColor(p.textSecondary)
+                setTextColor(if (r.tollCount > 0 && selected) p.primary else p.textSecondary)
             }
             box.addView(topLine)
             box.addView(tvDistToll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 2, false) })
-            box.addView(tvVia, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 2, false) })
 
             routeOptionsRow.addView(box, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
                 if (idx > 0) marginStart = AppConfig.dp(ctx, 8, false)
@@ -2785,16 +3021,21 @@ class OsmMapFragment : Fragment(), LocationListener {
         pendingRoute = route
         previewTitle.text = route.destName
         val tollInfo = when {
-            route.tollCount > 0 && route.estTollInr > 0 -> " • Toll ~₹${route.estTollInr}"
+            route.tollCount > 0 && route.estTollInr > 0 -> " • ₹${route.estTollInr}"
             route.tollCount > 0 -> " • ${route.tollCount} Toll"
-            else -> " • No Tolls"
+            else -> " • Free"
         }
-        val via = if (route.summaryRoad.isNotBlank()) " • via ${route.summaryRoad}" else ""
-        val cleanSub = cleanRouteSubtitle(route.destSubtitle)
-        val subPart = if (cleanSub.isNotBlank()) " • $cleanSub" else ""
-        previewMeta.text = "${route.totalDurMin} min (${String.format(Locale.US, "%.1f", route.totalDistKm)} km)$tollInfo$via$subPart"
+        if (previewRoutes.size >= 2) {
+            previewMeta.isVisible = false
+        } else {
+            previewMeta.isVisible = true
+            previewMeta.text = "${route.totalDurMin} min • ${String.format(Locale.US, "%.1f", route.totalDistKm)} km$tollInfo"
+        }
         rebuildRouteOptionChips()
         renderActiveRouteOnMap()
+        if (::previewCard.isInitialized) {
+            previewCard.post { if (isAdded && previewCard.isVisible) fitLiteRouteOverviewSafe() }
+        }
         lastBroadcastEtaMin = route.totalDurMin
         (activity as? MainActivity)?.updateNavigationEta(route.totalDurMin, route.destName)
     }
@@ -2820,8 +3061,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isAdded || !::btnOriginPill.isInitialized) return
         val ctx = requireContext()
         val p = AppConfig.getPalette(ctx)
-        val label = customOriginName?.takeIf { it.isNotBlank() } ?: "Current Location (GPS)"
-        btnOriginPill.text = "● From: $label"
+        val label = customOriginName?.takeIf { it.isNotBlank() } ?: "GPS"
+        btnOriginPill.text = "From: $label"
         btnOriginPill.setTextColor(p.textPrimary)
         btnOriginPill.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         if (::btnSwapOriginDest.isInitialized) {
@@ -2964,7 +3205,9 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun confirmOriginPinFromMap() {
         isPickingOriginPin = false
+        liteNavView?.setAutoRecenterBlocked(false)
         if (::pinPickerOverlay.isInitialized) pinPickerOverlay.isVisible = false
+        syncRightRailOverlayVisibility()
         webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(false);", null)
         webMapView?.evaluateJavascript("window.getMapCenterCoords ? window.getMapCenterCoords() : '';") { raw ->
             val cleaned = raw?.trim()?.trim('"').orEmpty()
@@ -2984,6 +3227,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         val curRoute = pendingRoute ?: return
         if (isNavigating) {
             isNavigating = false
+        navSearchExpanded = false
+        syncNavSearchCollapseState()
             navBannerCard.isVisible = false
             btnAddStopNav.isVisible = false
         }
@@ -2993,6 +3238,170 @@ class OsmMapFragment : Fragment(), LocationListener {
         customOriginName = curRoute.destName
         updateOriginPillUi()
         previewRouteToPoint(oldOriginPt, oldOriginName, "", autoResumeNav = false)
+    }
+
+    private fun syncRightRailOverlayVisibility() {
+        if (!::mapRightRailOuterRef.isInitialized) return
+        val blocked = (::previewCard.isInitialized && previewCard.isVisible) ||
+            (::addStopPanel.isInitialized && addStopPanel.isVisible)
+        if (blocked && railExpandedInSimpleMode) {
+            railExpandedInSimpleMode = false
+            autoRelockHandler.removeCallbacks(railAutoCollapseRunnable)
+        }
+        mapRightRailOuterRef.isVisible = !blocked
+    }
+
+    private fun toggleInlineOriginPicker() {
+        if (!isAdded || !::inlineOriginPanel.isInitialized) return
+        val opening = !inlineOriginPanel.isVisible
+        if (!opening) {
+            hideKeyboard(inlineOriginInput)
+            inlineOriginPanel.isVisible = false
+            previewCard.post { if (isAdded && previewCard.isVisible) fitLiteRouteOverviewSafe() }
+            return
+        }
+        val ctx = requireContext()
+        val p = AppConfig.getPalette(ctx)
+        val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
+        inlineOriginPanel.background = AppConfig.roundedBg(ctx, p.surface, 12, p.outline)
+        inlineOriginPanel.removeAllViews()
+        inlineOriginResults.removeAllViews()
+
+        val quickRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnGps = Button(ctx).apply {
+            text = "GPS"
+            isAllCaps = false
+            minHeight = 0; minimumHeight = 0; includeFontPadding = false; gravity = Gravity.CENTER
+            setPadding(AppConfig.dp(ctx, 8, false), 0, AppConfig.dp(ctx, 8, false), 0)
+            typeface = tfBold
+            textSize = AppConfig.sp(ctx, 11.5f)
+            background = AppConfig.roundedBg(ctx, p.primary, 999)
+            setTextColor(p.onPrimary)
+            setOnClickListener {
+                customOriginPt = null
+                customOriginName = null
+                updateOriginPillUi()
+                inlineOriginPanel.isVisible = false
+                hideKeyboard(inlineOriginInput)
+                pendingRoute?.let { previewRouteToPoint(it.destPoint, it.destName, it.destSubtitle) }
+            }
+        }
+        val btnPin = Button(ctx).apply {
+            text = "Pin Map"
+            isAllCaps = false
+            minHeight = 0; minimumHeight = 0; includeFontPadding = false; gravity = Gravity.CENTER
+            setPadding(AppConfig.dp(ctx, 8, false), 0, AppConfig.dp(ctx, 8, false), 0)
+            typeface = tfBold
+            textSize = AppConfig.sp(ctx, 11.5f)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
+            setTextColor(p.textPrimary)
+            setOnClickListener {
+                inlineOriginPanel.isVisible = false
+                isPickingOriginPin = true
+                userExploringMap = true
+                liteNavView?.setAutoRecenterBlocked(true)
+                autoRelockHandler.removeCallbacks(clearExploreRunnable)
+                webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(true);", null)
+                if (::pinPickerOverlay.isInitialized) pinPickerOverlay.isVisible = true
+                previewCard.isVisible = false
+                syncRightRailOverlayVisibility()
+            }
+        }
+        val btnCloseInline = Button(ctx).apply {
+            text = "✕"
+            isAllCaps = false
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0; includeFontPadding = false; gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 0)
+            typeface = tfBold
+            textSize = AppConfig.sp(ctx, 11.5f)
+            background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
+            setTextColor(p.textSecondary)
+            setOnClickListener {
+                hideKeyboard(inlineOriginInput)
+                inlineOriginPanel.isVisible = false
+                previewCard.post { if (isAdded && previewCard.isVisible) fitLiteRouteOverviewSafe() }
+            }
+        }
+        val qH = AppConfig.dp(ctx, 34, true)
+        quickRow.addView(btnGps, LinearLayout.LayoutParams(0, qH, 1f).apply { marginEnd = AppConfig.dp(ctx, 5, false) })
+        quickRow.addView(btnPin, LinearLayout.LayoutParams(0, qH, 1f).apply { marginEnd = AppConfig.dp(ctx, 5, false) })
+        quickRow.addView(btnCloseInline, LinearLayout.LayoutParams(qH, qH))
+        inlineOriginPanel.addView(quickRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 5, false) })
+
+        val searchRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        (inlineOriginInput.parent as? ViewGroup)?.removeView(inlineOriginInput)
+        inlineOriginInput.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
+        inlineOriginInput.setTextColor(p.textPrimary)
+        inlineOriginInput.setHintTextColor(p.textSecondary)
+        val btnFind = Button(ctx).apply {
+            text = "Go"
+            isAllCaps = false
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0; includeFontPadding = false; gravity = Gravity.CENTER
+            typeface = tfBold
+            textSize = AppConfig.sp(ctx, 11.5f)
+            background = AppConfig.roundedBg(ctx, p.primary, 999)
+            setTextColor(p.onPrimary)
+            setPadding(AppConfig.dp(ctx, 14, false), 0, AppConfig.dp(ctx, 14, false), 0)
+            setOnClickListener {
+                hideKeyboard(inlineOriginInput)
+                runInlineOriginSearch()
+            }
+        }
+        searchRow.addView(inlineOriginInput, LinearLayout.LayoutParams(0, qH, 1f).apply { marginEnd = AppConfig.dp(ctx, 5, false) })
+        searchRow.addView(btnFind, LinearLayout.LayoutParams(-2, qH))
+        inlineOriginPanel.addView(searchRow, LinearLayout.LayoutParams(-1, -2))
+        (inlineOriginResults.parent as? ViewGroup)?.removeView(inlineOriginResults)
+        inlineOriginPanel.addView(inlineOriginResults, LinearLayout.LayoutParams(-1, -2))
+        inlineOriginPanel.isVisible = true
+        // Smoothly re-fit the active route into the remaining empty space above the expanded preview card!
+        previewCard.post { if (isAdded && previewCard.isVisible) fitLiteRouteOverviewSafe() }
+    }
+
+    private fun runInlineOriginSearch() {
+        val ctx = context ?: return
+        val q = inlineOriginInput.text?.toString().orEmpty().trim()
+        if (q.length < 2) return
+        val p = AppConfig.getPalette(ctx)
+        inlineOriginResults.removeAllViews()
+        inlineOriginResults.addView(TextView(ctx).apply {
+            text = "Searching..."
+            setTextColor(p.textSecondary)
+            textSize = AppConfig.sp(ctx, 11f)
+            setPadding(AppConfig.dp(ctx, 4, false), AppConfig.dp(ctx, 4, false), 0, 0)
+        })
+        lifecycleScope.launch {
+            val list = fetchPlacesNearPoint(q, currentLat, currentLon, limit = 4)
+            if (!isAdded) return@launch
+            inlineOriginResults.removeAllViews()
+            if (list.isEmpty()) {
+                inlineOriginResults.addView(TextView(ctx).apply {
+                    text = "No matches"
+                    setTextColor(p.textSecondary)
+                    textSize = AppConfig.sp(ctx, 11f)
+                })
+            } else {
+                list.forEach { place ->
+                    val row = TextView(ctx).apply {
+                        text = "${place.name}${if (place.subtitle.isNotBlank()) " • ${place.subtitle}" else ""}"
+                        setTextColor(p.textPrimary)
+                        textSize = AppConfig.sp(ctx, 11.5f)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 6, false))
+                        background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10)
+                        setOnClickListener {
+                            customOriginPt = MapPt(place.lat, place.lon)
+                            customOriginName = place.name
+                            updateOriginPillUi()
+                            inlineOriginPanel.isVisible = false
+                            hideKeyboard(inlineOriginInput)
+                            pendingRoute?.let { previewRouteToPoint(it.destPoint, it.destName, it.destSubtitle) }
+                        }
+                    }
+                    inlineOriginResults.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4, false) })
+                }
+            }
+        }
     }
 
     private fun showChooseOriginDialog() {
@@ -3044,6 +3453,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 background = AppConfig.roundedBg(ctx, p.surfaceContainer, 10, p.outline)
                 setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false))
                 isSingleLine = true
+                imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
             }
             val resultsCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             val btnGo = Button(ctx).apply {
@@ -3138,6 +3548,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun previewRouteToPoint(destPt: MapPt, destName: String, destSubtitle: String, autoResumeNav: Boolean = false) {
         if (!autoResumeNav) {
             previewCard.isVisible = true
+        syncRightRailOverlayVisibility()
             updateOriginPillUi()
             routeOptionsScroll.isVisible = false
             previewTitle.text = "● To: $destName" 
@@ -3171,6 +3582,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                     previewMeta.isVisible = true
                     btnStartNav.isEnabled = true
                     previewCard.isVisible = true
+        syncRightRailOverlayVisibility()
                     selectPreviewRoute(0)
                     val allPts = routes.flatMap { it.points } + origin + destPt
                     val b = computeBounds(allPts)
@@ -3644,9 +4056,19 @@ class OsmMapFragment : Fragment(), LocationListener {
         return "$arrow $phrase" to phrase
     }
 
+    private fun syncNavSearchCollapseState() {
+        if (!isAdded || !::searchBar.isInitialized || !::navCollapsedSearchBtn.isInitialized) return
+        // Keep full Search bar visible in normal split/map/nav view; ONLY collapse to 🔍 when Media panel is enlarged (narrow map)
+        val collapse = isMapNarrowCompact && !navSearchExpanded
+        searchBar.isVisible = !collapse
+        navCollapsedSearchBtn.isVisible = collapse
+    }
+
     private fun startActiveNavigation() {
         val route = pendingRoute ?: return
         isNavigating = true
+        navSearchExpanded = false
+        syncNavSearchCollapseState()
         navTripStartMeters = tripDistanceMeters
         navTripStartMs = System.currentTimeMillis()
         navTripMaxKmh = currentSpeedKmh
@@ -3657,8 +4079,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         activeStepIdx = 0
         lastSpokenKey = ""
         previewCard.isVisible = false
+        if (::inlineOriginPanel.isInitialized) inlineOriginPanel.isVisible = false
         navBannerCard.isVisible = true
-        btnAddStopNav.isVisible = true
+        applyRightRailSimpleVisibility()
+        syncRightRailOverlayVisibility()
         addStopPanel.isVisible = false
         updateViaStopBar()
 
@@ -3681,8 +4105,50 @@ class OsmMapFragment : Fragment(), LocationListener {
         speakNav("Starting navigation to ${route.destName}. ${route.totalDurMin} minutes.")
     }
 
+    private fun fitLiteRouteOverviewSafe() {
+        val ctx = context ?: return
+        val lv = liteNavView ?: return
+        val mapH = (if (::mapRoot.isInitialized && mapRoot.height > 0) mapRoot.height else lv.height).toFloat()
+        if (mapH <= 1f) {
+            lv.post { if (isAdded) fitLiteRouteOverviewSafe() }
+            return
+        }
+        val padPx = AppConfig.dp(ctx, 14, false).toFloat()
+        var topOcc = AppConfig.dp(ctx, 44, false).toFloat()
+        if (::topOverlayRef.isInitialized && topOverlayRef.bottom > topOcc) {
+            topOcc = topOverlayRef.bottom.toFloat()
+        }
+        if (::searchBar.isInitialized && searchBar.isVisible && searchBar.bottom > topOcc) {
+            topOcc = searchBar.bottom.toFloat()
+        }
+        if (::navBannerCard.isInitialized && navBannerCard.isVisible && navBannerCard.parent === topOverlayRef) {
+            val navBot = topOverlayRef.top + navBannerCard.bottom.toFloat()
+            if (navBot > topOcc) topOcc = navBot
+        }
+        if (::viaStopBar.isInitialized && viaStopBar.isVisible && viaStopBar.parent === topOverlayRef) {
+            val viaBot = topOverlayRef.top + viaStopBar.bottom.toFloat()
+            if (viaBot > topOcc) topOcc = viaBot
+        }
+        var botOcc = AppConfig.dp(ctx, 44, false).toFloat()
+        if (::bottomStackRef.isInitialized && bottomStackRef.height > 0 && bottomStackRef.top > 0) {
+            val measuredBot = mapH - bottomStackRef.top.toFloat()
+            if (measuredBot > botOcc) botOcc = measuredBot
+        } else if (::overviewAltRoutesBar.isInitialized && overviewAltRoutesBar.isVisible) {
+            botOcc = AppConfig.dp(ctx, 118, false).toFloat()
+        }
+        val leftSafe = padPx
+        val rightSafe = railButtonSizePx(ctx).toFloat() + AppConfig.dp(ctx, 22, false).toFloat()
+        lv.fitRouteOverviewSafe(
+            topPx = topOcc + padPx,
+            bottomPx = botOcc + padPx,
+            leftPx = leftSafe,
+            rightPx = rightSafe
+        )
+    }
+
     private fun dispatchDynamicRouteOverview(b: DoubleArray, destPt: MapPt) {
         if (!isAdded) return
+        fitLiteRouteOverviewSafe()
         val mapH = (webMapView?.height ?: mapRoot.height).coerceAtLeast(300).toFloat()
         var topOcc = if (::searchBar.isInitialized && searchBar.bottom > 20) searchBar.bottom.toFloat()
             else AppConfig.dp(requireContext(), 64, false).toFloat()
@@ -3732,8 +4198,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 background = if (sel) AppConfig.roundedBg(ctx, p.primary, 14) else AppConfig.floatingSurfaceBg(ctx, p, 14)
-                val padH = AppConfig.dp(ctx, 11, false)
-                val padV = AppConfig.dp(ctx, 8, false)
+                val padH = AppConfig.dp(ctx, 9, false)
+                val padV = AppConfig.dp(ctx, 5, false)
                 setPadding(padH, padV, padH, padV)
                 setOnClickListener {
                     if (selectedRouteIndex == idx) return@setOnClickListener
@@ -3762,39 +4228,35 @@ class OsmMapFragment : Fragment(), LocationListener {
                 rt.totalDurMin <= bestDur -> "Fastest"
                 else -> "+${rt.totalDurMin - bestDur}m"
             }
-            card.background = if (sel) AppConfig.tintedFrostedBg(ctx, 0xFF0A84FF.toInt(), 16) else AppConfig.floatingSurfaceBg(ctx, p, 16)
+            card.background = if (sel) AppConfig.tintedFrostedBg(ctx, p.primary, 14) else AppConfig.floatingSurfaceBg(ctx, p, 14)
+            val selFg = AppConfig.contrastTextOn(p.primary)
             val topTv = TextView(ctx).apply {
                 text = "${rt.totalDurMin} min • $deltaStr"
-                textSize = AppConfig.sp(ctx, 13f)
+                textSize = AppConfig.sp(ctx, 11.5f)
+                includeFontPadding = false
+                VektorTokens.applyTabularDigits(this)
                 typeface = tfBold
-                setTextColor(if (sel) Color.WHITE else p.textPrimary)
+                setTextColor(if (sel) selFg else p.textPrimary)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             val tollStr = when {
-                rt.tollCount > 0 && rt.estTollInr > 0 -> "Toll ~₹${rt.estTollInr}"
+                rt.tollCount > 0 && rt.estTollInr > 0 -> "₹${rt.estTollInr}"
                 rt.tollCount > 0 -> "${rt.tollCount} Toll"
-                else -> "No Tolls"
+                else -> "Free"
             }
             val midTv = TextView(ctx).apply {
-                text = "${String.format(Locale.US, "%.1f", rt.totalDistKm)} km • $tollStr"
-                textSize = AppConfig.sp(ctx, 11f)
-                typeface = tfBold
-                setTextColor(if (sel) 0xFFF1F5F9.toInt() else if (rt.tollCount > 0) 0xFFF59E0B.toInt() else p.textSecondary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            val viaTv = TextView(ctx).apply {
-                text = if (rt.summaryRoad.isNotBlank()) "via ${rt.summaryRoad}" else "Route ${idx + 1}"
+                text = "${String.format(Locale.US, "%.0f", rt.totalDistKm)} km • $tollStr"
                 textSize = AppConfig.sp(ctx, 10.5f)
+                includeFontPadding = false
+                VektorTokens.applyTabularDigits(this)
                 typeface = tf
-                setTextColor(if (sel) 0xFFE2E8F0.toInt() else p.textSecondary)
+                setTextColor(if (sel) selFg else p.textSecondary)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             card.addView(topTv)
-            card.addView(midTv)
-            card.addView(viaTv)
+            card.addView(midTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 2, false) })
             overviewAltRoutesBar.addView(
                 card,
                 LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -3810,9 +4272,11 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (!isOverviewMode) {
             isOverviewMode = true
             btnRouteOverview.text = "Drive"
-            liteNavView?.fitRouteOverview(bottomInsetFraction = 0.28f)
             addStopPanel.isVisible = false
             renderOverviewAltRouteCards()
+            overviewAltRoutesBar.post {
+                if (isAdded && isOverviewMode) fitLiteRouteOverviewSafe()
+            }
             val allPts = (if (previewRoutes.isNotEmpty()) previewRoutes.flatMap { it.points } else route.points) +
                 MapPt(currentLat, currentLon) + route.destPoint
             val b = computeBounds(allPts)
@@ -3873,6 +4337,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             AppConfig.saveParkedLocation(requireContext(), currentLat, currentLon, endedDest ?: "Parked Car")
         }
         isNavigating = false
+        navSearchExpanded = false
+        syncNavSearchCollapseState()
         overviewAltRefreshJob?.cancel()
         if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
         isOverviewMode = false
@@ -3966,13 +4432,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         previewRoutes = emptyList()
         selectedRouteIndex = 0
         previewCard.isVisible = false
+        if (::inlineOriginPanel.isInitialized) inlineOriginPanel.isVisible = false
         routeOptionsScroll.isVisible = false
         navBannerCard.isVisible = false
         btnAddStopNav.isVisible = false
         addStopPanel.isVisible = false
         viaStopBar.isVisible = false
+        syncRightRailOverlayVisibility()
         activeStops.clear()
         isNavigating = false
+        navSearchExpanded = false
+        syncNavSearchCollapseState()
         overviewAltRefreshJob?.cancel()
         if (::overviewAltRoutesBar.isInitialized) overviewAltRoutesBar.isVisible = false
         isOverviewMode = false
@@ -4018,6 +4488,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             val droveKm = ((tripDistanceMeters - navTripStartMeters).coerceAtLeast(0.0)) / 1000.0
             val durMin = if (navTripStartMs > 0L) ((System.currentTimeMillis() - navTripStartMs) / 60_000L).toInt().coerceAtLeast(1) else 1
             isNavigating = false
+        navSearchExpanded = false
+        syncNavSearchCollapseState()
             btnAddStopNav.isVisible = false
             addStopPanel.isVisible = false
             viaStopBar.isVisible = false
@@ -5002,6 +5474,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val kgInput = EditText(ctx).apply {
                 hint = "Optional: CNG filled (kg, e.g. 8.5)"
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                imeOptions = EditorInfo.IME_ACTION_NEXT or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
                 setTextColor(p.textPrimary)
                 setHintTextColor(p.textSecondary)
                 textSize = AppConfig.sp(ctx, 13f)
@@ -5014,6 +5487,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 hint = "Full-tank range in km (default 180)"
                 setText(fullKm.roundToInt().toString())
                 inputType = InputType.TYPE_CLASS_NUMBER
+                imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
                 setTextColor(p.textPrimary)
                 setHintTextColor(p.textSecondary)
                 textSize = AppConfig.sp(ctx, 13f)
@@ -5618,15 +6092,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         val padH = AppConfig.dp(ctx, 10)
         val padV = AppConfig.dp(ctx, 5)
 
-        val scaledTopH = AppConfig.dp(ctx, 42, true)
+        val scaledTopH = AppConfig.dp(ctx, 32, true)
         if (::mapTimePill.isInitialized) {
             mapTimePill.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
             mapTimePill.setTextColor(p.textPrimary)
-            mapTimePill.textSize = AppConfig.sp(ctx, 14f)
+            mapTimePill.textSize = AppConfig.sp(ctx, 12f)
             mapTimePill.typeface = tfBold
             mapTimePill.includeFontPadding = false
             mapTimePill.gravity = Gravity.CENTER
-            mapTimePill.setPadding(AppConfig.dp(ctx, 14, true), 0, AppConfig.dp(ctx, 14, true), 0)
+            mapTimePill.setPadding(AppConfig.dp(ctx, 11, true), 0, AppConfig.dp(ctx, 11, true), 0)
             (mapTimePill.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 lp.height = scaledTopH
                 lp.gravity = Gravity.CENTER_VERTICAL
@@ -5639,12 +6113,27 @@ class OsmMapFragment : Fragment(), LocationListener {
             trafficDelayPill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5))
             if (!AppConfig.isTrafficDelayPillEnabled(ctx)) trafficDelayPill.isVisible = false
         }
-        searchBar.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
-        searchBar.setPadding(AppConfig.dp(ctx, 14, true), 0, AppConfig.dp(ctx, 5, true), 0)
-        (searchBar.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-            lp.height = scaledTopH
-            searchBar.layoutParams = lp
+        VektorTokens.applySearchBarChrome(searchBar, ctx, p)
+        if (::searchMicBtnRef.isInitialized && searchMicBtnRef is ImageButton) {
+            VektorTokens.styleSearchIconBtn(searchMicBtnRef as ImageButton, ctx, p)
         }
+        if (::searchGoBtnRef.isInitialized) {
+            VektorTokens.styleSearchIconBtn(searchGoBtnRef, ctx, p)
+        }
+        if (::navCollapsedSearchBtn.isInitialized) {
+            val topSz = VektorTokens.barHeightPx(ctx)
+            val pad6 = AppConfig.dp(ctx, 6, true)
+            navCollapsedSearchBtn.scaleType = ImageView.ScaleType.CENTER_INSIDE
+            navCollapsedSearchBtn.background = AppConfig.floatingSurfaceBg(ctx, p, VektorTokens.PILL_RADIUS)
+            navCollapsedSearchBtn.setColorFilter(p.textPrimary)
+            navCollapsedSearchBtn.setPadding(pad6, pad6, pad6, pad6)
+            (navCollapsedSearchBtn.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.width = topSz
+                lp.height = topSz
+                navCollapsedSearchBtn.layoutParams = lp
+            }
+        }
+        syncNavSearchCollapseState()
         (speedCard.parent as? View)?.let { sc ->
             (sc.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 lp.height = scaledTopH
@@ -5708,10 +6197,10 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnAddStopNav.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         btnAddStopNav.setColorFilter(p.textPrimary)
 
-        previewCard.background = AppConfig.floatingSurfaceBg(ctx, p, 20)
-        previewCard.setPadding(AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 14, false), AppConfig.dp(ctx, 12, false))
+        previewCard.background = AppConfig.floatingSurfaceBg(ctx, p, 16)
+        previewCard.setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 8, false))
         previewTitle.setTextColor(p.textPrimary)
-        previewTitle.textSize = AppConfig.sp(ctx, 15.5f)
+        previewTitle.textSize = AppConfig.sp(ctx, 13.5f)
         previewTitle.typeface = tfBold
         previewMeta.setTextColor(p.textSecondary)
         if (::previewLoadingPb.isInitialized) previewLoadingPb.indeterminateTintList = ColorStateList.valueOf(p.primary)
@@ -5719,7 +6208,8 @@ class OsmMapFragment : Fragment(), LocationListener {
             previewLoadingLbl.setTextColor(p.primary)
             previewLoadingLbl.typeface = tfBold
         }
-        previewMeta.textSize = AppConfig.sp(ctx, 12.5f)
+        previewMeta.textSize = AppConfig.sp(ctx, 11f)
+        VektorTokens.applyTabularDigits(previewMeta)
         btnStartNav.background = AppConfig.roundedBg(ctx, p.primary, 999)
         btnStartNav.setTextColor(p.onPrimary)
         btnStartNav.typeface = tfBold
@@ -5728,7 +6218,7 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         searchInput.setTextColor(p.textPrimary)
         searchInput.setHintTextColor(p.textSecondary)
-        searchInput.textSize = AppConfig.sp(ctx, 14f)
+        searchInput.textSize = AppConfig.sp(ctx, 12.5f)
         searchInput.typeface = tf
         searchInput.includeFontPadding = false
         searchInput.gravity = Gravity.CENTER_VERTICAL
@@ -5738,7 +6228,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         unitText.textSize = AppConfig.sp(ctx, 10.5f)
         unitText.typeface = tf
 
-        val railSz = AppConfig.dp(ctx, 38)
+        val railSz = railButtonSizePx(ctx)
         val iconScale = AppConfig.getIconScale(ctx)
         val targetGlyphPx = (AppConfig.dp(ctx, 20, false) * iconScale).toInt()
         val railIconPad = ((railSz - targetGlyphPx) / 2).coerceIn(AppConfig.dp(ctx, 3, false), (railSz * 0.36f).toInt())
@@ -5773,7 +6263,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         updateViewModeChipStyle()
         if (::btnRailMore.isInitialized) {
             btnRailMore.typeface = tfBold
-            (btnRailMore.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            (btnRailMore.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
                 lp.width = railSz
                 lp.height = railSz
                 btnRailMore.layoutParams = lp
@@ -5792,8 +6282,12 @@ class OsmMapFragment : Fragment(), LocationListener {
         avgSpeedZonePill.setPadding(AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5), AppConfig.dp(ctx, 11), AppConfig.dp(ctx, 5))
         updateAvgSpeedZonePillUi()
 
-        telemetryBar.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
-        telemetryBar.setPadding(AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 10), AppConfig.dp(ctx, 4))
+        telemetryBar.background = AppConfig.floatingSurfaceBg(ctx, p, VektorTokens.PILL_RADIUS)
+        telemetryBar.setPadding(AppConfig.dp(ctx, 11, true), 0, AppConfig.dp(ctx, 11, true), 0)
+        (telemetryBar.layoutParams as? ViewGroup.LayoutParams)?.let { lp ->
+            lp.height = VektorTokens.barHeightPx(ctx)
+            telemetryBar.layoutParams = lp
+        }
         telemetrySep1.setTextColor(p.textSecondary)
         telemetrySep2.setTextColor(p.textSecondary)
         if (::telemetrySep3.isInitialized) telemetrySep3.setTextColor(p.textSecondary)
@@ -5802,20 +6296,23 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         tripMeterPill.background = null
         tripMeterPill.setTextColor(p.textPrimary)
-        tripMeterPill.textSize = AppConfig.sp(ctx, 10.5f)
+        tripMeterPill.textSize = AppConfig.sp(ctx, 11f)
         tripMeterPill.typeface = tfBold
+        tripMeterPill.includeFontPadding = false
         tripMeterPill.setPadding(AppConfig.dp(ctx, 2), 0, AppConfig.dp(ctx, 2), 0)
         updateTripMeterPillUi()
 
         cngRangePill.background = null
-        cngRangePill.textSize = AppConfig.sp(ctx, 10.5f)
+        cngRangePill.textSize = AppConfig.sp(ctx, 11f)
         cngRangePill.typeface = tfBold
+        cngRangePill.includeFontPadding = false
         cngRangePill.setPadding(AppConfig.dp(ctx, 2), 0, AppConfig.dp(ctx, 2), 0)
         updateCngRangePillUi()
 
         obdPill.background = null
-        obdPill.textSize = AppConfig.sp(ctx, 10.5f)
+        obdPill.textSize = AppConfig.sp(ctx, 11f)
         obdPill.typeface = tfBold
+        obdPill.includeFontPadding = false
         obdPill.setPadding(AppConfig.dp(ctx, 2), 0, AppConfig.dp(ctx, 2), 0)
         updateObdPillUi()
         updateTelemetryBarVisibility()
@@ -5827,20 +6324,6 @@ class OsmMapFragment : Fragment(), LocationListener {
         gpsBadge.typeface = tfBold
         gpsBadge.setPadding(AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4), AppConfig.dp(ctx, 8), AppConfig.dp(ctx, 4))
         updateGpsBadgeUi()
-
-        val sBtnSz = AppConfig.dp(ctx, 32, true)
-        val sBtnPad = AppConfig.dp(ctx, 7, true)
-        for (i in 1 until searchBar.childCount) {
-            (searchBar.getChildAt(i) as? ImageButton)?.apply {
-                background = AppConfig.floatingSurfaceBg(ctx, p, 999)
-                setColorFilter(p.textPrimary)
-                setPadding(sBtnPad, sBtnPad, sBtnPad, sBtnPad)
-                layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                    width = sBtnSz
-                    height = sBtnSz
-                }
-            }
-        }
     }
 
     fun refreshMap() {

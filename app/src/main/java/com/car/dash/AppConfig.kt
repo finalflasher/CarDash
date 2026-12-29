@@ -82,6 +82,19 @@ enum class ColorPalette(val id: Int, val label: String, val swatchHex: Int) {
     }
 }
 
+enum class UiFont(val id: Int, val label: String) {
+    SF_ROUNDED(0, "Rounded"),
+    SYSTEM_SANS(1, "Clean Sans"),
+    CONDENSED(2, "Condensed"),
+    SERIF(3, "Serif"),
+    MONO(4, "Mono"),
+    CASUAL(5, "Casual");
+
+    companion object {
+        fun fromId(id: Int): UiFont = entries.firstOrNull { it.id == id } ?: SF_ROUNDED
+    }
+}
+
 enum class CarAvatarStyle(val id: Int, val label: String, val assetFile: String?) {
     HYUNDAI_I20(15, "Hyundai Elite i20", "i20.glb"),
     ARROW(4, "3D Arrow", null);
@@ -160,6 +173,12 @@ object AppConfig {
     @Volatile private var cachedUiStyle: UiStyle? = null
     @Volatile private var cachedNightAutoMs: Long = 0L
     @Volatile private var cachedNightAutoVal: Boolean = true
+    @Volatile private var cachedLiteNavMap: Int = -1
+    @Volatile private var cachedMapPerfMode: Int = -1
+    @Volatile private var cachedMapAreaBlocks: Int = -1
+    @Volatile private var cachedTrafficLayer: Int = -1
+    @Volatile private var cachedCarAvatarStyle: CarAvatarStyle? = null
+    @Volatile private var cachedCarPaintColor: CarPaintColor? = null
     const val DEFAULT_OLA_MAPS_API_KEY = "ZQl54_KVq6tJIn3nxBxStgfKmUysTPr"
 
     fun getOlaMapsApiKey(ctx: Context): String =
@@ -211,11 +230,16 @@ object AppConfig {
         prefs(ctx).edit().putString("nav_api_provider", provider).apply()
 
     // Ultra-Fast 100% Native 60 FPS Lite Map Mode (pauses heavy WebView)
-    fun isLiteNavMapEnabled(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("lite_nav_map_mode", true)
+    fun isLiteNavMapEnabled(ctx: Context): Boolean {
+        val c = cachedLiteNavMap
+        if (c >= 0) return c == 1
+        return prefs(ctx).getBoolean("lite_nav_map_mode", true).also { cachedLiteNavMap = if (it) 1 else 0 }
+    }
 
-    fun setLiteNavMapEnabled(ctx: Context, enabled: Boolean) =
+    fun setLiteNavMapEnabled(ctx: Context, enabled: Boolean) {
+        cachedLiteNavMap = if (enabled) 1 else 0
         prefs(ctx).edit().putBoolean("lite_nav_map_mode", enabled).apply()
+    }
 
     // Dynamic Monotone Accent Hue derived from playing media thumbnail (-1f = default map slate-blue 216°)
     @Volatile var activeMonotoneHue: Float = -1f
@@ -240,7 +264,19 @@ object AppConfig {
     }
     @Volatile private var cachedPaletteKey: Int = -1
     @Volatile private var cachedPaletteVal: Palette? = null
-    private val typefaceCache = arrayOfNulls<Typeface>(6)
+    private val typefaceCache = arrayOfNulls<Typeface>(UiFont.entries.size * 6)
+    @Volatile private var cachedUiFont: UiFont? = null
+
+    fun getUiFont(ctx: Context): UiFont {
+        cachedUiFont?.let { return it }
+        return UiFont.fromId(prefs(ctx).getInt("ui_font_v1", UiFont.SF_ROUNDED.id)).also { cachedUiFont = it }
+    }
+
+    fun setUiFont(ctx: Context, font: UiFont) {
+        cachedUiFont = font
+        typefaceCache.fill(null)
+        prefs(ctx).edit().putInt("ui_font_v1", font.id).apply()
+    }
 
     fun getUiScale(ctx: Context): Float {
         val c = cachedUiScale
@@ -295,6 +331,10 @@ object AppConfig {
 
     fun isDockAutoHide(ctx: Context): Boolean = prefs(ctx).getBoolean("dock_auto_hide", false)
     fun setDockAutoHide(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("dock_auto_hide", enabled).apply()
+
+    // Mutually exclusive dock reopen mode: false = Edge Arrow button only, true = Left-Edge Swipe only
+    fun isDockEdgeSwipeMode(ctx: Context): Boolean = prefs(ctx).getBoolean("dock_edge_swipe_mode_v1", false)
+    fun setDockEdgeSwipeMode(ctx: Context, swipeMode: Boolean) = prefs(ctx).edit().putBoolean("dock_edge_swipe_mode_v1", swipeMode).apply()
 
     fun isSmoothAnimations(ctx: Context): Boolean = prefs(ctx).getBoolean("smooth_anim", true)
     fun setSmoothAnimations(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("smooth_anim", enabled).apply()
@@ -369,28 +409,61 @@ object AppConfig {
     }
 
     // Performance Mode (Default ON = 2D flat top-down map with zero tilt; OFF = 3D chase camera + 3D buildings)
-    fun isMapPerformanceMode(ctx: Context): Boolean = prefs(ctx).getBoolean("map_perf_mode_2d", true)
-    fun setMapPerformanceMode(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_perf_mode_2d", enabled).apply()
+    fun isMapPerformanceMode(ctx: Context): Boolean {
+        val c = cachedMapPerfMode
+        if (c >= 0) return c == 1
+        return prefs(ctx).getBoolean("map_perf_mode_2d", true).also { cachedMapPerfMode = if (it) 1 else 0 }
+    }
+    fun setMapPerformanceMode(ctx: Context, enabled: Boolean) {
+        cachedMapPerfMode = if (enabled) 1 else 0
+        prefs(ctx).edit().putBoolean("map_perf_mode_2d", enabled).apply()
+    }
 
     // Surrounding Map Area & Building Blocks (Default ON in Close & Medium; auto-hidden in Far & Zoom Out)
-    fun isMapAreaBlocksEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_area_blocks", true)
-    fun setMapAreaBlocksEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_area_blocks", enabled).apply()
+    fun isMapAreaBlocksEnabled(ctx: Context): Boolean {
+        val c = cachedMapAreaBlocks
+        if (c >= 0) return c == 1
+        return prefs(ctx).getBoolean("map_area_blocks", true).also { cachedMapAreaBlocks = if (it) 1 else 0 }
+    }
+    fun setMapAreaBlocksEnabled(ctx: Context, enabled: Boolean) {
+        cachedMapAreaBlocks = if (enabled) 1 else 0
+        prefs(ctx).edit().putBoolean("map_area_blocks", enabled).apply()
+    }
 
     // 3D Vehicle Model + Paint Color
-    fun getCarAvatarStyle(ctx: Context): CarAvatarStyle =
-        CarAvatarStyle.fromId(prefs(ctx).getInt("car_avatar_style", CarAvatarStyle.HYUNDAI_I20.id))
+    fun getCarAvatarStyle(ctx: Context): CarAvatarStyle {
+        cachedCarAvatarStyle?.let { return it }
+        return CarAvatarStyle.fromId(prefs(ctx).getInt("car_avatar_style_v2", CarAvatarStyle.ARROW.id)).also {
+            cachedCarAvatarStyle = it
+        }
+    }
 
-    fun setCarAvatarStyle(ctx: Context, style: CarAvatarStyle) =
-        prefs(ctx).edit().putInt("car_avatar_style", style.id).apply()
+    fun setCarAvatarStyle(ctx: Context, style: CarAvatarStyle) {
+        cachedCarAvatarStyle = style
+        prefs(ctx).edit().putInt("car_avatar_style_v2", style.id).apply()
+    }
 
-    fun getCarPaintColor(ctx: Context): CarPaintColor =
-        CarPaintColor.fromId(prefs(ctx).getInt("car_paint_color", CarPaintColor.STOCK_ORIGINAL.id))
+    fun getCarPaintColor(ctx: Context): CarPaintColor {
+        cachedCarPaintColor?.let { return it }
+        return CarPaintColor.fromId(prefs(ctx).getInt("car_paint_color", CarPaintColor.STOCK_ORIGINAL.id)).also {
+            cachedCarPaintColor = it
+        }
+    }
 
-    fun setCarPaintColor(ctx: Context, color: CarPaintColor) =
+    fun setCarPaintColor(ctx: Context, color: CarPaintColor) {
+        cachedCarPaintColor = color
         prefs(ctx).edit().putInt("car_paint_color", color.id).apply()
+    }
 
-    fun isTrafficLayerEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("map_traffic_layer", true)
-    fun setTrafficLayerEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("map_traffic_layer", enabled).apply()
+    fun isTrafficLayerEnabled(ctx: Context): Boolean {
+        val c = cachedTrafficLayer
+        if (c >= 0) return c == 1
+        return prefs(ctx).getBoolean("map_traffic_layer", true).also { cachedTrafficLayer = if (it) 1 else 0 }
+    }
+    fun setTrafficLayerEnabled(ctx: Context, enabled: Boolean) {
+        cachedTrafficLayer = if (enabled) 1 else 0
+        prefs(ctx).edit().putBoolean("map_traffic_layer", enabled).apply()
+    }
 
     // Live Traffic Refresh Interval (10s .. 120s, default 10s)
     fun getTrafficRefreshSec(ctx: Context): Int = prefs(ctx).getInt("traffic_refresh_sec", 10).coerceIn(10, 120)
@@ -630,21 +703,66 @@ object AppConfig {
         }
     }
 
+    // Dedicated flat-file JSON cache (keeps cardash_prefs.xml tiny for fast writes on old Topway TS9 eMMC)
+    private fun jsonCacheFile(ctx: Context, name: String): java.io.File {
+        val dir = java.io.File(ctx.filesDir, "vektor_json_cache")
+        if (!dir.exists()) dir.mkdirs()
+        return java.io.File(dir, "$name.json")
+    }
+
+    private fun readLargeJson(ctx: Context, fileName: String, legacyPrefKey: String, defaultVal: String = ""): String {
+        val f = jsonCacheFile(ctx, fileName)
+        if (f.exists() && f.length() > 0L) {
+            return try { f.readText(Charsets.UTF_8) } catch (_: Exception) { defaultVal }
+        }
+        val legacy = prefs(ctx).getString(legacyPrefKey, null)
+        if (!legacy.isNullOrBlank()) {
+            try {
+                f.writeText(legacy, Charsets.UTF_8)
+                prefs(ctx).edit().remove(legacyPrefKey).apply()
+            } catch (_: Exception) {}
+            return legacy
+        }
+        return defaultVal
+    }
+
+    private fun writeLargeJson(ctx: Context, fileName: String, legacyPrefKey: String, json: String) {
+        try {
+            val f = jsonCacheFile(ctx, fileName)
+            val tmp = java.io.File(f.parentFile, "${f.name}.tmp")
+            tmp.writeText(json, Charsets.UTF_8)
+            if (!tmp.renameTo(f)) {
+                f.writeText(json, Charsets.UTF_8)
+                tmp.delete()
+            }
+            if (prefs(ctx).contains(legacyPrefKey)) {
+                prefs(ctx).edit().remove(legacyPrefKey).apply()
+            }
+        } catch (_: Exception) {}
+    }
+
     fun getKinoCachedLibraryJson(ctx: Context, albumUrl: String): String {
-        return prefs(ctx).getString("kino_lib_${albumUrl.hashCode()}", "").orEmpty()
+        val key = "kino_lib_${albumUrl.hashCode()}"
+        return readLargeJson(ctx, key, key, "")
     }
 
     fun saveKinoCachedLibraryJson(ctx: Context, albumUrl: String, json: String) {
-        prefs(ctx).edit().putString("kino_lib_${albumUrl.hashCode()}", json).apply()
+        val key = "kino_lib_${albumUrl.hashCode()}"
+        writeLargeJson(ctx, key, key, json)
     }
 
     fun clearKinoCache(ctx: Context) {
         val p = prefs(ctx)
         val ed = p.edit()
         p.all.keys.filter {
-            it.startsWith("kino_lib_") || it.startsWith("kino_title_") || it.startsWith("kino_poster_") || it.startsWith("kino_size_")
+            it.startsWith("kino_lib_") || it.startsWith("kino_title_") || it.startsWith("kino_poster_") || it.startsWith("kino_size_") || it.startsWith("kino_series_meta_")
         }.forEach { ed.remove(it) }
         ed.apply()
+        try {
+            java.io.File(ctx.filesDir, "vektor_json_cache").listFiles()?.forEach { f ->
+                if (f.name.startsWith("kino_lib_") || f.name.startsWith("kino_series_meta_")) f.delete()
+            }
+        } catch (_: Exception) {}
     }
 
     private var sfRoundedRegular: Typeface? = null
@@ -659,8 +777,9 @@ object AppConfig {
     }
 
     fun getTypeface(ctx: Context, extraBold: Boolean = false): Typeface {
+        val uiFont = getUiFont(ctx)
         val lvl = getFontWeightLevel(ctx)
-        val slot = lvl * 2 + (if (extraBold) 1 else 0)
+        val slot = uiFont.id * 6 + lvl * 2 + (if (extraBold) 1 else 0)
         typefaceCache[slot]?.let { return it }
         ensureSfRoundedFonts(ctx)
         val weight = when (lvl) {
@@ -668,7 +787,14 @@ object AppConfig {
             1 -> if (extraBold) 800 else 650
             else -> if (extraBold) 900 else 750
         }
-        val base = sfRoundedBold ?: sfRoundedRegular ?: Typeface.DEFAULT
+        val base = when (uiFont) {
+            UiFont.SF_ROUNDED -> sfRoundedBold ?: sfRoundedRegular ?: Typeface.DEFAULT
+            UiFont.SYSTEM_SANS -> Typeface.SANS_SERIF
+            UiFont.CONDENSED -> try { Typeface.create("sans-serif-condensed", Typeface.NORMAL) } catch (_: Exception) { Typeface.SANS_SERIF }
+            UiFont.SERIF -> Typeface.SERIF
+            UiFont.MONO -> Typeface.MONOSPACE
+            UiFont.CASUAL -> try { Typeface.create("casual", Typeface.NORMAL) } catch (_: Exception) { Typeface.SANS_SERIF }
+        }
         return Typeface.create(base, weight, false).also { typefaceCache[slot] = it }
     }
 
@@ -797,12 +923,23 @@ object AppConfig {
         return (alpha.coerceIn(0, 255) shl 24) or (rgb and 0xFFFFFF)
     }
 
+    private fun wcagLuminance(color: Int): Double {
+        fun lin(c: Int): Double {
+            val s = (c and 0xFF) / 255.0
+            return if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * lin(color ushr 16) + 0.7152 * lin(color ushr 8) + 0.0722 * lin(color)
+    }
+
+    fun contrastTextOn(color: Int): Int = autoContrastOn(color)
+
     private fun autoContrastOn(color: Int): Int {
-        val r = (color ushr 16) and 0xFF
-        val g = (color ushr 8) and 0xFF
-        val b = color and 0xFF
-        val luma = 0.299f * r + 0.587f * g + 0.114f * b
-        return if (luma > 165f) 0xFF0A0D12.toInt() else Color.WHITE
+        val bgL = wcagLuminance(color)
+        val darkInk = 0xFF0A0D12.toInt()
+        val darkL = wcagLuminance(darkInk)
+        val whiteContrast = (1.0 + 0.05) / (bgL + 0.05)
+        val darkContrast = (bgL + 0.05) / (darkL + 0.05)
+        return if (darkContrast >= whiteContrast) darkInk else Color.WHITE
     }
 
     fun getPalette(ctx: Context): Palette {
@@ -831,35 +968,35 @@ object AppConfig {
 
         val built = when {
             grey -> {
-                val primary = if (isPureOledMono) 0xFFF1F5F9.toInt() else hsvColor(hue, 0.66f, 0.95f)
+                val primary = if (isPureOledMono) 0xFFF1F5F9.toInt() else hsvColor(hue, 0.52f, 0.90f)
                 Palette(
                     isDark = true,
-                    bgRoot = hsvColor(hue, 0.16f * satScale, 0.145f),
-                    surface = hsvColor(hue, 0.15f * satScale, 0.205f),
-                    surfaceContainer = hsvColor(hue, 0.14f * satScale, 0.275f),
+                    bgRoot = hsvColor(hue, 0.14f * satScale, 0.145f),
+                    surface = hsvColor(hue, 0.13f * satScale, 0.205f),
+                    surfaceContainer = hsvColor(hue, 0.12f * satScale, 0.275f),
                     primary = primary,
                     onPrimary = autoContrastOn(primary),
-                    textPrimary = hsvColor(hue, 0.05f * satScale, 0.97f),
-                    textSecondary = hsvColor(hue, 0.12f * satScale, 0.78f),
-                    outline = hsvColor(hue, 0.18f * satScale, 0.92f, alpha = 42)
+                    textPrimary = hsvColor(hue, 0.04f * satScale, 0.97f),
+                    textSecondary = hsvColor(hue, 0.10f * satScale, 0.78f),
+                    outline = hsvColor(hue, 0.15f * satScale, 0.92f, alpha = 40)
                 )
             }
             dark -> {
-                val primary = if (isPureOledMono) 0xFFFFFFFF.toInt() else hsvColor(hue, 0.72f, 0.96f)
+                val primary = if (isPureOledMono) 0xFFFFFFFF.toInt() else hsvColor(hue, 0.58f, 0.92f)
                 Palette(
                     isDark = true,
-                    bgRoot = if (isPureOledMono) 0xFF000000.toInt() else hsvColor(hue, 0.24f, 0.058f),
-                    surface = if (isPureOledMono) 0xFF0D0F12.toInt() else hsvColor(hue, 0.22f, 0.108f),
-                    surfaceContainer = if (isPureOledMono) 0xFF181B20.toInt() else hsvColor(hue, 0.20f, 0.168f),
+                    bgRoot = if (isPureOledMono) 0xFF000000.toInt() else hsvColor(hue, 0.20f, 0.058f),
+                    surface = if (isPureOledMono) 0xFF0D0F12.toInt() else hsvColor(hue, 0.18f, 0.108f),
+                    surfaceContainer = if (isPureOledMono) 0xFF181B20.toInt() else hsvColor(hue, 0.16f, 0.168f),
                     primary = primary,
                     onPrimary = autoContrastOn(primary),
-                    textPrimary = hsvColor(hue, 0.05f * satScale, 0.97f),
-                    textSecondary = hsvColor(hue, 0.14f * satScale, 0.69f),
-                    outline = hsvColor(hue, 0.22f * satScale, 0.90f, alpha = 34)
+                    textPrimary = hsvColor(hue, 0.04f * satScale, 0.97f),
+                    textSecondary = hsvColor(hue, 0.12f * satScale, 0.70f),
+                    outline = hsvColor(hue, 0.18f * satScale, 0.90f, alpha = 34)
                 )
             }
             else -> {
-                val primary = if (isPureOledMono) 0xFF1C1C1E.toInt() else hsvColor(hue, 0.76f, 0.74f)
+                val primary = if (isPureOledMono) 0xFF1C1C1E.toInt() else hsvColor(hue, 0.66f, 0.72f)
                 Palette(
                     isDark = false,
                     bgRoot = hsvColor(hue, 0.08f * satScale, 0.945f),
@@ -1240,17 +1377,20 @@ object AppConfig {
         ed.apply()
     }
 
-    // Kino Series Metadata Disk Cache (TVMaze Season Posters + Official Episode Titles & Stills)
+    // Kino Series Metadata Disk Cache (flat JSON file — keeps SharedPreferences fast on eMMC)
     fun getKinoSeriesMetaJson(ctx: Context, cleanShowTitle: String): String? {
         val norm = cleanShowTitle.lowercase().replace(Regex("[^a-z0-9]+"), "").trim()
         if (norm.isBlank()) return null
-        return prefs(ctx).getString("kino_series_meta_$norm", null)
+        val key = "kino_series_meta_$norm"
+        val res = readLargeJson(ctx, key, key, "")
+        return res.takeIf { it.isNotBlank() }
     }
 
     fun saveKinoSeriesMetaJson(ctx: Context, cleanShowTitle: String, json: String) {
         val norm = cleanShowTitle.lowercase().replace(Regex("[^a-z0-9]+"), "").trim()
         if (norm.isBlank()) return
-        prefs(ctx).edit().putString("kino_series_meta_$norm", json).apply()
+        val key = "kino_series_meta_$norm"
+        writeLargeJson(ctx, key, key, json)
     }
 
     // Speed Camera Detector Settings & Storage
@@ -1273,10 +1413,10 @@ object AppConfig {
         prefs(ctx).edit().putString("custom_speed_cams_json", json).apply()
 
     fun getOsmSpeedCamerasJson(ctx: Context): String =
-        prefs(ctx).getString("osm_speed_cams_json", "[]") ?: "[]"
+        readLargeJson(ctx, "osm_speed_cams", "osm_speed_cams_json", "[]")
 
     fun saveOsmSpeedCamerasJson(ctx: Context, json: String) =
-        prefs(ctx).edit().putString("osm_speed_cams_json", json).apply()
+        writeLargeJson(ctx, "osm_speed_cams", "osm_speed_cams_json", json)
 
     // Expanded Road Radar Settings (Speed Breakers, RLVD/Checkposts, Toll/Exits, Avg Speed Zones)
     fun isSpeedBreakerAlertsEnabled(ctx: Context): Boolean =
@@ -1310,10 +1450,10 @@ object AppConfig {
         prefs(ctx).edit().putString("custom_road_hazards_json", json).apply()
 
     fun getOsmHazardsJson(ctx: Context): String =
-        prefs(ctx).getString("osm_road_hazards_json", "[]") ?: "[]"
+        readLargeJson(ctx, "osm_road_hazards", "osm_road_hazards_json", "[]")
 
     fun saveOsmHazardsJson(ctx: Context, json: String) =
-        prefs(ctx).edit().putString("osm_road_hazards_json", json).apply()
+        writeLargeJson(ctx, "osm_road_hazards", "osm_road_hazards_json", json)
 
     // Smart CNG Range Bar & Refill Tracker
     fun isCngRangeBarEnabled(ctx: Context): Boolean =
@@ -1446,12 +1586,42 @@ object AppConfig {
             .apply()
     }
 
-    // Auto-Resume Last Media on App Launch (Optional)
+    // Full Session State Restore (Default ON — brings back exact tab, dock mode, zoom preset, audio/video & position!)
     fun isAutoResumeEnabled(ctx: Context): Boolean =
-        prefs(ctx).getBoolean("auto_resume_last_media", false)
+        prefs(ctx).getBoolean("auto_resume_last_media_v2", true)
 
     fun setAutoResumeEnabled(ctx: Context, on: Boolean) =
-        prefs(ctx).edit().putBoolean("auto_resume_last_media", on).apply()
+        prefs(ctx).edit().putBoolean("auto_resume_last_media_v2", on).apply()
+
+    fun getLastDockMode(ctx: Context): String =
+        prefs(ctx).getString("last_dock_mode_v1", "split").orEmpty().ifBlank { "split" }
+
+    fun setLastDockMode(ctx: Context, mode: String) =
+        prefs(ctx).edit().putString("last_dock_mode_v1", mode).apply()
+
+    fun getLastMediaTab(ctx: Context): String =
+        prefs(ctx).getString("last_media_tab_v1", "KINO").orEmpty().ifBlank { "KINO" }
+
+    fun setLastMediaTab(ctx: Context, tabName: String) =
+        prefs(ctx).edit().putString("last_media_tab_v1", tabName).apply()
+
+    fun getLastMediaWasPlaying(ctx: Context): Boolean =
+        prefs(ctx).getBoolean("last_media_was_playing_v1", false)
+
+    fun setLastMediaWasPlaying(ctx: Context, playing: Boolean) =
+        prefs(ctx).edit().putBoolean("last_media_was_playing_v1", playing).apply()
+
+    fun getLastMediaPosMs(ctx: Context): Long =
+        prefs(ctx).getLong("last_media_pos_ms_v1", 0L).coerceAtLeast(0L)
+
+    fun setLastMediaPosMs(ctx: Context, posMs: Long) =
+        prefs(ctx).edit().putLong("last_media_pos_ms_v1", posMs.coerceAtLeast(0L)).apply()
+
+    fun getLastCamPresetIdx(ctx: Context): Int =
+        prefs(ctx).getInt("last_cam_preset_idx_v1", 1).coerceIn(0, 3)
+
+    fun setLastCamPresetIdx(ctx: Context, idx: Int) =
+        prefs(ctx).edit().putInt("last_cam_preset_idx_v1", idx.coerceIn(0, 3)).apply()
 
     fun saveLastPlayedMedia(ctx: Context, entry: MediaEntry) {
         if (entry.url.isBlank() || entry.title.isBlank()) return

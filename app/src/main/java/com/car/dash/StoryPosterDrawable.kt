@@ -64,11 +64,21 @@ class StoryPosterDrawable(
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
     }
 
-    override fun draw(canvas: Canvas) {
-        val b: Rect = bounds
-        val w = b.width().toFloat()
-        val h = b.height().toFloat()
+    // Cached geometry/shaders/text layout (zero allocations inside draw())
+    private var cachedW = -1f
+    private var cachedH = -1f
+    private var cachedLayout: StaticLayout? = null
+    private var cachedTextW = 0
+    private var cachedTagWidth = 0f
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
         if (w <= 0f || h <= 0f) return
+        if (w == cachedW && h == cachedH) return
+        cachedW = w
+        cachedH = h
 
         bgPaint.shader = LinearGradient(
             0f, 0f, w * 0.35f, h,
@@ -76,44 +86,61 @@ class StoryPosterDrawable(
             floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRect(b, bgPaint)
-
-        // Atmospheric spotlight glow
         glowPaint.shader = RadialGradient(
             w * 0.5f, h * 0.34f, (w.coerceAtLeast(h) * 0.62f).coerceAtLeast(10f),
             intArrayOf(theme.glowColor, Color.TRANSPARENT),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
+        val cleanTitle = title.trim().ifBlank { "Kino" }
+        titlePaint.textSize = (w * 0.085f).coerceIn(13f, 26f)
+        cachedTextW = (w * 0.82f).toInt().coerceAtLeast(40)
+        cachedLayout = StaticLayout.Builder
+            .obtain(cleanTitle, 0, cleanTitle.length, titlePaint, cachedTextW)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setMaxLines(3)
+            .setLineSpacing(2f, 1.05f)
+            .build()
+        if (subtitleTag.isNotBlank()) {
+            tagPaint.textSize = (w * 0.055f).coerceIn(10f, 16f)
+            cachedTagWidth = tagPaint.measureText(subtitleTag)
+        }
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b: Rect = bounds
+        val w = b.width().toFloat()
+        val h = b.height().toFloat()
+        if (w <= 0f || h <= 0f) return
+        if (w != cachedW || h != cachedH || cachedLayout == null) {
+            onBoundsChange(b)
+        }
+
+        canvas.drawRect(b, bgPaint)
         canvas.drawRect(b, glowPaint)
 
         // Subtle genre motif
         motifPaint.color = (theme.accentColor and 0x00FFFFFF) or 0x26000000
         when (theme.motifType) {
             0 -> {
-                // Sci-fi / Animation orbital rings
                 canvas.drawCircle(w * 0.5f, h * 0.34f, w * 0.28f, motifPaint)
                 canvas.drawCircle(w * 0.5f, h * 0.34f, w * 0.42f, motifPaint)
             }
             1 -> {
-                // Horror dramatic diagonal slashes
                 canvas.drawLine(0f, h * 0.25f, w, h * 0.68f, motifPaint)
                 canvas.drawLine(w * 0.15f, 0f, w * 0.85f, h * 0.8f, motifPaint)
             }
             2 -> {
-                // Noir / Drama vertical cinematic light bars
                 val step = w / 6f
                 for (i in 1..5) {
                     canvas.drawLine(step * i, h * 0.08f, step * i, h * 0.55f, motifPaint)
                 }
             }
             3 -> {
-                // Fantasy / Romance / Comedy soft bokeh circles
                 canvas.drawCircle(w * 0.24f, h * 0.26f, w * 0.14f, motifPaint)
                 canvas.drawCircle(w * 0.76f, h * 0.38f, w * 0.18f, motifPaint)
             }
             else -> {
-                // Action speed chevron lines
                 canvas.drawLine(w * 0.1f, h * 0.48f, w * 0.5f, h * 0.18f, motifPaint)
                 canvas.drawLine(w * 0.5f, h * 0.18f, w * 0.9f, h * 0.48f, motifPaint)
             }
@@ -127,28 +154,17 @@ class StoryPosterDrawable(
             4f, 4f, accentLinePaint
         )
 
-        val cleanTitle = title.trim().ifBlank { "Kino" }
-        titlePaint.textSize = (w * 0.085f).coerceIn(13f, 26f)
-        val textW = (w * 0.82f).toInt().coerceAtLeast(40)
-        val layout = StaticLayout.Builder
-            .obtain(cleanTitle, 0, cleanTitle.length, titlePaint, textW)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setMaxLines(3)
-            .setLineSpacing(2f, 1.05f)
-            .build()
-
+        val layout = cachedLayout ?: return
         canvas.save()
         val textY = (h * 0.30f).coerceAtLeast(barY + 12f)
-        canvas.translate((w - textW) * 0.5f, textY)
+        canvas.translate((w - cachedTextW) * 0.5f, textY)
         layout.draw(canvas)
         canvas.restore()
 
         if (subtitleTag.isNotBlank()) {
-            tagPaint.textSize = (w * 0.055f).coerceIn(10f, 16f)
-            val tw = tagPaint.measureText(subtitleTag)
             canvas.drawText(
                 subtitleTag,
-                (w - tw) * 0.5f,
+                (w - cachedTagWidth) * 0.5f,
                 (textY + layout.height + tagPaint.textSize * 1.4f).coerceAtMost(h * 0.78f),
                 tagPaint
             )

@@ -89,6 +89,7 @@ class MainActivity : AppCompatActivity() {
     private var dividerTouchHandler: ((MotionEvent) -> Unit)? = null
     private var dividerTouchCaptured = false
     private val divLocBuf = IntArray(2)
+    private val rootLocBuf = IntArray(2)
     private var edgeSwipeTracking = false
     private var edgeDownX = 0f
     private var edgeDownY = 0f
@@ -264,6 +265,7 @@ class MainActivity : AppCompatActivity() {
         fun openSplitView() {
             if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
             activeDockModeId = R.id.btnSplit
+            AppConfig.setLastDockMode(this, "split")
             panelA.isVisible = true
             panelB.isVisible = true
             divider.isVisible = true
@@ -286,6 +288,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnMapOnly).setOnClickListener {
             if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
             activeDockModeId = R.id.btnMapOnly
+            AppConfig.setLastDockMode(this, "map")
             panelA.isVisible = true
             panelB.isVisible = false
             divider.isVisible = false
@@ -301,6 +304,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnMediaOnly).setOnClickListener {
             if (::settingsPanelHost.isInitialized && settingsPanelHost.isVisible) closeSettingsPanel(restoreLayout = false)
             activeDockModeId = R.id.btnMediaOnly
+            AppConfig.setLastDockMode(this, "media")
             panelA.isVisible = false
             panelB.isVisible = true
             divider.isVisible = false
@@ -430,6 +434,31 @@ class MainActivity : AppCompatActivity() {
         }
         dockOpen = true
         edgePill.isVisible = false
+        when (AppConfig.getLastDockMode(this)) {
+            "map" -> {
+                activeDockModeId = R.id.btnMapOnly
+                panelA.isVisible = true
+                panelB.isVisible = false
+                divider.isVisible = false
+                (panelA.layoutParams as LinearLayout.LayoutParams).weight = 100f
+                splitRoot.requestLayout()
+                refreshDockButtonStyles()
+                refreshMiniPlayerVisibility()
+            }
+            "media" -> {
+                activeDockModeId = R.id.btnMediaOnly
+                panelA.isVisible = false
+                panelB.isVisible = true
+                divider.isVisible = false
+                (panelB.layoutParams as LinearLayout.LayoutParams).weight = 100f
+                splitRoot.requestLayout()
+                refreshDockButtonStyles()
+                refreshMiniPlayerVisibility()
+            }
+            else -> {
+                activeDockModeId = R.id.btnSplit
+            }
+        }
         resetDockTimer()
         handler.postDelayed(autoThemeTick, 60_000L)
         handler.postDelayed({ checkOtaOnStartupOnce() }, 4_500L)
@@ -487,7 +516,12 @@ class MainActivity : AppCompatActivity() {
         val lp = leftDock.layoutParams as LinearLayout.LayoutParams
         val startWidth = lp.width.coerceAtLeast(0)
 
-        edgePill.isVisible = false
+        val showEdgeArrow = !open && !AppConfig.isDockEdgeSwipeMode(this)
+        edgePill.isVisible = showEdgeArrow
+        if (showEdgeArrow) {
+            edgePill.alpha = 0.78f
+            edgePill.bringToFront()
+        }
 
         if (!AppConfig.isSmoothAnimations(this)) {
             lp.width = targetWidth
@@ -589,14 +623,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        // 1. Wide invisible touch hitbox (±22dp around slim split divider) for effortless panel resize
+        // 1. Wide invisible touch hitbox (±22dp around slim split divider) on center & upper area only;
+        //    reserve bottom 88dp strictly for the map + / − corner button so taps there never trigger resize!
         if (::divider.isInitialized && divider.isVisible && panelA.isVisible && panelB.isVisible) {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 divider.getLocationOnScreen(divLocBuf)
                 val divCenterX = divLocBuf[0] + divider.width * 0.5f
                 val hitHalf = AppConfig.dp(this, 22, false).toFloat()
+                val reserveBottomPx = AppConfig.dp(this, 88, false).toFloat()
+                val resizeMaxY = (divLocBuf[1] + divider.height - reserveBottomPx).coerceAtLeast(divLocBuf[1] + divider.height * 0.55f)
                 if (kotlin.math.abs(ev.rawX - divCenterX) <= hitHalf &&
-                    ev.rawY >= divLocBuf[1] && ev.rawY <= divLocBuf[1] + divider.height
+                    ev.rawY >= divLocBuf[1] && ev.rawY <= resizeMaxY
                 ) {
                     dividerTouchCaptured = true
                     dividerTouchHandler?.invoke(ev)
@@ -611,11 +648,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 2. Left 100px edge swipe-to-right opens hidden left sidebar cleanly (no '>' arrow needed)
-        if (!dockOpen) {
+        // 2. Left-edge swipe-to-right opens hidden dock ONLY when Edge Swipe mode is selected (mutually exclusive with Arrow button)
+        if (!dockOpen && AppConfig.isDockEdgeSwipeMode(this)) {
+            val edgeZonePx = AppConfig.dp(this, 64, false).toFloat()
+            val minSwipePx = AppConfig.dp(this, 22, false).toFloat()
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (ev.rawX <= 100f) {
+                    rootFrame.getLocationOnScreen(rootLocBuf)
+                    val relX = ev.rawX - rootLocBuf[0]
+                    if (relX >= -24f && relX <= edgeZonePx) {
                         edgeSwipeTracking = true
                         edgeDownX = ev.rawX
                         edgeDownY = ev.rawY
@@ -627,8 +668,11 @@ class MainActivity : AppCompatActivity() {
                     if (edgeSwipeTracking) {
                         val dx = ev.rawX - edgeDownX
                         val dy = kotlin.math.abs(ev.rawY - edgeDownY)
-                        if (dx > 48f && dx > dy * 1.35f) {
+                        if (dx > minSwipePx && dx > dy * 1.1f) {
                             edgeSwipeTracking = false
+                            val cancelEv = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                            super.dispatchTouchEvent(cancelEv)
+                            cancelEv.recycle()
                             showDock()
                             return true
                         }
@@ -847,10 +891,17 @@ class MainActivity : AppCompatActivity() {
         return activeDockModeId == R.id.btnMapOnly
     }
 
+    private var lastAppliedFontScale: Float = -1f
+    private var lastAppliedIconFamily: IconFamily? = null
+    private var elevationsStrippedOnce: Boolean = false
+
     fun applyGlobalAppearance(rebuildSettings: Boolean = false) {
         val p = AppConfig.getPalette(this)
         rootFrame.background = AppConfig.hudBackdropDrawable(this, p)
-        AppConfig.stripHeavyElevations(rootFrame)
+        if (!elevationsStrippedOnce) {
+            elevationsStrippedOnce = true
+            AppConfig.stripHeavyElevations(rootFrame)
+        }
         leftDock.background = AppConfig.surfaceBg(this, p, 16)
         panelA.background = AppConfig.surfaceBg(this, p, 18)
         panelB.background = AppConfig.surfaceBg(this, p, 18)
@@ -872,7 +923,12 @@ class MainActivity : AppCompatActivity() {
         if (::dividerHandle.isInitialized) {
             dividerHandle.background = AppConfig.roundedBg(this, (0x55 shl 24) or (p.textSecondary and 0xFFFFFF), 999)
         }
-        edgePill.isVisible = false
+        val showEdgeArrow = !dockOpen && !AppConfig.isDockEdgeSwipeMode(this)
+        edgePill.isVisible = showEdgeArrow
+        if (showEdgeArrow) {
+            edgePill.alpha = 0.78f
+            edgePill.bringToFront()
+        }
 
         if (dockOpen) {
             val dockLp = leftDock.layoutParams as LinearLayout.LayoutParams
@@ -892,7 +948,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         dockClock.setTextColor(p.textPrimary)
-        dockClock.textSize = AppConfig.sp(this, 13f)
+        dockClock.isSingleLine = true
+        dockClock.maxLines = 1
+        dockClock.textSize = AppConfig.sp(this, 11.5f)
         dockClock.typeface = AppConfig.getTypeface(this, extraBold = true)
 
         refreshDockButtonStyles()
@@ -911,9 +969,17 @@ class MainActivity : AppCompatActivity() {
                 isRefreshingSettingsUi = false
             }
         }
-        VektorIcons.refreshTree(rootFrame, this)
-        AppConfig.applyLiveTextScale(rootFrame, this)
-        AppConfig.applyLiveTextScale(activeSettingsDialogView, this)
+        val curFam = AppConfig.getIconFamily(this)
+        if (lastAppliedIconFamily != curFam) {
+            lastAppliedIconFamily = curFam
+            VektorIcons.refreshTree(rootFrame, this)
+        }
+        val curFontScale = AppConfig.getFontScale(this)
+        if (lastAppliedFontScale != curFontScale || rebuildSettings) {
+            lastAppliedFontScale = curFontScale
+            AppConfig.applyLiveTextScale(rootFrame, this)
+            AppConfig.applyLiveTextScale(activeSettingsDialogView, this)
+        }
     }
 
     // ==================== CLEAN 2-PANE CATEGORIZED SETTINGS DASHBOARD ====================
@@ -1488,6 +1554,81 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.setDockAutoHide(ctx, checked)
                 if (!checked) showDock() else resetDockTimer()
             }
+            dockCard.addView(TextView(ctx).apply {
+                text = "Dock Re-Open Method (choose one)"
+                textSize = AppConfig.sp(ctx, 11.5f)
+                setTextColor(p.textSecondary)
+                setPadding(0, AppConfig.dp(ctx, 6, false), 0, AppConfig.dp(ctx, 4, false))
+            })
+            val reopenRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val isSwipe = AppConfig.isDockEdgeSwipeMode(ctx)
+            listOf(false to "Arrow Button", true to "Edge Swipe").forEachIndexed { idx, (swipeVal, label) ->
+                val sel = (isSwipe == swipeVal)
+                val b = Button(ctx).apply {
+                    text = label
+                    isAllCaps = false
+                    typeface = tfBold
+                    includeFontPadding = false
+                    minHeight = 0
+                    minimumHeight = 0
+                    gravity = Gravity.CENTER
+                    setPadding(AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 7, false))
+                    textSize = AppConfig.sp(ctx, 12f)
+                    background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12, if (sel) 0 else p.outline)
+                    setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                    setOnClickListener {
+                        AppConfig.setDockEdgeSwipeMode(ctx, swipeVal)
+                        applyGlobalAppearance(rebuildSettings = true)
+                    }
+                }
+                reopenRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (idx == 0) marginEnd = 6
+                })
+            }
+            dockCard.addView(reopenRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AppConfig.dp(ctx, 8, false) })
+
+            val fontCard = addCard(rightPane, "UI Font Style")
+            val curFont = AppConfig.getUiFont(ctx)
+            val fontEntries = UiFont.entries
+            for (r in fontEntries.indices step 3) {
+                val fRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+                for (c in 0 until 3) {
+                    val idx = r + c
+                    if (idx < fontEntries.size) {
+                        val f = fontEntries[idx]
+                        val sel = (curFont == f)
+                        val fb = Button(ctx).apply {
+                            text = f.label
+                            isAllCaps = false
+                            textSize = AppConfig.sp(ctx, 11.5f)
+                            includeFontPadding = false
+                            minHeight = 0
+                            minimumHeight = 0
+                            gravity = Gravity.CENTER
+                            setPadding(AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 7, false))
+                            background = AppConfig.roundedBg(ctx, if (sel) p.primary else p.surface, 12, if (sel) 0 else p.outline)
+                            setTextColor(if (sel) p.onPrimary else p.textPrimary)
+                            typeface = when (f) {
+                                UiFont.CONDENSED -> try { android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD) } catch (_: Exception) { tfBold }
+                                UiFont.SERIF -> android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD)
+                                UiFont.MONO -> android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+                                UiFont.CASUAL -> try { android.graphics.Typeface.create("casual", android.graphics.Typeface.BOLD) } catch (_: Exception) { tfBold }
+                                else -> tfBold
+                            }
+                            setOnClickListener {
+                                AppConfig.setUiFont(ctx, f)
+                                applyGlobalAppearance(rebuildSettings = true)
+                            }
+                        }
+                        fRow.addView(fb, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                            if (c < 2) marginEnd = 6
+                        })
+                    }
+                }
+                fontCard.addView(fRow, LinearLayout.LayoutParams(-1, -2).apply {
+                    if (r + 3 < fontEntries.size) bottomMargin = 6
+                })
+            }
             addToggle(dockCard, "Smooth Animations", AppConfig.isSmoothAnimations(ctx)) {
                 AppConfig.setSmoothAnimations(ctx, it)
             }
@@ -1708,6 +1849,9 @@ class MainActivity : AppCompatActivity() {
                 setPadding(14, 10, 14, 10)
                 isSingleLine = true
                 textSize = 12.5f
+                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or
+                    android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                    android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
             }
             kinoInputRef = kinoInput
             activeSettingsKinoInput = kinoInput
@@ -2345,7 +2489,10 @@ class MainActivity : AppCompatActivity() {
         d.show()
     }
 
+    private var activeAppDrawerDialog: AlertDialog? = null
+
     private fun showAppDrawerDialog() {
+        if (activeAppDrawerDialog?.isShowing == true) return
         val ctx = this
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
@@ -2370,6 +2517,8 @@ class MainActivity : AppCompatActivity() {
         }.distinctBy { it.pkg }.sortedBy { it.label.lowercase(java.util.Locale.US) }
 
         val dialog = AlertDialog.Builder(ctx).create()
+        activeAppDrawerDialog = dialog
+        dialog.setOnDismissListener { if (activeAppDrawerDialog === dialog) activeAppDrawerDialog = null }
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = AppConfig.floatingSurfaceBg(ctx, p, 20)
@@ -2393,6 +2542,9 @@ class MainActivity : AppCompatActivity() {
             setTextColor(p.textPrimary)
             textSize = AppConfig.sp(ctx, 13f)
             isSingleLine = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH or
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
             background = AppConfig.roundedBg(ctx, p.surfaceContainer, 12, p.outline)
             setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 7), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 7))
         }

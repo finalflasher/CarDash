@@ -40,9 +40,21 @@ class HeadunitSensors(
 ) : SensorEventListener {
 
     private val handler = Handler(Looper.getMainLooper())
+    private var bgThread: android.os.HandlerThread? = null
+    private var bgHandler: Handler? = null
     private var started = false
     private var receiverRegistered = false
     private var brightnessObserverRegistered = false
+    private var lastReportedVoltage: Float? = null
+    private var lastReportedTempC: Int = -1
+    private val sysPropGetMethod: java.lang.reflect.Method? by lazy {
+        try {
+            Class.forName("android.os.SystemProperties")
+                .getMethod("get", String::class.java, String::class.java)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     @Volatile var currentVoltage: Float? = null
         private set
@@ -70,7 +82,7 @@ class HeadunitSensors(
         override fun run() {
             if (!started) return
             pollVoltageAndThermal()
-            handler.postDelayed(this, 4_000L)
+            bgHandler?.postDelayed(this, 6_000L)
         }
     }
 
@@ -198,13 +210,20 @@ class HeadunitSensors(
         } catch (_: Exception) {
         }
 
-        pollVoltageAndThermal()
-        handler.postDelayed(pollRunnable, 4_000L)
+        val t = android.os.HandlerThread("VektorSensors", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+        bgThread = t
+        val bh = Handler(t.looper)
+        bgHandler = bh
+        bh.post(pollRunnable)
     }
 
     fun stop() {
         started = false
-        handler.removeCallbacks(pollRunnable)
+        bgHandler?.removeCallbacks(pollRunnable)
+        bgHandler = null
+        try { bgThread?.quitSafely() } catch (_: Exception) {}
+        bgThread = null
+        handler.removeCallbacksAndMessages(null)
         if (receiverRegistered) {
             try { context.unregisterReceiver(mcuReceiver) } catch (_: Exception) {}
             receiverRegistered = false
@@ -250,17 +269,19 @@ class HeadunitSensors(
     }
 
     private fun pollVoltageAndThermal() {
-        // 1. Poll 12V Voltage from Topway system properties or sysfs
+        // 1. Poll 12V Voltage from Topway system properties or sysfs (runs off main thread)
         val v = readSystemVoltage()
-        if (v != null) {
-            emitVoltage(v)
+        if (v != null && (lastReportedVoltage == null || abs(v - (lastReportedVoltage ?: 0f)) >= 0.08f)) {
+            lastReportedVoltage = v
+            handler.post { if (started) emitVoltage(v) }
         }
 
-        // 2. Poll CPU / Headunit Thermal
+        // 2. Poll CPU / Headunit Thermal (only notify main thread when changed)
         val temp = readCpuTempC()
-        if (temp in 15..125) {
+        if (temp in 15..125 && temp != lastReportedTempC) {
+            lastReportedTempC = temp
             cpuTempC = temp
-            onThermalChanged(temp, temp >= 78)
+            handler.post { if (started) onThermalChanged(temp, temp >= 78) }
         }
     }
 
@@ -275,30 +296,32 @@ class HeadunitSensors(
     }
 
     private fun readSystemVoltage(): Float? {
-        // Check Topway / Android car system properties via reflection
-        val propKeys = listOf(
-            "persist.sys.voltage",
-            "sys.car.voltage",
-            "persist.tw.voltage",
-            "persist.ts.voltage",
-            "ro.car.voltage",
-            "sys.mcu.voltage"
-        )
-        try {
-            val spClass = Class.forName("android.os.SystemProperties")
-            val getMethod = spClass.getMethod("get", String::class.java, String::class.java)
-            for (key in propKeys) {
-                val raw = (getMethod.invoke(null, key, "") as? String)?.trim().orEmpty()
-                val parsed = raw.replace("V", "", ignoreCase = true).trim().toFloatOrNull()
-                if (parsed != null) {
-                    when {
-                        parsed in 8.0f..18.0f -> return parsed
-                        parsed in 80f..180f -> return parsed / 10f
-                        parsed in 8000f..18000f -> return parsed / 1000f
+        // Check Topway / Android car system properties via cached reflection
+        val getMethod = sysPropGetMethod
+        if (getMethod != null) {
+            val propKeys = arrayOf(
+                "persist.sys.voltage",
+                "sys.car.voltage",
+                "persist.tw.voltage",
+                "persist.ts.voltage",
+                "ro.car.voltage",
+                "sys.mcu.voltage"
+            )
+            try {
+                for (key in propKeys) {
+                    val raw = (getMethod.invoke(null, key, "") as? String)?.trim().orEmpty()
+                    if (raw.isEmpty()) continue
+                    val parsed = raw.replace("V", "", ignoreCase = true).trim().toFloatOrNull()
+                    if (parsed != null) {
+                        when {
+                            parsed in 8.0f..18.0f -> return parsed
+                            parsed in 80f..180f -> return parsed / 10f
+                            parsed in 8000f..18000f -> return parsed / 1000f
+                        }
                     }
                 }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
 
         // Check sysfs power_supply voltage paths
