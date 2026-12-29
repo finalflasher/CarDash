@@ -237,12 +237,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private val arrowBotY = FloatArray(4)
     private val arrowEdgeOrder = intArrayOf(0, 1, 2, 3)
     private val arrowEdgeDepth = FloatArray(4)
-    private val arrowFacetPath = Path()
     private val arrowRectF = RectF()
-    private val arrowGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val arrowTopGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var lastGlowAccent: Int = 0
-    private var lastGlowRadius: Float = -1f
     private val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val spriteDst = RectF()
     @Volatile private var i20SpritesLoading = false
@@ -1607,7 +1602,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             canvas.drawBitmap(carBmp, null, spriteDst, spritePaint)
             canvas.restore()
         } else {
-            // Single-tone ground-plane flat arrow in 3D perspective with subtle extrusion + soft circular radial glow (no dual-tone, no white outline)
+            // Clean single-tone ground-plane flat arrow in 3D perspective with subtle extrusion + dim theme-matched white outline
             val rad = Math.toRadians(chevronRot.toDouble())
             val sinR = sin(rad).toFloat()
             val cosR = cos(rad).toFloat()
@@ -1616,35 +1611,6 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             val arrowYComp = (1.0f - effTilt * 0.62f).coerceIn(0.36f, 1.0f)
             val arrowPersp = effTilt * 0.95f
             val arrowHorizon = h * 0.85f
-
-            // Refresh cached RadialGradient shaders ONLY when accent color or radius changes (0 allocs/frame!)
-            val glowOuterR = 30f * arrowScale
-            if (lastGlowAccent != activeAccent || abs(lastGlowRadius - glowOuterR) > 1.5f) {
-                lastGlowAccent = activeAccent
-                lastGlowRadius = glowOuterR
-                val rgb = activeAccent and 0xFFFFFF
-                arrowGlowPaint.shader = RadialGradient(
-                    0f, 0f, glowOuterR,
-                    intArrayOf((0x66 shl 24) or rgb, (0x26 shl 24) or rgb, 0x00000000),
-                    floatArrayOf(0f, 0.48f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-                val topGlowR = 19f * arrowScale
-                val brightCore = AppConfig.blendColors(activeAccent, Color.WHITE, 0.72f) and 0xFFFFFF
-                arrowTopGlowPaint.shader = RadialGradient(
-                    0f, 0f, topGlowR,
-                    intArrayOf((0x70 shl 24) or brightCore, (0x24 shl 24) or rgb, 0x00000000),
-                    floatArrayOf(0f, 0.45f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-
-            // Soft circular radial under-glow lying flat on the road plane
-            canvas.save()
-            canvas.translate(carX, carY)
-            canvas.scale(1f, arrowYComp)
-            canvas.drawCircle(0f, 0f, glowOuterR, arrowGlowPaint)
-            canvas.restore()
 
             if (effTilt > 0.05f) {
                 val shRx = 14.5f * arrowScale
@@ -1723,7 +1689,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 }
             }
 
-            // Pure single-tone top arrow face lying flat on the road (NO dual-tone split, NO hard white stroke)
+            // Pure single-tone top arrow face lying flat on the road + soft dim white outline matching the theme
             carPath.reset()
             carPath.moveTo(arrowTopX[0], arrowTopY[0])
             carPath.lineTo(arrowTopX[1], arrowTopY[1])
@@ -1734,13 +1700,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             accentPaint.color = activeAccent
             canvas.drawPath(carPath, accentPaint)
 
-            // Soft circular gradient glow on top of the arrow, fading smoothly outward from center to transparent
-            val topCenterY = carY - extrudePx
-            canvas.save()
-            canvas.translate(carX, topCenterY)
-            canvas.scale(1f, arrowYComp)
-            canvas.drawCircle(0f, 0f, 19f * arrowScale, arrowTopGlowPaint)
-            canvas.restore()
+            accentPaint.style = Paint.Style.STROKE
+            accentPaint.strokeJoin = Paint.Join.ROUND
+            accentPaint.strokeWidth = 1.5f * dp1
+            accentPaint.color = if (isDark) 0x99FFFFFF.toInt() else 0xCCFFFFFF.toInt()
+            canvas.drawPath(carPath, accentPaint)
         }
 
         // Live 2-finger tilt angle HUD readout (auto-fades after 1.1s)
