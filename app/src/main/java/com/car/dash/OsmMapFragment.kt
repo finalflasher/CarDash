@@ -284,6 +284,11 @@ class OsmMapFragment : Fragment(), LocationListener {
     private val mapResizeDebouncedRunnable = Runnable {
         if (isAdded) {
             webMapView?.evaluateJavascript("window.triggerResize && window.triggerResize();", null)
+            if ((::previewCard.isInitialized && previewCard.isVisible) ||
+                (isOverviewMode && liteNavView?.isOverviewFreePanned() != true)
+            ) {
+                fitLiteRouteOverviewSafe()
+            }
         }
     }
 
@@ -493,7 +498,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             val newW = right - left
             val oldW = oldRight - oldLeft
             if (newW > 0 && newW != oldW) {
-                mapRoot.post { updateMapCompactModeForWidth(newW) }
+                mapRoot.post {
+                    updateMapCompactModeForWidth(newW)
+                    syncRightRailOverlayVisibility()
+                    if ((::previewCard.isInitialized && previewCard.isVisible) ||
+                        (isOverviewMode && liteNavView?.isOverviewFreePanned() != true)
+                    ) {
+                        fitLiteRouteOverviewSafe()
+                    }
+                }
             }
         }
 
@@ -778,13 +791,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         val btnCloseAddStop = ImageButton(ctx).apply {
             VektorIcons.set(this, R.drawable.ic_close)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val cp = AppConfig.dp(ctx, 8, false)
+            setPadding(cp, cp, cp, cp)
             setOnClickListener {
                 hideKeyboard(addStopInput)
                 addStopPanel.isVisible = false
+                syncRightRailOverlayVisibility()
             }
         }
+        val closeStopSz = AppConfig.dp(ctx, 32, false)
         addStopHeader.addView(addStopHeaderTitle, LinearLayout.LayoutParams(0, -2, 1f))
-        addStopHeader.addView(btnCloseAddStop, LinearLayout.LayoutParams(AppConfig.dp(ctx, 30, false), AppConfig.dp(ctx, 30, false)))
+        addStopHeader.addView(btnCloseAddStop, LinearLayout.LayoutParams(closeStopSz, closeStopSz))
 
         val addStopSearchRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -812,9 +829,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             hideKeyboard(addStopInput)
             searchStopsAlongRoute(addStopInput.text.toString())
         }
-        addStopSearchRow.addView(addStopInput, LinearLayout.LayoutParams(0, -2, 1f))
-        addStopSearchRow.addView(btnAddStopMic, LinearLayout.LayoutParams(AppConfig.dp(ctx, 34, false), AppConfig.dp(ctx, 34, false)).apply { marginStart = AppConfig.dp(ctx, 5, false) })
-        addStopSearchRow.addView(btnAddStopGo, LinearLayout.LayoutParams(AppConfig.dp(ctx, 34, false), AppConfig.dp(ctx, 34, false)).apply { marginStart = AppConfig.dp(ctx, 5, false) })
+        val addStopBtnSz = AppConfig.dp(ctx, 32, false)
+        addStopSearchRow.addView(addStopInput, LinearLayout.LayoutParams(0, addStopBtnSz, 1f))
+        addStopSearchRow.addView(btnAddStopMic, LinearLayout.LayoutParams(addStopBtnSz, addStopBtnSz).apply { marginStart = AppConfig.dp(ctx, 5, false) })
+        addStopSearchRow.addView(btnAddStopGo, LinearLayout.LayoutParams(addStopBtnSz, addStopBtnSz).apply { marginStart = AppConfig.dp(ctx, 5, false) })
 
         addStopCatRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1514,10 +1532,6 @@ class OsmMapFragment : Fragment(), LocationListener {
     private fun rebuildAddStopCategoryChips() {
         if (!isAdded) return
         val ctx = requireContext()
-        isPickingOfflineArea = true
-        userExploringMap = true
-        autoRelockHandler.removeCallbacks(clearExploreRunnable)
-        webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(true);", null)
 
         val p = AppConfig.getPalette(ctx)
         val tfBold = AppConfig.getTypeface(ctx, extraBold = true)
@@ -1858,9 +1872,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             applyRightRailSimpleVisibility()
             updateTelemetryBarVisibility()
-            if (::gpsBadge.isInitialized) {
-                gpsBadge.isVisible = !shouldBeCompact && !isNavigating
-            }
+            updateGpsBadgeUi()
             if (::mapTimePill.isInitialized) {
                 mapTimePill.isVisible = leftDockIsHidden && !shouldBeCompact
             }
@@ -4265,12 +4277,17 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             card.addView(topTv)
             card.addView(midTv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 2, false) })
-            overviewAltRoutesBar.addView(
-                card,
+            val lp = if (routesToShow.size == 1) {
+                LinearLayout.LayoutParams(-2, -2)
+            } else {
                 LinearLayout.LayoutParams(0, -2, 1f).apply {
                     if (idx < routesToShow.lastIndex) marginEnd = AppConfig.dp(ctx, 8, false)
                 }
-            )
+            }
+            if (routesToShow.size == 1) {
+                card.minimumWidth = AppConfig.dp(ctx, 148, false)
+            }
+            overviewAltRoutesBar.addView(card, lp)
         }
     }
 
@@ -4281,12 +4298,14 @@ class OsmMapFragment : Fragment(), LocationListener {
             isOverviewMode = true
             btnRouteOverview.text = "Drive"
             addStopPanel.isVisible = false
+            syncRightRailOverlayVisibility()
             renderOverviewAltRouteCards()
             overviewAltRoutesBar.post {
                 if (isAdded && isOverviewMode) fitLiteRouteOverviewSafe()
             }
+            val originForBounds = customOriginPt ?: MapPt(currentLat, currentLon)
             val allPts = (if (previewRoutes.isNotEmpty()) previewRoutes.flatMap { it.points } else route.points) +
-                MapPt(currentLat, currentLon) + route.destPoint
+                originForBounds + route.destPoint
             val b = computeBounds(allPts)
             // Always guarantee a non-empty route polyline is pushed to MapLibre immediately on Overview tap
             val routeJsonNow = if (lastTrafficRouteGeoJson.isNotBlank() && lastTrafficRouteGeoJson.contains("LineString")) {
@@ -4296,12 +4315,14 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
             webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($routeJsonNow);", null)
             overviewAltRoutesBar.post {
-                if (isAdded && isOverviewMode) dispatchDynamicRouteOverview(b, route.destPoint)
+                if (isAdded && isOverviewMode && liteNavView?.isOverviewFreePanned() != true) {
+                    dispatchDynamicRouteOverview(b, route.destPoint)
+                }
             }
             // Refresh alternative route cards in background WITHOUT clearing or flickering the active visible route
             overviewAltRefreshJob?.cancel()
             overviewAltRefreshJob = lifecycleScope.launch {
-                val originNow = MapPt(currentLat, currentLon)
+                val originNow = customOriginPt ?: MapPt(currentLat, currentLon)
                 val stopsNow = activeStops.map { it.point }
                 val fresh = fetchOsrmRoutesWithSteps(originNow, stopsNow, route.destPoint, route.destName, route.destSubtitle)
                 if (!isAdded || !isNavigating || !isOverviewMode || fresh.isEmpty()) return@launch
@@ -4314,10 +4335,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                     lastTrafficRouteGeoJson = freshJson
                     webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($freshJson);", null)
                     renderOverviewAltRouteCards()
-                    val freshPts = fresh.flatMap { it.points } + originNow + route.destPoint
-                    val freshB = computeBounds(freshPts)
-                    overviewAltRoutesBar.post {
-                        if (isAdded && isOverviewMode) dispatchDynamicRouteOverview(freshB, route.destPoint)
+                    // Do NOT snap camera back if user already started panning/zooming inside Overview!
+                    if (liteNavView?.isOverviewFreePanned() != true) {
+                        val freshPts = fresh.flatMap { it.points } + originNow + route.destPoint
+                        val freshB = computeBounds(freshPts)
+                        overviewAltRoutesBar.post {
+                            if (isAdded && isOverviewMode && liteNavView?.isOverviewFreePanned() != true) {
+                                dispatchDynamicRouteOverview(freshB, route.destPoint)
+                            }
+                        }
                     }
                 }
             }
@@ -4355,6 +4381,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         btnAddStopNav.isVisible = false
         addStopPanel.isVisible = false
         viaStopBar.isVisible = false
+        syncRightRailOverlayVisibility()
         activeStops.clear()
         tts?.stop()
         releaseTtsAudioFocus()
@@ -4511,6 +4538,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             btnAddStopNav.isVisible = false
             addStopPanel.isVisible = false
             viaStopBar.isVisible = false
+            syncRightRailOverlayVisibility()
             showTripSummaryCard(route.destName, droveKm.coerceAtLeast(0.1), durMin, navTripMaxKmh)
             return
         }
@@ -4662,9 +4690,10 @@ class OsmMapFragment : Fragment(), LocationListener {
             lastGpsBadgeColor = textCol
             gpsBadge.setTextColor(textCol)
         }
-        if (visible != lastGpsBadgeVisible || gpsBadge.isVisible != visible) {
-            lastGpsBadgeVisible = visible
-            gpsBadge.isVisible = visible
+        val finalVis = visible && !isMapNarrowCompact && !isNavigating
+        if (finalVis != lastGpsBadgeVisible || gpsBadge.isVisible != finalVis) {
+            lastGpsBadgeVisible = finalVis
+            gpsBadge.isVisible = finalVis
         }
         setGpsDotColor(dotCol)
     }
@@ -6206,11 +6235,33 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         addStopPanel.background = AppConfig.floatingSurfaceBg(ctx, p, 14)
         addStopPanel.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 10, false))
-        addStopInput.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 14, p.outline)
-        addStopInput.setPadding(AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 7, false), AppConfig.dp(ctx, 12, false), AppConfig.dp(ctx, 7, false))
+        ((addStopPanel.getChildAt(0) as? LinearLayout)?.getChildAt(1) as? ImageButton)?.let { closeBtn ->
+            closeBtn.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
+            closeBtn.setColorFilter(p.textPrimary)
+        }
+        ((addStopPanel.getChildAt(1) as? LinearLayout)?.let { row ->
+            (row.getChildAt(1) as? ImageButton)?.let { micBtn ->
+                micBtn.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
+                micBtn.setColorFilter(p.textPrimary)
+                micBtn.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                val mp = AppConfig.dp(ctx, 8, false)
+                micBtn.setPadding(mp, mp, mp, mp)
+            }
+            (row.getChildAt(2) as? ImageButton)?.let { goBtn ->
+                goBtn.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
+                goBtn.setColorFilter(p.textPrimary)
+                goBtn.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                val gp = AppConfig.dp(ctx, 8, false)
+                goBtn.setPadding(gp, gp, gp, gp)
+            }
+        })
+        addStopInput.background = AppConfig.roundedBg(ctx, p.surfaceContainer, 999, p.outline)
+        addStopInput.setPadding(AppConfig.dp(ctx, 12, false), 0, AppConfig.dp(ctx, 12, false), 0)
+        addStopInput.includeFontPadding = false
+        addStopInput.gravity = Gravity.CENTER_VERTICAL
         addStopInput.setTextColor(p.textPrimary)
         addStopInput.setHintTextColor(p.textSecondary)
-        addStopInput.textSize = AppConfig.sp(ctx, 13f)
+        addStopInput.textSize = AppConfig.sp(ctx, 12f)
 
         btnAddStopNav.background = AppConfig.floatingSurfaceBg(ctx, p, 999)
         btnAddStopNav.setColorFilter(p.textPrimary)

@@ -91,6 +91,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     }
     private var overviewCenterLat: Double = Double.NaN
     private var overviewCenterLon: Double = Double.NaN
+    private var overviewBearingOffsetDeg: Float = 0f
+    private var targetOverviewBearingOffsetDeg: Float = 0f
+    private var isOverviewFreePan: Boolean = false
+    private var camCenterLat: Double = Double.NaN
+    private var camCenterLon: Double = Double.NaN
     private var overviewTopPx: Float = -1f
     private var overviewBottomPx: Float = -1f
     private var overviewLeftPx: Float = -1f
@@ -140,6 +145,39 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private val textWidthCache = HashMap<Long, Float>(128)
 
     var onUserExploreChanged: ((Boolean) -> Unit)? = null
+    var onOverviewFreePanChanged: ((Boolean) -> Unit)? = null
+
+    fun isOverviewFreePanned(): Boolean = isOverviewMode && isOverviewFreePan
+
+    private fun lockCamCenterIfNeeded() {
+        if (camCenterLat.isNaN() || camCenterLon.isNaN()) {
+            val (cLat, cLon) = currentViewCenter()
+            camCenterLat = cLat
+            camCenterLon = cLon
+        }
+    }
+
+    private fun markOverviewFreePanned() {
+        if (isOverviewMode && !isOverviewFreePan) {
+            isOverviewFreePan = true
+            onOverviewFreePanChanged?.invoke(true)
+        }
+    }
+
+    private fun shiftCamCenterMeters(dNorthM: Double, dEastM: Double) {
+        lockCamCenterIfNeeded()
+        val metersPerDegLat = 111320.0
+        val metersPerDegLon = 111320.0 * cos(Math.toRadians(camCenterLat)).coerceAtLeast(0.2)
+        camCenterLat = (camCenterLat + dNorthM / metersPerDegLat).coerceIn(-82.0, 82.0)
+        var nextLon = camCenterLon + dEastM / metersPerDegLon
+        while (nextLon > 180.0) nextLon -= 360.0
+        while (nextLon < -180.0) nextLon += 360.0
+        camCenterLon = nextLon
+        if (isOverviewMode) {
+            overviewCenterLat = camCenterLat
+            overviewCenterLon = camCenterLon
+        }
+    }
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -262,9 +300,15 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private val scaleDetector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val sf = detector.scaleFactor
-            if (sf.isFinite() && sf > 0f) {
-                isOverviewMode = false
-                setExploring(true)
+            if (sf.isFinite() && sf > 0f && abs(sf - 1f) > 0.002f) {
+                lockCamCenterIfNeeded()
+                if (isOverviewMode) {
+                    // Stay in flat 2D Overview anchor so pinching never teleports/rotates/tilts the map!
+                    markOverviewFreePanned()
+                    cancelAutoRecenter()
+                } else {
+                    setExploring(true)
+                }
                 // Continuous wide zoom range: street-level (6.0f) all the way out to regional/country (0.0008f)!
                 userZoomFactor = (userZoomFactor * sf).coerceIn(0.0008f, 6.0f)
                 targetZoomFactor = userZoomFactor
@@ -277,8 +321,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
     private val gestureDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            isOverviewMode = false
-            setExploring(true)
+            lockCamCenterIfNeeded()
+            if (isOverviewMode) {
+                markOverviewFreePanned()
+                cancelAutoRecenter()
+            } else {
+                setExploring(true)
+            }
             targetZoomFactor = (userZoomFactor * 1.75f).coerceIn(0.0008f, 6.0f)
             postInvalidateOnAnimation()
             return true
@@ -295,7 +344,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             isUserExploring = exploring
             onUserExploreChanged?.invoke(exploring)
         }
-        if (exploring && !isOverviewMode) {
+        if (exploring && !isOverviewMode && !isDragging && !isRotating && !scaleDetector.isInProgress) {
             scheduleAutoRecenter()
         } else {
             cancelAutoRecenter()
@@ -342,9 +391,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     val dSpan = abs(span - lastTwoFingerSpan)
 
                     var changed = false
-                    // 2-Finger vertical swipe tilt (swipe UP = deeper 3D tilt, swipe DOWN = flatter 2D)
-                    if (abs(dMidY) > 1.4f && abs(dMidY) > dSpan * 0.42f && abs(delta) < 9.0f) {
-                        isOverviewMode = false
+                    // 2-Finger vertical swipe tilt (only outside Overview so Overview stays flat 2D!)
+                    if (!isOverviewMode && abs(dMidY) > 1.4f && abs(dMidY) > dSpan * 0.42f && abs(delta) < 9.0f) {
                         val sensitivity = (height.coerceAtLeast(300) * 0.32f)
                         tiltFactor = (tiltFactor - dMidY / sensitivity).coerceIn(0f, 1f)
                         targetTiltFactor = tiltFactor
@@ -352,12 +400,19 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                         lastTiltTouchMs = System.currentTimeMillis()
                         changed = true
                     }
-                    // 2-Finger twist rotation
+                    // 2-Finger twist rotation (stays flat 2D in Overview with zero teleport!)
                     if (abs(delta) > 0.45f && abs(delta) < 45f) {
-                        isOverviewMode = false
-                        setExploring(true)
-                        userBearingOffsetDeg = ((userBearingOffsetDeg - delta) % 360f + 360f) % 360f
-                        targetBearingOffsetDeg = userBearingOffsetDeg
+                        lockCamCenterIfNeeded()
+                        if (isOverviewMode) {
+                            markOverviewFreePanned()
+                            cancelAutoRecenter()
+                            overviewBearingOffsetDeg = ((overviewBearingOffsetDeg - delta) % 360f + 360f) % 360f
+                            targetOverviewBearingOffsetDeg = overviewBearingOffsetDeg
+                        } else {
+                            setExploring(true)
+                            userBearingOffsetDeg = ((userBearingOffsetDeg - delta) % 360f + 360f) % 360f
+                            targetBearingOffsetDeg = userBearingOffsetDeg
+                        }
                         changed = true
                     }
                     lastTwistAngleDeg = ang
@@ -368,10 +423,17 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     val dx = event.x - lastTouchX
                     val dy = event.y - lastTouchY
                     if (abs(dx) > 1.5f || abs(dy) > 1.5f) {
-                        isOverviewMode = false
-                        setExploring(true)
-                        val pxPerM = currentPxPerMeter().coerceAtLeast(0.002f)
-                        val yScale = (1.0f - tiltFactor * 0.62f).coerceIn(0.36f, 1.0f)
+                        // Lock exact current world center on first pixel of drag — NEVER jump to dispLat/Mountain View!
+                        lockCamCenterIfNeeded()
+                        if (isOverviewMode) {
+                            markOverviewFreePanned()
+                            cancelAutoRecenter()
+                        } else {
+                            setExploring(true)
+                        }
+                        val effTiltNow = if (isOverviewMode) 0f else tiltFactor.coerceIn(0f, 1f)
+                        val pxPerM = currentPxPerMeter().coerceAtLeast(0.0005f)
+                        val yScale = (1.0f - effTiltNow * 0.64f).coerceIn(0.36f, 1.0f)
                         val dRightM = -(dx / pxPerM).toDouble()
                         val dForwardM = (dy / (pxPerM * yScale)).toDouble()
                         val effectiveBrg = Math.toRadians(effectiveDisplayBearingDeg().toDouble())
@@ -379,9 +441,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                         val sinB = sin(effectiveBrg)
                         val dNorth = dForwardM * cosB - dRightM * sinB
                         val dEast = dForwardM * sinB + dRightM * cosB
-                        val maxPan = (120_000.0 / userZoomFactor.coerceIn(0.001f, 1f)).coerceIn(120_000.0, 2_500_000.0)
-                        panOffsetNorthM = (panOffsetNorthM + dNorth).coerceIn(-maxPan, maxPan)
-                        panOffsetEastM = (panOffsetEastM + dEast).coerceIn(-maxPan, maxPan)
+                        shiftCamCenterMeters(dNorth, dEast)
                         invalidate()
                     }
                     lastTouchX = event.x
@@ -390,11 +450,15 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 isRotating = false
-                val nextIdx = if (event.actionIndex == 0) 1 else 0
-                if (nextIdx < event.pointerCount) {
-                    lastTouchX = event.getX(nextIdx)
-                    lastTouchY = event.getY(nextIdx)
+                // Find the remaining active pointer cleanly so lifting finger 0 never jumps the map
+                val upIdx = event.actionIndex
+                val keepIdx = (0 until event.pointerCount).firstOrNull { it != upIdx }
+                if (keepIdx != null) {
+                    lastTouchX = event.getX(keepIdx)
+                    lastTouchY = event.getY(keepIdx)
                     isDragging = true
+                } else {
+                    isDragging = false
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -411,7 +475,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
     private fun effectiveDisplayBearingDeg(): Float {
         return if (isOverviewMode) {
-            0f
+            overviewBearingOffsetDeg
         } else {
             ((dispBearing + userBearingOffsetDeg) % 360f + 360f) % 360f
         }
@@ -420,6 +484,14 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     fun setCameraPreset(presetIdx: Int) {
         activeCamPresetIdx = presetIdx
         isOverviewMode = false
+        isOverviewFreePan = false
+        onOverviewFreePanChanged?.invoke(false)
+        overviewCenterLat = Double.NaN
+        overviewCenterLon = Double.NaN
+        camCenterLat = Double.NaN
+        camCenterLon = Double.NaN
+        overviewBearingOffsetDeg = 0f
+        targetOverviewBearingOffsetDeg = 0f
         setExploring(false)
         panOffsetNorthM = 0.0
         panOffsetEastM = 0.0
@@ -521,14 +593,20 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val basePxPerM = basePxPerMeter().coerceAtLeast(0.01f)
 
         isOverviewMode = true
+        isOverviewFreePan = false
+        onOverviewFreePanChanged?.invoke(false)
         cancelAutoRecenter()
         overviewCenterLat = midLat
         overviewCenterLon = midLon
+        camCenterLat = midLat
+        camCenterLon = midLon
+        overviewBearingOffsetDeg = 0f
+        targetOverviewBearingOffsetDeg = 0f
         setExploring(true)
         targetBearingOffsetDeg = 0f
         userBearingOffsetDeg = 0f
-        panOffsetNorthM = (midLat - dispLat) * metersPerDegLat
-        panOffsetEastM = (midLon - dispLon) * metersPerDegLon
+        panOffsetNorthM = 0.0
+        panOffsetEastM = 0.0
         userZoomFactor = (neededPxPerM / basePxPerM).coerceIn(0.0008f, 3.0f)
         targetZoomFactor = userZoomFactor
         invalidate()
@@ -537,8 +615,14 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
     fun exitOverview() {
         isOverviewMode = false
+        isOverviewFreePan = false
+        onOverviewFreePanChanged?.invoke(false)
         overviewCenterLat = Double.NaN
         overviewCenterLon = Double.NaN
+        camCenterLat = Double.NaN
+        camCenterLon = Double.NaN
+        overviewBearingOffsetDeg = 0f
+        targetOverviewBearingOffsetDeg = 0f
         setExploring(false)
         panOffsetNorthM = 0.0
         panOffsetEastM = 0.0
@@ -618,14 +702,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     private fun currentPxPerMeter(): Float = basePxPerMeter() * userZoomFactor
 
     private fun currentViewCenter(): Pair<Double, Double> {
+        if ((isOverviewMode || isUserExploring) && !camCenterLat.isNaN() && !camCenterLon.isNaN()) {
+            return camCenterLat to camCenterLon
+        }
         if (isOverviewMode && !overviewCenterLat.isNaN() && !overviewCenterLon.isNaN()) {
             return overviewCenterLat to overviewCenterLon
         }
-        val metersPerDegLat = 111320.0
-        val metersPerDegLon = 111320.0 * cos(Math.toRadians(dispLat)).coerceAtLeast(0.2)
-        val cLat = dispLat + panOffsetNorthM / metersPerDegLat
-        val cLon = dispLon + panOffsetEastM / metersPerDegLon
-        return cLat to cLon
+        return dispLat to dispLon
     }
 
     private val vectorZoneCache = object : LinkedHashMap<String, Pair<List<VectorRoad>, List<VectorPlace>>>(16, 0.75f, true) {
@@ -1084,9 +1167,9 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val effectiveBrg = Math.toRadians(effectiveDisplayBearingDeg().toDouble())
         val cosB = cos(effectiveBrg)
         val sinB = sin(effectiveBrg)
-        val metersPerDegLat = 111320.0
-        val metersPerDegLon = 111320.0 * cos(Math.toRadians(dispLat)).coerceAtLeast(0.2)
         val (camLat, camLon) = currentViewCenter()
+        val metersPerDegLat = 111320.0
+        val metersPerDegLon = 111320.0 * cos(Math.toRadians(camLat)).coerceAtLeast(0.2)
 
         // Continuous projective 3D tilt: 0% = flat 2D (0°), 100% = ultra-deep 3D driving view (72°)
         val horizonDist = h * 0.90f

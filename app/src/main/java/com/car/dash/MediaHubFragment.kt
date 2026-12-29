@@ -1611,7 +1611,7 @@ class MediaHubFragment : Fragment() {
             if (isFeedCompactMode) setFeedCompactMode(false, fromScroll = false)
             updateMusicModeView()
         }
-        btnMusicPlaylistsTab = makeCompactBtn(ctx, "Your Playlists") {
+        btnMusicPlaylistsTab = makeCompactBtn(ctx, "Playlists") {
             musicShowPlaylistsPanel = true
             activePlaylistBrowseId = null
             if (isFeedCompactMode) setFeedCompactMode(false, fromScroll = false)
@@ -3317,7 +3317,7 @@ class MediaHubFragment : Fragment() {
         }
 
         if (isMusic) {
-            val plTabLabel = if (playlists.isNotEmpty()) "Your Playlists (${playlists.size})" else "Your Playlists"
+            val plTabLabel = if (playlists.isNotEmpty()) "Playlists (${playlists.size})" else "Playlists"
             val plTabSelected = musicShowPlaylistsPanel && activePlaylistBrowseId == null
             val plTabBtn = makeChip(plTabLabel, plTabSelected) {
                 activePlaylistBrowseId = null
