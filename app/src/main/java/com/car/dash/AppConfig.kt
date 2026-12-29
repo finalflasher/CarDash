@@ -968,35 +968,35 @@ object AppConfig {
 
         val built = when {
             grey -> {
-                val primary = if (isPureOledMono) 0xFFF1F5F9.toInt() else hsvColor(hue, 0.52f, 0.90f)
+                val primary = if (isPureOledMono) 0xFFF1F5F9.toInt() else hsvColor(hue, 0.78f, 0.98f)
                 Palette(
                     isDark = true,
-                    bgRoot = hsvColor(hue, 0.14f * satScale, 0.145f),
-                    surface = hsvColor(hue, 0.13f * satScale, 0.205f),
-                    surfaceContainer = hsvColor(hue, 0.12f * satScale, 0.275f),
+                    bgRoot = hsvColor(hue, 0.16f * satScale, 0.145f),
+                    surface = hsvColor(hue, 0.15f * satScale, 0.205f),
+                    surfaceContainer = hsvColor(hue, 0.14f * satScale, 0.275f),
                     primary = primary,
                     onPrimary = autoContrastOn(primary),
                     textPrimary = hsvColor(hue, 0.04f * satScale, 0.97f),
                     textSecondary = hsvColor(hue, 0.10f * satScale, 0.78f),
-                    outline = hsvColor(hue, 0.15f * satScale, 0.92f, alpha = 40)
+                    outline = hsvColor(hue, 0.16f * satScale, 0.92f, alpha = 42)
                 )
             }
             dark -> {
-                val primary = if (isPureOledMono) 0xFFFFFFFF.toInt() else hsvColor(hue, 0.58f, 0.92f)
+                val primary = if (isPureOledMono) 0xFFFFFFFF.toInt() else hsvColor(hue, 0.82f, 1.00f)
                 Palette(
                     isDark = true,
-                    bgRoot = if (isPureOledMono) 0xFF000000.toInt() else hsvColor(hue, 0.20f, 0.058f),
-                    surface = if (isPureOledMono) 0xFF0D0F12.toInt() else hsvColor(hue, 0.18f, 0.108f),
-                    surfaceContainer = if (isPureOledMono) 0xFF181B20.toInt() else hsvColor(hue, 0.16f, 0.168f),
+                    bgRoot = if (isPureOledMono) 0xFF000000.toInt() else hsvColor(hue, 0.22f, 0.058f),
+                    surface = if (isPureOledMono) 0xFF0D0F12.toInt() else hsvColor(hue, 0.20f, 0.108f),
+                    surfaceContainer = if (isPureOledMono) 0xFF181B20.toInt() else hsvColor(hue, 0.18f, 0.168f),
                     primary = primary,
                     onPrimary = autoContrastOn(primary),
                     textPrimary = hsvColor(hue, 0.04f * satScale, 0.97f),
-                    textSecondary = hsvColor(hue, 0.12f * satScale, 0.70f),
-                    outline = hsvColor(hue, 0.18f * satScale, 0.90f, alpha = 34)
+                    textSecondary = hsvColor(hue, 0.12f * satScale, 0.72f),
+                    outline = hsvColor(hue, 0.20f * satScale, 0.90f, alpha = 36)
                 )
             }
             else -> {
-                val primary = if (isPureOledMono) 0xFF1C1C1E.toInt() else hsvColor(hue, 0.66f, 0.72f)
+                val primary = if (isPureOledMono) 0xFF1C1C1E.toInt() else hsvColor(hue, 0.86f, 0.86f)
                 Palette(
                     isDark = false,
                     bgRoot = hsvColor(hue, 0.08f * satScale, 0.945f),

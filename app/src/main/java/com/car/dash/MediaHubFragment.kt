@@ -5561,9 +5561,10 @@ class MediaHubFragment : Fragment() {
                     val pxCol = bmp.getPixel(px, py)
                     Color.colorToHSV(pxCol, hsv)
                     val sat = hsv[1]; val v = hsv[2]
-                    if (sat > 0.18f && v in 0.16f..0.95f) {
+                    if (sat > 0.24f && v in 0.20f..0.98f) {
                         val bIdx = ((hsv[0] / 30f).toInt()).coerceIn(0, 11)
-                        val pixScore = sat * 1.6f + (1f - kotlin.math.abs(v - 0.60f))
+                        // Strongly favor vivid, vibrant pixels over muted grey backgrounds
+                        val pixScore = (sat * sat * 2.8f) + (v * 0.55f)
                         bucketScore[bIdx] += pixScore
                         bucketHueSum[bIdx] += hsv[0] * pixScore
                         bucketWeightSum[bIdx] += pixScore
