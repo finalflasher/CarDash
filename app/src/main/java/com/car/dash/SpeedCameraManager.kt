@@ -418,7 +418,11 @@ object SpeedCameraManager {
                     if (clat.isNaN() || clon.isNaN()) continue
                     val tags = o.optJSONObject("tags")
                     val maxSpdRaw = tags?.optString("maxspeed").orEmpty()
-                    val spd = Regex("(\\d{2,3})").find(maxSpdRaw)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 60
+                    val spdMatch = Regex("(\\d{1,3})\\s*(mph)?", RegexOption.IGNORE_CASE).find(maxSpdRaw)
+                    val spd = spdMatch?.let { m ->
+                        val v = m.groupValues[1].toIntOrNull() ?: 60
+                        if (m.groupValues[2].isNotEmpty()) kotlin.math.round(v * 1.60934).toInt() else v
+                    } ?: 60
                     val name = tags?.optString("name").orEmpty().ifBlank { "OSM Speed Camera" }
                     val dupBuiltIn = BUILT_IN_NCR_CAMERAS.any { b ->
                         Location.distanceBetween(clat, clon, b.lat, b.lon, d)

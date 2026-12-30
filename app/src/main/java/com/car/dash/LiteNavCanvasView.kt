@@ -86,9 +86,13 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             postDelayed(autoRecenterRunnable, 5_000L)
         }
     }
+    private val retryVectorFetchRunnable = Runnable {
+        if (isAttachedToWindow) maybeFetchNearbyVectors()
+    }
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         removeCallbacks(autoRecenterRunnable)
+        removeCallbacks(retryVectorFetchRunnable)
     }
     private var overviewCenterLat: Double = Double.NaN
     private var overviewCenterLon: Double = Double.NaN
@@ -125,7 +129,9 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     @Volatile private var cachedPlaces: List<VectorPlace> = emptyList()
     @Volatile private var bundledOfflinePlaces: List<VectorPlace> = emptyList()
     @Volatile private var cachedPolys: List<LiteVectorPoly> = emptyList()
-    private val polyZoneCache = LinkedHashMap<String, List<LiteVectorPoly>>(8, 0.75f, true)
+    private val polyZoneCache = object : LinkedHashMap<String, List<LiteVectorPoly>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<LiteVectorPoly>>?): Boolean = size > 12
+    }
     private val polyFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val polyStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.0f }
     private val polyPath = Path()
@@ -723,6 +729,8 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
 
     private fun currentPxPerMeter(): Float = basePxPerMeter() * userZoomFactor
 
+    fun currentViewCenterPair(): Pair<Double, Double> = currentViewCenter()
+
     private fun currentViewCenter(): Pair<Double, Double> {
         if ((isOverviewMode || isUserExploring) && !camCenterLat.isNaN() && !camCenterLon.isNaN()) {
             return camCenterLat to camCenterLon
@@ -884,11 +892,11 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                     postInvalidate()
                     if (bucket == 0) prefetchZoomBucketsAsync(cLat, cLon)
                 } else if (cachedRoads.isEmpty()) {
-                    postDelayed({ maybeFetchNearbyVectors() }, 5500L)
+                    removeCallbacks(retryVectorFetchRunnable); postDelayed(retryVectorFetchRunnable, 5500L)
                 }
             } catch (_: Exception) {
                 if (cachedRoads.isEmpty()) {
-                    postDelayed({ maybeFetchNearbyVectors() }, 5500L)
+                    removeCallbacks(retryVectorFetchRunnable); postDelayed(retryVectorFetchRunnable, 5500L)
                 }
             } finally {
                 isFetchingVectors = false
@@ -1411,14 +1419,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                 else -> hasRoad3 = true
             }
 
-            if (drawTrafficNow && road.tier >= 1) {
-                val flowSlot = abs((road.hash xor trafficBucket) % 10)
-                when {
-                    flowSlot == 0 -> { batchTrafficPaths[0].addPath(roadPath); hasTraf0 = true }
-                    flowSlot in 1..2 -> { batchTrafficPaths[1].addPath(roadPath); hasTraf1 = true }
-                    else -> { batchTrafficPaths[2].addPath(roadPath); hasTraf2 = true }
-                }
-            }
+            // Real live traffic is rendered on route segments; surrounding roads stay clean neutral.
 
             if (road.name.isNotEmpty() && road.tier >= 1 && midX in 60f..(w - 60f) && midY in 90f..(h - 60f)) {
                 namedRoadCandidates.add(Triple(road.name, midX, midY))

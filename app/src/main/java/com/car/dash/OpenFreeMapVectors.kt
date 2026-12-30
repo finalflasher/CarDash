@@ -167,7 +167,11 @@ object OpenFreeMapVectors {
                     raw
                 }
                 try {
-                    cacheFile.writeBytes(data)
+                    val tmp = File(dir, "${z}_${x}_${y}.pbf.tmp.${Thread.currentThread().id}")
+                    tmp.writeBytes(data)
+                    if (!tmp.renameTo(cacheFile)) {
+                        tmp.delete()
+                    }
                 } catch (_: Exception) {}
                 data
             }
@@ -277,10 +281,13 @@ object OpenFreeMapVectors {
             else -> 0.038 * 0.038
         }
         val roadCap = when (zoomBucket) { 2 -> 550; 1 -> 700; else -> 1150 }
-        val scoredRoads = ArrayList<LiteVectorRoad>(allRoads.size)
-        val weights = DoubleArray(allRoads.size)
+        val snapRoads = synchronized(lock) { ArrayList(allRoads) }
+        val snapPolys = synchronized(lock) { ArrayList(allPolys) }
+        val snapPlaces = synchronized(lock) { ArrayList(allPlaces) }
+        val scoredRoads = ArrayList<LiteVectorRoad>(snapRoads.size)
+        val weights = DoubleArray(snapRoads.size)
         var nScored = 0
-        for (rd in allRoads) {
+        for (rd in snapRoads) {
             val midIdx = (rd.pts.size / 4) * 2
             val d2 = sqDistDeg(lat, lon, rd.pts[midIdx], rd.pts[midIdx + 1])
             if (d2 <= maxRoadDegSq) {
@@ -310,10 +317,10 @@ object OpenFreeMapVectors {
             1 -> 0.12 * 0.12
             else -> 0.028 * 0.028
         }
-        val scoredPolys = ArrayList<LiteVectorPoly>(allPolys.size)
-        val polyWeights = DoubleArray(allPolys.size)
+        val scoredPolys = ArrayList<LiteVectorPoly>(snapPolys.size)
+        val polyWeights = DoubleArray(snapPolys.size)
         var nPolys = 0
-        for (pl in allPolys) {
+        for (pl in snapPolys) {
             val d2 = sqDistDeg(lat, lon, pl.pts[0], pl.pts[1])
             if (d2 <= maxPolyDegSq) {
                 polyWeights[nPolys++] = d2
@@ -329,9 +336,9 @@ object OpenFreeMapVectors {
         // Draw landuse (0) -> parks (1) -> water (2) -> 2D buildings (3) on top
         finalPolys.sortBy { it.kind }
 
-        allPlaces.sortByDescending { it.kind }
-        Log.d(TAG, "OFM z=$z b=$zoomBucket -> roads=${finalRoads.size}/${allRoads.size}, polys=${finalPolys.size}/${allPolys.size}, places=${allPlaces.size}")
-        return OfmVectorBundle(finalRoads, allPlaces, finalPolys)
+        snapPlaces.sortByDescending { it.kind }
+        Log.d(TAG, "OFM z=$z b=$zoomBucket -> roads=${finalRoads.size}/${allRoads.size}, polys=${finalPolys.size}/${snapPolys.size}, places=${snapPlaces.size}")
+        return OfmVectorBundle(finalRoads, snapPlaces, finalPolys)
     }
 
     // ---- Lightweight Pure-Kotlin MVT v2 Protobuf Decoder ----

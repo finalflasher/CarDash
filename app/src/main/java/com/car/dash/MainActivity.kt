@@ -1778,14 +1778,18 @@ class MainActivity : AppCompatActivity() {
                 AppConfig.isZlinkDisabled(ctx)
             ) { on ->
                 AppConfig.setZlinkDisabled(ctx, on)
-                val (pkgs, sysOk) = AppConfig.applyZlinkDisableState(ctx, on)
-                val msg = when {
-                    pkgs.isEmpty() -> if (on) "Zlink hidden from Apps drawer" else "Zlink enabled in Apps drawer"
-                    sysOk -> if (on) "Zlink disabled & stopped!" else "Zlink re-enabled!"
-                    on -> "Zlink hidden in Vektor. Tap 'Zlink App Info' below to disable system auto-launch."
-                    else -> "Zlink unhidden in Vektor."
+                lifecycleScope.launch {
+                    val (pkgs, sysOk) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        AppConfig.applyZlinkDisableState(ctx, on)
+                    }
+                    val msg = when {
+                        pkgs.isEmpty() -> if (on) "Zlink hidden from Apps drawer" else "Zlink enabled in Apps drawer"
+                        sysOk -> if (on) "Zlink disabled & stopped!" else "Zlink re-enabled!"
+                        on -> "Zlink hidden in Vektor. Tap 'Zlink App Info' below to disable system auto-launch."
+                        else -> "Zlink unhidden in Vektor."
+                    }
+                    if (!isFinishing && !isDestroyed) Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
                 }
-                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
             }
             val headunitBtnRow = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2378,6 +2382,16 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, AppConfig.dp(ctx, 12, false), 0, 0)
         }
         var activeRel = rel
+        var busy = false
+        var downloadedApk: java.io.File? = OtaUpdater.getCachedApkIfValid(ctx, activeRel.version)
+        val btnInstall = Button(ctx).apply {
+            text = if (downloadedApk != null) "Install v${activeRel.version} Now" else "Download & Install"
+            setPadding(AppConfig.dp(ctx, 18, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 18, false), AppConfig.dp(ctx, 8, false))
+            isAllCaps = false
+            typeface = tfBold
+            background = AppConfig.roundedBg(ctx, p.primary, 12)
+            setTextColor(p.onPrimary)
+        }
         val btnRefreshUpd = Button(ctx).apply {
             text = "Refresh"
             isAllCaps = false
@@ -2388,18 +2402,27 @@ class MainActivity : AppCompatActivity() {
                 text = "Checking..."
                 isEnabled = false
                 lifecycleScope.launch {
-                    val fresh = OtaUpdater.checkLatest()
-                    isEnabled = true
-                    text = "Refresh"
-                    if (fresh != null) {
-                        activeRel = fresh
-                        latestAvailableRelease = fresh
-                        titleTv.text = "Update Available: Vektor v${fresh.version}"
-                        subTv.text = "Installed: v${AppConfig.APP_VERSION}  →  New: v${fresh.version}"
-                        notesTv.text = OtaUpdater.formatReleaseNotes(fresh.notes, fresh.version)
-                        Toast.makeText(ctx, "Latest release: v${fresh.version}", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(ctx, "Already on latest build (v${AppConfig.APP_VERSION})", Toast.LENGTH_SHORT).show()
+                    try {
+                        val fresh = OtaUpdater.checkLatest()
+                        if (fresh != null) {
+                            activeRel = fresh
+                            latestAvailableRelease = fresh
+                            downloadedApk = OtaUpdater.getCachedApkIfValid(ctx, fresh.version)
+                            titleTv.text = "Update Available: Vektor v${fresh.version}"
+                            subTv.text = "Installed: v${AppConfig.APP_VERSION}  →  New: v${fresh.version}"
+                            notesTv.text = OtaUpdater.formatReleaseNotes(fresh.notes, fresh.version)
+                            if (!busy) btnInstall.text = if (downloadedApk != null) "Install v${fresh.version} Now" else "Download & Install"
+                            Toast.makeText(ctx, "Latest release: v${fresh.version}", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(ctx, "Update check failed or already on latest (v${AppConfig.APP_VERSION})", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        Toast.makeText(ctx, "Update check failed", Toast.LENGTH_SHORT).show()
+                    } finally {
+                        isEnabled = true
+                        text = "Refresh"
                     }
                 }
             }
@@ -2412,47 +2435,49 @@ class MainActivity : AppCompatActivity() {
             setTextColor(p.textPrimary)
             setOnClickListener { d.dismiss() }
         }
-        var busy = false
-        var downloadedApk: java.io.File? = OtaUpdater.getCachedApkIfValid(ctx, rel.version)
-        val btnInstall = Button(ctx).apply {
-            text = if (downloadedApk != null) "Install v${rel.version} Now" else "Download & Install"
-            setPadding(AppConfig.dp(ctx, 18, false), AppConfig.dp(ctx, 8, false), AppConfig.dp(ctx, 18, false), AppConfig.dp(ctx, 8, false))
-            isAllCaps = false
-            typeface = tfBold
-            background = AppConfig.roundedBg(ctx, p.primary, 12)
-            setTextColor(p.onPrimary)
-        }
         btnInstall.setOnClickListener {
             if (busy) return@setOnClickListener
-            val existing = downloadedApk ?: OtaUpdater.getCachedApkIfValid(ctx, rel.version)
+            val targetRel = activeRel
+            val existing = downloadedApk?.takeIf { OtaUpdater.getCachedApkIfValid(ctx, targetRel.version) != null }
+                ?: OtaUpdater.getCachedApkIfValid(ctx, targetRel.version)
             if (existing != null) {
                 downloadedApk = existing
                 statusTv.visibility = View.VISIBLE
-                statusTv.text = "Opening Android installer for v${rel.version}..."
-                OtaUpdater.installApk(ctx, existing)
+                statusTv.text = "Opening Android installer for v${targetRel.version}..."
+                try {
+                    OtaUpdater.installApk(ctx, existing)
+                } catch (e: Exception) {
+                    downloadedApk = null
+                    statusTv.text = "Install error: ${e.localizedMessage}"
+                    btnInstall.text = "Download & Install"
+                    Toast.makeText(ctx, "Could not launch installer: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                }
                 return@setOnClickListener
             }
             busy = true
             btnInstall.isEnabled = false
             btnLater.text = "Hide"
             statusTv.visibility = View.VISIBLE
-            statusTv.text = "Downloading v${rel.version} (0%)..."
+            statusTv.text = "Downloading v${targetRel.version} (0%)..."
             progress.visibility = View.VISIBLE
             progress.progress = 0
             lifecycleScope.launch {
                 try {
-                    val apk = OtaUpdater.downloadApk(ctx, rel.apkUrl, rel.version) { pct ->
+                    val apk = OtaUpdater.downloadApk(ctx, targetRel.apkUrl, targetRel.version) { pct ->
                         runOnUiThread {
                             progress.progress = pct
-                            statusTv.text = "Downloading v${rel.version} ($pct%)..."
+                            statusTv.text = "Downloading v${targetRel.version} ($pct%)..."
                         }
                     }
                     downloadedApk = apk
                     statusTv.text = "Download complete! Opening Android installer..."
                     btnInstall.isEnabled = true
-                    btnInstall.text = "Install v${rel.version} Now"
+                    btnInstall.text = "Install v${targetRel.version} Now"
                     busy = false
                     OtaUpdater.installApk(ctx, apk)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    busy = false
+                    throw ce
                 } catch (e: Exception) {
                     busy = false
                     btnInstall.isEnabled = true

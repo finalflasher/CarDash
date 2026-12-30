@@ -649,8 +649,11 @@ object AppConfig {
             val arr = JSONArray(raw)
             val list = ArrayList<RecentPlace>(arr.length())
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                list.add(RecentPlace(o.optString("n"), o.optString("s"), o.optDouble("lat"), o.optDouble("lon")))
+                val o = arr.optJSONObject(i) ?: continue
+                val la = o.optDouble("lat", Double.NaN)
+                val lo = o.optDouble("lon", Double.NaN)
+                if (!la.isFinite() || !lo.isFinite() || kotlin.math.abs(la) > 90.0 || kotlin.math.abs(lo) > 180.0) continue
+                list.add(RecentPlace(o.optString("n"), o.optString("s"), la, lo))
             }
             list
         } catch (_: Exception) {
@@ -659,6 +662,7 @@ object AppConfig {
     }
 
     fun addRecentPlace(ctx: Context, place: RecentPlace) {
+        if (!place.lat.isFinite() || !place.lon.isFinite() || kotlin.math.abs(place.lat) > 90.0 || kotlin.math.abs(place.lon) > 180.0) return
         val current = getRecentPlaces(ctx)
             .filterNot { it.name.equals(place.name, ignoreCase = true) }
             .toMutableList()
@@ -1186,14 +1190,17 @@ object AppConfig {
         root.addView(body, LinearLayout.LayoutParams(-1, -2))
 
         dlg.setContentView(root)
+        if (ctx is android.app.Activity && (ctx.isFinishing || ctx.isDestroyed)) return dlg
         dlg.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.CENTER)
-            val maxW = (ctx.resources.displayMetrics.widthPixels * widthFrac).toInt().coerceIn(dp(ctx, 320, false), dp(ctx, 620, false))
+            val screenCap = (ctx.resources.displayMetrics.widthPixels - dp(ctx, 16, false)).coerceAtLeast(dp(ctx, 240, false))
+            val maxW = (ctx.resources.displayMetrics.widthPixels * widthFrac).toInt()
+                .coerceIn(dp(ctx, 320, false).coerceAtMost(screenCap), dp(ctx, 620, false).coerceAtMost(screenCap))
             setLayout(maxW, LinearLayout.LayoutParams.WRAP_CONTENT)
             styleDialogWindow(this)
         }
-        dlg.show()
+        try { dlg.show() } catch (_: Exception) {}
         return dlg
     }
 
@@ -1506,7 +1513,7 @@ object AppConfig {
         prefs(ctx).getFloat("cng_last_mileage", 0f)
 
     fun getCngAvgMileageKmPerKg(ctx: Context): Float =
-        prefs(ctx).getFloat("cng_avg_mileage", 0f)
+        prefs(ctx).getFloat("cng_avg_mileage", 0f).takeIf { it.isFinite() } ?: 0f
 
     fun getCngRefillCount(ctx: Context): Int =
         prefs(ctx).getInt("cng_refill_count", 0)
@@ -1515,7 +1522,7 @@ object AppConfig {
         val drivenKm = getCngTankDrivenMeters(ctx) / 1000f
         var computed = 0f
         val ed = prefs(ctx).edit()
-        if (kgFilled >= 0.5f && drivenKm >= 8f) {
+        if (kgFilled.isFinite() && kgFilled in 0.5f..30f && drivenKm.isFinite() && drivenKm >= 8f) {
             computed = (drivenKm / kgFilled).coerceIn(5f, 45f)
             val prevAvg = getCngAvgMileageKmPerKg(ctx)
             val prevCount = getCngRefillCount(ctx)
@@ -1751,14 +1758,22 @@ object AppConfig {
                 "pm enable $pkg"
             }
             for (shellCmd in listOf(arrayOf("su", "-c", cmd), arrayOf("sh", "-c", cmd))) {
+                var proc: Process? = null
                 try {
-                    val proc = Runtime.getRuntime().exec(shellCmd)
-                    val code = proc.waitFor()
-                    if (code == 0) {
+                    proc = ProcessBuilder(*shellCmd).redirectErrorStream(true).start()
+                    try { proc.inputStream.bufferedReader().readText() } catch (_: Exception) {}
+                    val finished = proc.waitFor(5L, java.util.concurrent.TimeUnit.SECONDS)
+                    if (!finished) {
+                        proc.destroyForcibly()
+                        continue
+                    }
+                    if (proc.exitValue() == 0) {
                         systemApplied = true
                         break
                     }
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    try { proc?.destroyForcibly() } catch (_: Exception) {}
+                }
             }
         }
         return pkgs to systemApplied

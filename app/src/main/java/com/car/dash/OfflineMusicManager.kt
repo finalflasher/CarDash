@@ -90,8 +90,24 @@ object OfflineMusicManager {
                 val req = Request.Builder().url(u).header("User-Agent", TurboNetwork.CHROME_MOBILE_UA).build()
                 TurboNetwork.backgroundClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val bytes = resp.body?.bytes()
-                        if (bytes != null && bytes.size > 256) {
+                        val body = resp.body ?: return@use
+                        val maxThumbBytes = 2 * 1024 * 1024
+                        val baos = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        body.byteStream().use { inp ->
+                            while (true) {
+                                val r = inp.read(buf)
+                                if (r <= 0) break
+                                total += r
+                                if (total > maxThumbBytes) return@use
+                                baos.write(buf, 0, r)
+                            }
+                        }
+                        val bytes = baos.toByteArray()
+                        val isJpg = bytes.size >= 3 && (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8
+                        val isPng = bytes.size >= 4 && (bytes[0].toInt() and 0xFF) == 0x89 && bytes[1].toInt() == 0x50 && bytes[2].toInt() == 0x4E && bytes[3].toInt() == 0x47
+                        if (bytes.size > 256 && (isJpg || isPng)) {
                             outF.writeBytes(bytes)
                             return outF
                         }
@@ -158,6 +174,7 @@ object OfflineMusicManager {
     fun keyFor(entry: MediaEntry): String =
         YtExtractor.extractVideoId(entry.url) ?: entry.url
 
+    @Synchronized
     private fun upsertIndex(ctx: Context, entry: MediaEntry) {
         val vid = keyFor(entry)
         val idxF = indexFile(ctx)
@@ -176,7 +193,12 @@ object OfflineMusicManager {
             val o = arr.optJSONObject(i) ?: continue
             if (o.optString("videoId") != vid) newArr.put(o)
         }
-        idxF.writeText(newArr.toString())
+        val tmpIdx = File(idxF.parentFile, "${idxF.name}.tmp")
+        tmpIdx.writeText(newArr.toString())
+        if (!tmpIdx.renameTo(idxF)) {
+            tmpIdx.copyTo(idxF, overwrite = true)
+            tmpIdx.delete()
+        }
     }
 
     @Synchronized
@@ -195,7 +217,12 @@ object OfflineMusicManager {
                 val o = arr.optJSONObject(i) ?: continue
                 if (o.optString("videoId") != videoId) newArr.put(o)
             }
-            idxF.writeText(newArr.toString())
+            val tmpIdx = File(idxF.parentFile, "${idxF.name}.tmp")
+            tmpIdx.writeText(newArr.toString())
+            if (!tmpIdx.renameTo(idxF)) {
+                tmpIdx.copyTo(idxF, overwrite = true)
+                tmpIdx.delete()
+            }
         } catch (_: Exception) {}
     }
 
@@ -274,8 +301,8 @@ object OfflineMusicManager {
                         .build()
                     var chunkBytes = 0L
                     TurboNetwork.playbackClient.newCall(chunkReq).execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 206) return@withContext false
-                        val body = resp.body ?: return@withContext false
+                        if (resp.code != 206) { tmp.delete(); return@withContext false }
+                        val body = resp.body ?: run { tmp.delete(); return@withContext false }
                         val buf = ByteArray(16_384)
                         val inp = body.byteStream()
                         while (true) {
@@ -290,12 +317,20 @@ object OfflineMusicManager {
                 }
             }
 
-            if (isValidAudioContainer(tmp) && (totalLength <= 0L || downloaded >= totalLength * 0.95)) {
+            if (isValidAudioContainer(tmp) && totalLength > 0L && downloaded >= totalLength * 0.95) {
                 // Remove any old file under the other extension
                 File(dir, "$key.m4a").delete()
                 File(dir, "$key.webm").delete()
                 val target = File(dir, "$key.$ext")
-                tmp.renameTo(target)
+                val moved = tmp.renameTo(target) || try {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                    target.exists()
+                } catch (_: Exception) { false }
+                if (!moved || !target.exists()) {
+                    tmp.delete()
+                    return@withContext false
+                }
                 saveLocalThumb(ctx, vid, entry.thumbUrl)
                 upsertIndex(ctx, entry)
                 true

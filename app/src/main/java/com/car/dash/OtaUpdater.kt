@@ -10,7 +10,9 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ReleaseInfo(
     val version: String,
@@ -19,38 +21,45 @@ data class ReleaseInfo(
 )
 
 object OtaUpdater {
+    private val downloading = AtomicBoolean(false)
     private val client = OkHttpClient.Builder()
         .followRedirects(true)
-        .followSslRedirects(true)
+        .followSslRedirects(false)
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     suspend fun checkLatest(): ReleaseInfo? = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("https://api.github.com/repos/${AppConfig.GITHUB_REPO}/releases/latest")
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Vektor-Android")
-            .build()
+        try {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/${AppConfig.GITHUB_REPO}/releases/latest")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Vektor-Android")
+                .build()
 
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@withContext null
-            val json = JSONObject(resp.body?.string().orEmpty())
-            val tag = json.optString("tag_name", "").removePrefix("v")
-            val notes = json.optString("body", "")
-            val assets = json.optJSONArray("assets") ?: return@withContext null
-            var apkUrl = ""
-            for (i in 0 until assets.length()) {
-                val asset = assets.getJSONObject(i)
-                val name = asset.optString("name", "")
-                if (name.endsWith(".apk", ignoreCase = true)) {
-                    apkUrl = asset.optString("browser_download_url", "")
-                    break
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val tag = json.optString("tag_name", "").removePrefix("v")
+                val notes = json.optString("body", "")
+                val assets = json.optJSONArray("assets") ?: return@withContext null
+                var apkUrl = ""
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name", "")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = asset.optString("browser_download_url", "")
+                        break
+                    }
                 }
+                if (tag.isBlank() || !apkUrl.startsWith("https://")) return@withContext null
+                ReleaseInfo(tag, apkUrl, notes)
             }
-            if (tag.isBlank() || apkUrl.isBlank()) return@withContext null
-            ReleaseInfo(tag, apkUrl, notes)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -67,11 +76,17 @@ object OtaUpdater {
     }
 
     @Suppress("DEPRECATION")
-    private fun isValidApkFile(ctx: Context, f: File): Boolean {
+    private fun isValidApkFile(ctx: Context, f: File, expectedVersion: String? = null): Boolean {
         if (!f.exists() || f.length() < 2_000_000L) return false
         return try {
             val info = ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0)
-            info != null && info.packageName == ctx.packageName
+            if (info == null || info.packageName != ctx.packageName) return false
+            if (!expectedVersion.isNullOrBlank() && expectedVersion != "latest") {
+                val cleanExp = expectedVersion.removePrefix("v").trim()
+                val cleanApk = info.versionName.orEmpty().removePrefix("v").trim()
+                if (cleanApk.isNotBlank() && cleanApk != cleanExp) return false
+            }
+            true
         } catch (_: Exception) {
             false
         }
@@ -80,7 +95,7 @@ object OtaUpdater {
     fun getCachedApkIfValid(ctx: Context, version: String): File? {
         val f = File(ctx.cacheDir, "Vektor-update-$version.apk")
         if (!f.exists()) return null
-        if (isValidApkFile(ctx, f)) return f
+        if (isValidApkFile(ctx, f, version)) return f
         runCatching { f.delete() }
         return null
     }
@@ -91,6 +106,9 @@ object OtaUpdater {
         version: String = "latest",
         onProgress: (Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
+        check(apkUrl.startsWith("https://")) { "Update URL must use HTTPS" }
+        check(downloading.compareAndSet(false, true)) { "Download already in progress" }
+        try {
         val outFile = File(ctx.cacheDir, "Vektor-update-$version.apk")
         val tmpFile = File(ctx.cacheDir, "Vektor-update-$version.apk.tmp")
         runCatching { tmpFile.delete() }
@@ -124,7 +142,7 @@ object OtaUpdater {
                 error("Incomplete download ($downloaded / $total bytes)")
             }
         }
-        if (!isValidApkFile(ctx, tmpFile)) {
+        if (!isValidApkFile(ctx, tmpFile, version)) {
             runCatching { tmpFile.delete() }
             error("Downloaded APK failed integrity check — please retry")
         }
@@ -134,6 +152,9 @@ object OtaUpdater {
             runCatching { tmpFile.delete() }
         }
         outFile
+        } finally {
+            downloading.set(false)
+        }
     }
 
     fun formatReleaseNotes(rawNotes: String, version: String): String {

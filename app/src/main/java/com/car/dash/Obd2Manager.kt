@@ -56,6 +56,7 @@ object Obd2Manager {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollJob: Job? = null
+    @Volatile private var connectionGen = 0
     private var socket: BluetoothSocket? = null
     private var input: InputStream? = null
     private var output: OutputStream? = null
@@ -182,7 +183,9 @@ object Obd2Manager {
         }
         if (pollJob?.isActive == true && latest.connected && latest.deviceName == name) return
 
+        val gen = ++connectionGen
         pollJob?.cancel()
+        closeSocketQuietly()
         pollJob = scope.launch {
             var retryDelayMs = 4_000L
             while (isActive && AppConfig.isObdEnabled(appCtx)) {
@@ -202,6 +205,10 @@ object Obd2Manager {
                     }
                     try { adapter.cancelDiscovery() } catch (_: Exception) {}
                     sock.connect()
+                    if (gen != connectionGen || !isActive) {
+                        try { sock.close() } catch (_: Exception) {}
+                        return@launch
+                    }
                     synchronized(ioLock) {
                         socket = sock
                         input = sock.inputStream
@@ -267,6 +274,7 @@ object Obd2Manager {
                         delay(900L)
                     }
                 } catch (e: Exception) {
+                    if (gen != connectionGen) return@launch
                     closeSocketQuietly()
                     val reason = e.message?.take(42)?.ifBlank { "Adapter unreachable" } ?: "Adapter unreachable"
                     emit(ObdLiveData(connected = false, status = "Reconnecting ($reason)", deviceName = name))
@@ -274,12 +282,15 @@ object Obd2Manager {
                     retryDelayMs = (retryDelayMs * 2).coerceAtMost(20_000L)
                 }
             }
-            closeSocketQuietly()
-            emit(ObdLiveData(connected = false, status = "Disconnected", deviceName = name))
+            if (gen == connectionGen) {
+                closeSocketQuietly()
+                emit(ObdLiveData(connected = false, status = "Disconnected", deviceName = name))
+            }
         }
     }
 
     fun stop() {
+        connectionGen++
         pollJob?.cancel()
         pollJob = null
         closeSocketQuietly()

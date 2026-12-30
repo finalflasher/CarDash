@@ -95,6 +95,7 @@ class HeadunitSensors(
 
     private val mcuReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
+            try {
             val action = intent?.action ?: return
             val lower = action.lowercase()
 
@@ -145,6 +146,7 @@ class HeadunitSensors(
                     if (acc != null) onAccPowerChanged(acc)
                 }
             }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -369,6 +371,7 @@ class HeadunitSensors(
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event == null) return
+        if (event.values == null || event.values.size < 3) return
         val ax: Float
         val ay: Float
         val az: Float
@@ -401,7 +404,7 @@ class HeadunitSensors(
         val extras = intent.extras ?: return null
         for (k in keys) {
             if (!extras.containsKey(k)) continue
-            val v = extras.get(k)
+            val v = runCatching { extras.get(k) }.getOrNull()
             when (v) {
                 is Float -> return v
                 is Double -> return v.toFloat()
@@ -416,7 +419,7 @@ class HeadunitSensors(
         val extras = intent.extras ?: return null
         for (k in keys) {
             if (!extras.containsKey(k)) continue
-            val v = extras.get(k)
+            val v = runCatching { extras.get(k) }.getOrNull()
             when (v) {
                 is Boolean -> return v
                 is Int -> return v != 0

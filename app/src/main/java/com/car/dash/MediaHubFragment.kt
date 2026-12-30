@@ -201,6 +201,7 @@ class MediaHubFragment : Fragment() {
                         }
                         player = shadow
                         shadowPlayer = null
+                        context?.let { attachSwcMediaSession(it, shadow) }
                         try { old.stop() } catch (_: Exception) {}
                         try { old.release() } catch (_: Exception) {}
                         onSwapped()
@@ -497,9 +498,25 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    fun setReverseAudioDuck(inReverse: Boolean) {
+    private var isReverseDucked = false
+    private var isFocusDucked = false
+    private var isNavDucked = false
+
+    private fun targetDuckVolume(): Float = when {
+        isReverseDucked || isFocusDucked -> 0.22f
+        isNavDucked -> 0.25f
+        else -> 1.0f
+    }
+
+    private fun applyDuckVolumeImmediate() {
         if (!::player.isInitialized) return
-        player.volume = if (inReverse) 0.22f else 1.0f
+        navVoiceDuckAnim?.cancel()
+        player.volume = targetDuckVolume()
+    }
+
+    fun setReverseAudioDuck(inReverse: Boolean) {
+        isReverseDucked = inReverse
+        applyDuckVolumeImmediate()
     }
 
     fun onAccPowerChanged(accOn: Boolean) {
@@ -590,7 +607,7 @@ class MediaHubFragment : Fragment() {
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (!::player.isInitialized) return@OnAudioFocusChangeListener
         when (change) {
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> player.volume = 0.22f
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> { isFocusDucked = true; applyDuckVolumeImmediate() }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 if (player.isPlaying) {
                     pausedByTransientFocusLoss = true
@@ -602,7 +619,8 @@ class MediaHubFragment : Fragment() {
                 player.pause()
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                player.volume = 1.0f
+                isFocusDucked = false
+                applyDuckVolumeImmediate()
                 if (pausedByTransientFocusLoss) {
                     pausedByTransientFocusLoss = false
                     player.play()
@@ -823,60 +841,7 @@ class MediaHubFragment : Fragment() {
                 addListener(l)
             }
 
-        try {
-            val swcPlayer = object : ForwardingPlayer(player) {
-                override fun getAvailableCommands(): Player.Commands {
-                    return super.getAvailableCommands().buildUpon()
-                        .addAll(
-                            Player.COMMAND_SEEK_TO_NEXT,
-                            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                            Player.COMMAND_SEEK_TO_PREVIOUS,
-                            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-                            Player.COMMAND_SEEK_FORWARD,
-                            Player.COMMAND_SEEK_BACK
-                        )
-                        .build()
-                }
-
-                override fun isCommandAvailable(command: Int): Boolean {
-                    return when (command) {
-                        Player.COMMAND_SEEK_TO_NEXT,
-                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                        Player.COMMAND_SEEK_TO_PREVIOUS,
-                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-                        Player.COMMAND_SEEK_FORWARD,
-                        Player.COMMAND_SEEK_BACK -> true
-                        else -> super.isCommandAvailable(command)
-                    }
-                }
-
-                override fun hasNextMediaItem(): Boolean = true
-                override fun hasPreviousMediaItem(): Boolean = true
-                override fun seekToNext() { uiHandler.post { swcNext() } }
-                override fun seekToNextMediaItem() { uiHandler.post { swcNext() } }
-                override fun seekToPrevious() { uiHandler.post { swcPrev() } }
-                override fun seekToPreviousMediaItem() { uiHandler.post { swcPrev() } }
-                override fun seekForward() { uiHandler.post { swcSeekBy(swcSeekStepMs()) } }
-                override fun seekBack() { uiHandler.post { swcSeekBy(-swcSeekStepMs()) } }
-            }
-            mediaSession = MediaSession.Builder(ctx, swcPlayer)
-                .setCallback(object : MediaSession.Callback {
-                    @Suppress("DEPRECATION")
-                    override fun onMediaButtonEvent(
-                        session: MediaSession,
-                        controllerInfo: MediaSession.ControllerInfo,
-                        intent: Intent
-                    ): Boolean {
-                        val ev = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
-                        if (ev != null && handleSwcMediaKeyEvent(ev)) {
-                            return true
-                        }
-                        return super.onMediaButtonEvent(session, controllerInfo, intent)
-                    }
-                })
-                .build()
-        } catch (_: Exception) {
-        }
+        attachSwcMediaSession(ctx, player)
 
         val swipeCollapseTriggerPx = AppConfig.dp(ctx, 22, false).toFloat()
         val hitRectTmp = Rect()
@@ -998,6 +963,7 @@ class MediaHubFragment : Fragment() {
                         return
                     }
                     if (q.isEmpty()) {
+                        suggestJob?.cancel()
                         suggestBox.isVisible = false
                         activePlaylistBrowseId = null
                         loadDefaultFeedForTab(isMusic = currentTab == MediaSourceType.YT_MUSIC)
@@ -1607,7 +1573,7 @@ class MediaHubFragment : Fragment() {
         continueWatchingBox.addView(cwScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = AppConfig.dp(ctx, 4, false) })
 
         listAdapter = SimpleMediaAdapter(ctx, lifecycleScope, thumbCache) { list, index ->
-            val chosen = list[index]
+            val chosen = list.getOrNull(index) ?: return@SimpleMediaAdapter
             val isKinoContainer = chosen.sourceType == MediaSourceType.KINO &&
                 (chosen.url.startsWith("__kino_season__:") ||
                     (chosen.isSeriesCollection && chosen.collectionItems.isNotEmpty()) ||
@@ -2020,6 +1986,7 @@ class MediaHubFragment : Fragment() {
             else -> MediaSourceType.KINO
         }
         switchTab(restoredTab)
+        uiHandler.removeCallbacks(seekTick)
         uiHandler.post(seekTick)
         if (AppConfig.isAutoResumeEnabled(ctx)) {
             uiHandler.postDelayed({
@@ -2751,11 +2718,12 @@ class MediaHubFragment : Fragment() {
             suggestBox.removeAllViews()
             return
         }
+        val tabAtSchedule = currentTab
         suggestJob = lifecycleScope.launch {
             try {
                 delay(220L)
                 val list = YtExtractor.fetchSearchSuggestions(query)
-                if (!isAdded) return@launch
+                if (!isAdded || currentTab != tabAtSchedule || inputBox.text?.toString()?.trim() != query) return@launch
                 if (list.isEmpty()) {
                     suggestBox.isVisible = false
                     return@launch
@@ -2833,11 +2801,19 @@ class MediaHubFragment : Fragment() {
 
     private fun handleTrackEnded() {
         val entry = currentPlayingEntry ?: return
+        if (entry.sourceType == MediaSourceType.KINO &&
+            currentPlayingIndex + 1 < currentPlayingList.size &&
+            upNextDismissedForUrl != currentPlayingUrl
+        ) {
+            swcNext()
+            return
+        }
         if (entry.sourceType == MediaSourceType.YT_MUSIC || entry.sourceType == MediaSourceType.YOUTUBE) {
             if (currentPlayingIndex + 1 < currentPlayingList.size) {
                 swcNext()
             } else if (!radioFetching) {
                 radioFetching = true
+                val endGen = playRequestGen
                 showTransientStatus("Loading Radio Up Next...")
                 lifecycleScope.launch {
                     try {
@@ -2846,13 +2822,23 @@ class MediaHubFragment : Fragment() {
                             entry.url,
                             isMusic = entry.sourceType == MediaSourceType.YT_MUSIC
                         )
-                        if (related.isNotEmpty() && isAdded) {
-                            val merged = currentPlayingList + related
+                        if (related.isNotEmpty() && isAdded && playRequestGen == endGen && currentPlayingEntry?.url == entry.url) {
+                            val existingIds = currentPlayingList.mapNotNull { YtExtractor.extractVideoId(it.url) }.toHashSet()
+                            val existingUrls = currentPlayingList.map { it.url }.toHashSet()
+                            val fresh = related.filter { cand ->
+                                val vid = YtExtractor.extractVideoId(cand.url)
+                                (vid == null || existingIds.add(vid)) && existingUrls.add(cand.url)
+                            }
+                            if (fresh.isEmpty()) return@launch
+                            val firstFreshIdx = currentPlayingList.size
+                            val merged = currentPlayingList + fresh
                             currentPlayingList = merged
                             tabCache[entry.sourceType] = merged
                             if (currentTab == entry.sourceType) listAdapter.submit(merged)
-                            currentPlayingIndex++
-                            playEntry(merged[currentPlayingIndex])
+                            currentPlayingIndex = firstFreshIdx
+                            if (currentPlayingIndex in merged.indices) {
+                                playEntry(merged[currentPlayingIndex])
+                            }
                         }
                     } catch (ce: CancellationException) {
                         throw ce
@@ -2955,7 +2941,14 @@ class MediaHubFragment : Fragment() {
         upNextRadioJob = lifecycleScope.launch {
             try {
                 val related = YtExtractor.fetchRelatedSongs(ctx, seed.url, isMusic = isMusic)
-                if (!isAdded || currentPlayingEntry?.url != seed.url) return@launch
+                val activeUrlNow = (currentPlayingEntry ?: previewMusicEntry)?.url
+                if (!isAdded || activeUrlNow != seed.url) {
+                    if (isAdded && activeUrlNow != seed.url) {
+                        isRadioMixActive = false
+                        refreshShuffleLyricsBtnStyles()
+                    }
+                    return@launch
+                }
                 val seen = HashSet<String>()
                 seen.add(seedVid)
                 val queue = mutableListOf(seed)
@@ -3294,7 +3287,11 @@ class MediaHubFragment : Fragment() {
 
     fun reloadKinoFromConfig() {
         tabCache.remove(MediaSourceType.KINO)
-        if (currentTab == MediaSourceType.KINO) switchTab(MediaSourceType.KINO)
+        kinoActiveSeries = null
+        kinoActiveSeasonNum = null
+        kinoActiveMovieCollection = null
+        kinoSeriesMetaCache.clear()
+        if (currentTab == MediaSourceType.KINO) loadKinoLibrary()
     }
 
     private fun showTransientStatus(msg: String?) {
@@ -3509,16 +3506,23 @@ class MediaHubFragment : Fragment() {
                     updateMusicModeView()
                     showTransientStatus("Loading $gLabel Mix...")
                     lifecycleScope.launch {
-                        val found = YtExtractor.search(ctx, gQuery, isMusic = true)
-                        if (!isAdded || currentTab != MediaSourceType.YT_MUSIC || activeGuestGenreKey != gLabel) return@launch
-                        val clean = if (isMusicShuffleEnabled) found.shuffled() else found
-                        if (clean.isNotEmpty()) {
-                            tabCache[MediaSourceType.YT_MUSIC] = clean
-                            currentPlayingList = clean
-                            listAdapter.submit(clean)
-                            showTransientStatus(null)
-                        } else {
-                            showTransientStatus("No tracks found for $gLabel")
+                        try {
+                            val found = YtExtractor.search(ctx, gQuery, isMusic = true)
+                            if (!isAdded || currentTab != MediaSourceType.YT_MUSIC || activeGuestGenreKey != gLabel) return@launch
+                            if (found.isNotEmpty()) {
+                                tabCache[MediaSourceType.YT_MUSIC] = found
+                                currentPlayingList = found
+                                listAdapter.submit(found)
+                                showTransientStatus(null)
+                            } else {
+                                showTransientStatus("No tracks found for $gLabel")
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            if (isAdded && currentTab == MediaSourceType.YT_MUSIC && activeGuestGenreKey == gLabel) {
+                                showTransientStatus("Could not load $gLabel Mix")
+                            }
                         }
                     }
                 }
@@ -4164,6 +4168,7 @@ class MediaHubFragment : Fragment() {
             ensurePlayerViewHost(compact = false)
         }
         updateTabColors()
+        suggestJob?.cancel()
         suggestBox.isVisible = false
         val isKino = (tab == MediaSourceType.KINO)
         updateDynamicGridColumns(tab)
@@ -6110,8 +6115,9 @@ class MediaHubFragment : Fragment() {
 
     private var navVoiceDuckAnim: android.animation.ValueAnimator? = null
     fun setNavVoiceDuck(ducked: Boolean) {
+        isNavDucked = ducked
         if (!::player.isInitialized) return
-        val target = if (ducked) 0.25f else 1.0f
+        val target = targetDuckVolume()
         navVoiceDuckAnim?.cancel()
         navVoiceDuckAnim = android.animation.ValueAnimator.ofFloat(player.volume, target).apply {
             duration = if (ducked) 180L else 360L
@@ -6900,7 +6906,8 @@ class MediaHubFragment : Fragment() {
             currentPlayingList = fallback
             currentPlayingIndex = 0
         } else {
-            currentPlayingIndex = if (currentPlayingIndex <= 0) currentPlayingList.lastIndex else currentPlayingIndex - 1
+            val safeIdx = currentPlayingIndex.coerceIn(0, currentPlayingList.lastIndex)
+            currentPlayingIndex = if (safeIdx <= 0) currentPlayingList.lastIndex else safeIdx - 1
         }
         playEntry(currentPlayingList[currentPlayingIndex], actionLabel = "Prev", recordHistory = false)
     }
@@ -6908,7 +6915,8 @@ class MediaHubFragment : Fragment() {
     private fun saveCurrentResume() {
         val active = currentPlayingEntry
         val c = context ?: return
-        if (isAdded && ::player.isInitialized) {
+        if (active == null && currentPlayingUrl == null) return
+        if (isAdded && ::player.isInitialized && player.playbackState != Player.STATE_IDLE) {
             val pos = player.currentPosition.coerceAtLeast(0L)
             AppConfig.setLastMediaPosMs(c, pos)
             AppConfig.setLastMediaWasPlaying(c, player.isPlaying)
@@ -6969,6 +6977,65 @@ class MediaHubFragment : Fragment() {
         saveCurrentResume()
     }
 
+    private fun attachSwcMediaSession(ctx: Context, targetPlayer: ExoPlayer) {
+        try { mediaSession?.release() } catch (_: Exception) {}
+        mediaSession = null
+        try {
+            val swcPlayer = object : ForwardingPlayer(targetPlayer) {
+                override fun getAvailableCommands(): Player.Commands {
+                    return super.getAvailableCommands().buildUpon()
+                        .addAll(
+                            Player.COMMAND_SEEK_TO_NEXT,
+                            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                            Player.COMMAND_SEEK_TO_PREVIOUS,
+                            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                            Player.COMMAND_SEEK_FORWARD,
+                            Player.COMMAND_SEEK_BACK
+                        )
+                        .build()
+                }
+
+                override fun isCommandAvailable(command: Int): Boolean {
+                    return when (command) {
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_FORWARD,
+                        Player.COMMAND_SEEK_BACK -> true
+                        else -> super.isCommandAvailable(command)
+                    }
+                }
+
+                override fun hasNextMediaItem(): Boolean = true
+                override fun hasPreviousMediaItem(): Boolean = true
+                override fun seekToNext() { uiHandler.post { swcNext() } }
+                override fun seekToNextMediaItem() { uiHandler.post { swcNext() } }
+                override fun seekToPrevious() { uiHandler.post { swcPrev() } }
+                override fun seekToPreviousMediaItem() { uiHandler.post { swcPrev() } }
+                override fun seekForward() { uiHandler.post { swcSeekBy(swcSeekStepMs()) } }
+                override fun seekBack() { uiHandler.post { swcSeekBy(-swcSeekStepMs()) } }
+            }
+            mediaSession = MediaSession.Builder(ctx, swcPlayer)
+                .setCallback(object : MediaSession.Callback {
+                    @Suppress("DEPRECATION")
+                    override fun onMediaButtonEvent(
+                        session: MediaSession,
+                        controllerInfo: MediaSession.ControllerInfo,
+                        intent: Intent
+                    ): Boolean {
+                        val ev = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                        if (ev != null && handleSwcMediaKeyEvent(ev)) {
+                            return true
+                        }
+                        return super.onMediaButtonEvent(session, controllerInfo, intent)
+                    }
+                })
+                .build()
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         panelTheatreAnim?.cancel()
@@ -6987,6 +7054,7 @@ class MediaHubFragment : Fragment() {
         }
         saveCurrentResume()
         stopSwcHoldSeek()
+        releaseShadowPlayer()
         try { mediaSession?.release() } catch (_: Exception) {}
         if (::player.isInitialized) player.release()
     }
@@ -7200,7 +7268,7 @@ class MediaHubFragment : Fragment() {
                     holder.sub.setTextColor(0xFFCBD5E1.toInt())
                     holder.progBar?.visibility = View.GONE
                 }
-                holder.itemView.setOnClickListener { onItemClick(itemsSnapshot, position) }
+                holder.itemView.setOnClickListener { val pIdx = holder.bindingAdapterPosition; if (pIdx in itemsSnapshot.indices) onItemClick(itemsSnapshot, pIdx) }
                 return
             }
 
@@ -7241,7 +7309,7 @@ class MediaHubFragment : Fragment() {
             holder.title.text = item.title
             holder.sub.text = item.subtitle
 
-            holder.itemView.setOnClickListener { onItemClick(itemsSnapshot, position) }
+            holder.itemView.setOnClickListener { val pIdx = holder.bindingAdapterPosition; if (pIdx in itemsSnapshot.indices) onItemClick(itemsSnapshot, pIdx) }
         }
 
         override fun getItemCount(): Int = items.size

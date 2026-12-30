@@ -324,6 +324,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var activeStepIdx = 0
     private var lastSpokenKey = ""
     private var lastRerouteMs = 0L
+    private var consecutiveOffRouteFixes = 0
     private var routeBuiltOriginLat: Double = Double.NaN
     private var routeBuiltOriginLon: Double = Double.NaN
     private var lastPreviewAutoRefreshMs: Long = 0L
@@ -2647,9 +2648,10 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun pushRouteToMap(segments: List<Pair<List<MapPt>, Int>>) {
         liteNavView?.updateRouteTrafficSegments(segments.map { (pts, col) -> pts.map { it.latitude to it.longitude } to col })
+        val wv = webMapView ?: return
         val json = buildRouteGeoJson(segments)
         lastTrafficRouteGeoJson = json
-        webMapView?.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($json);", null)
+        wv.evaluateJavascript("window.setTrafficRoute && window.setTrafficRoute($json);", null)
     }
 
     private fun computeBounds(pts: List<MapPt>): DoubleArray {
@@ -3233,18 +3235,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         liteNavView?.setAutoRecenterBlocked(false)
         if (::pinPickerOverlay.isInitialized) pinPickerOverlay.isVisible = false
         syncRightRailOverlayVisibility()
-        webMapView?.evaluateJavascript("window.setAreaSelectionMode && window.setAreaSelectionMode(false);", null)
-        webMapView?.evaluateJavascript("window.getMapCenterCoords ? window.getMapCenterCoords() : '';") { raw ->
-            val cleaned = raw?.trim()?.trim('"').orEmpty()
-            val parts = cleaned.split(",")
-            val lat = parts.getOrNull(0)?.toDoubleOrNull()
-            val lon = parts.getOrNull(1)?.toDoubleOrNull()
-            if (lat != null && lon != null) {
-                customOriginPt = MapPt(lat, lon)
-                customOriginName = String.format(Locale.US, "Pinned (%.4f, %.4f)", lat, lon)
-                updateOriginPillUi()
-                pendingRoute?.let { previewRouteToPoint(it.destPoint, it.destName, it.destSubtitle) }
-            }
+        val center = liteNavView?.currentViewCenterPair()
+        val lat = center?.first?.takeIf { it.isFinite() } ?: currentLat
+        val lon = center?.second?.takeIf { it.isFinite() } ?: currentLon
+        customOriginPt = MapPt(lat, lon)
+        customOriginName = String.format(Locale.US, "Pinned (%.4f, %.4f)", lat, lon)
+        updateOriginPillUi()
+        if (pendingRoute != null) {
+            previewCard.isVisible = true
+            pendingRoute?.let { previewRouteToPoint(it.destPoint, it.destName, it.destSubtitle) }
         }
     }
 
@@ -4394,7 +4393,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         val endedDest = pendingRoute?.destName
         val droveKm = ((tripDistanceMeters - navTripStartMeters).coerceAtLeast(0.0)) / 1000.0
         val durMin = if (navTripStartMs > 0L) ((System.currentTimeMillis() - navTripStartMs) / 60_000L).toInt().coerceAtLeast(1) else 0
-        if (isAdded) {
+        routePreviewJob?.cancel()
+        if (isAdded && droveKm >= 0.05) {
             AppConfig.saveParkedLocation(requireContext(), currentLat, currentLon, endedDest ?: "Parked Car")
         }
         isNavigating = false
@@ -4487,6 +4487,7 @@ class OsmMapFragment : Fragment(), LocationListener {
     }
 
     private fun clearRouteAndPreview() {
+        routePreviewJob?.cancel()
         liteNavView?.clearRoute()
         customOriginPt = null
         customOriginName = null
@@ -4621,9 +4622,15 @@ class OsmMapFragment : Fragment(), LocationListener {
             val driftedFromStartM = if (!routeBuiltOriginLat.isNaN() && !routeBuiltOriginLon.isNaN()) {
                 haversineKm(routeBuiltOriginLat, routeBuiltOriginLon, curPt.latitude, curPt.longitude) * 1000.0
             } else 0.0
-            val needsReroute = (minOffRouteM > offRouteThresholdM) ||
+            val isOffThisFix = (minOffRouteM > offRouteThresholdM) ||
                 (now - lastRerouteMs > 10_000L && activeStepIdx == 0 && driftedFromStartM > 100.0 && minOffRouteM > 25.0)
-            if (needsReroute) {
+            if (isOffThisFix) {
+                consecutiveOffRouteFixes++
+            } else {
+                consecutiveOffRouteFixes = 0
+            }
+            if (consecutiveOffRouteFixes >= 2 || minOffRouteM > 110.0) {
+                consecutiveOffRouteFixes = 0
                 lastRerouteMs = now
                 navBannerText.text = "Rerouting..."
                 speakAlert("Rerouting")
@@ -4895,17 +4902,17 @@ class OsmMapFragment : Fragment(), LocationListener {
         // Prefer clean 8m+ travel vector or hardware GPS bearing when moving; never flip from stationary jitter
         val rawBearing = when {
             pathBearing != null && movingSpeed >= 3 -> {
-                if (bearingDeg != null && bearingDeg > 0f) {
+                if (bearingDeg != null && bearingDeg >= 0f) {
                     val d = (((bearingDeg - pathBearing) + 540f) % 360f) - 180f
                     if (kotlin.math.abs(d) <= 45f) ((pathBearing + d * 0.45f) + 360f) % 360f else pathBearing
                 } else pathBearing
             }
-            bearingDeg != null && bearingDeg > 0f && movingSpeed >= 5 -> bearingDeg
+            bearingDeg != null && bearingDeg >= 0f && movingSpeed >= 5 -> bearingDeg
             pathBearing != null -> pathBearing
             else -> currentBearing
         }
 
-        val effectiveBearing = if (pathBearing != null || (bearingDeg != null && bearingDeg > 0f && movingSpeed >= 5)) {
+        val effectiveBearing = if (pathBearing != null || (bearingDeg != null && bearingDeg >= 0f && movingSpeed >= 5)) {
             val delta = (((rawBearing - currentBearing) + 540f) % 360f) - 180f
             if (kotlin.math.abs(delta) > 85f) rawBearing
             else ((currentBearing + delta * 0.55f) + 360f) % 360f
@@ -5056,6 +5063,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                         val pkt = DatagramPacket(buf, buf.size)
                         while (isActive) {
                             try {
+                                pkt.length = buf.size
                                 ds.receive(pkt)
                                 String(pkt.data, 0, pkt.length).lines().forEach { line ->
                                     parseAnyNmea(line.trim())?.let { (pt, kmh, brg) ->
@@ -5133,9 +5141,10 @@ class OsmMapFragment : Fragment(), LocationListener {
 
     private fun pushSpeedCamerasToMap() {
         if (!isAdded) return
+        val wv = webMapView ?: return
         val ctx = requireContext()
         val json = SpeedCameraManager.toAllRadarGeoJsonString(ctx, currentLat, currentLon)
-        webMapView?.evaluateJavascript("window.setSpeedCameras && window.setSpeedCameras($json);", null)
+        wv.evaluateJavascript("window.setSpeedCameras && window.setSpeedCameras($json);", null)
     }
 
     private fun refreshOsmSpeedCamerasAsync(lat: Double, lon: Double) {
@@ -6550,10 +6559,14 @@ class OsmMapFragment : Fragment(), LocationListener {
                 try { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) } catch (_: Exception) { null }
             } else null
 
+            fun android.location.Location.isRecentSeed(): Boolean {
+                val ageNs = android.os.SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos
+                return ageNs in 0L..300_000_000_000L
+            }
             val seedLoc = when {
-                lastHwGps != null && lastHwGps.accuracy <= 150f -> Triple(lastHwGps, "GPS", 4)
-                lastFused != null && lastFused.accuracy <= netCap -> Triple(lastFused, "Fused", 2)
-                lastNet != null && lastNet.accuracy <= netCap -> Triple(lastNet, "Wi-Fi", 1)
+                lastHwGps != null && lastHwGps.isRecentSeed() && lastHwGps.accuracy <= 150f -> Triple(lastHwGps, "GPS", 4)
+                lastFused != null && lastFused.isRecentSeed() && lastFused.accuracy <= netCap -> Triple(lastFused, "Fused", 2)
+                lastNet != null && lastNet.isRecentSeed() && lastNet.accuracy <= netCap -> Triple(lastNet, "Wi-Fi", 1)
                 else -> null
             }
             seedLoc?.let { (loc, label, prio) ->
@@ -6588,7 +6601,10 @@ class OsmMapFragment : Fragment(), LocationListener {
                 }
                 fetchAccurateIpLocationFallbackIfNeeded()
                 if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, this, Looper.getMainLooper())
+                    try {
+                        lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, this, Looper.getMainLooper())
+                    } catch (_: SecurityException) {
+                    }
                 }
             }
 
@@ -6713,6 +6729,9 @@ class OsmMapFragment : Fragment(), LocationListener {
         speedCamOsmJob?.cancel()
         hazardOsmJob?.cancel()
         cngSearchJob?.cancel()
+        overviewAltRefreshJob?.cancel()
+        routePreviewJob?.cancel()
+        offlineDownloadJob?.cancel()
         restoreAutoGalaBaseVolume()
         Obd2Manager.setListener(null)
         Obd2Manager.stop()
@@ -6723,9 +6742,13 @@ class OsmMapFragment : Fragment(), LocationListener {
         gnssCallback?.let { cb ->
             try { locationManager?.unregisterGnssStatusCallback(cb) } catch (_: Exception) {}
         }
+        gnssCallback = null
         locationManager?.removeUpdates(this)
+        locationListenersActive = false
+        ttsReady = false
         tts?.stop()
         tts?.shutdown()
+        tts = null
         releaseTtsAudioFocus()
         webMapView?.let { wv ->
             wv.loadUrl("about:blank")

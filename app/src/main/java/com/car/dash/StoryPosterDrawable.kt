@@ -185,20 +185,29 @@ class StoryPosterDrawable(
     override fun getOpacity(): Int = PixelFormat.OPAQUE
 
     companion object {
+        private val rxSciFi = Regex("\\b(robot|sci|space|dune|matrix|cyber|alien|interstellar|blade|tron|star|mars|quantum|future|time|love\\s*,?\\s*death)\\b")
+        private val rxHorror = Regex("\\b(horror|conjuring|ghost|dead|evil|nightmare|haunt|scream|demon|zombie|bhoot|stree|tumbbad|annabelle|insidious)\\b")
+        private val rxCrime = Regex("\\b(prison|jail|cage|bandar|monkey|gang|mafia|narcos|breaking|crime|murder|detective|mirzapur|sacred|scam|godfather|heist|dark|joker)\\b")
+        private val rxFantasy = Regex("\\b(harry|potter|lord|ring|dragon|witcher|throne|magic|stranger|arcane|avatar|kingdom|chronicle)\\b")
+        private val rxAction = Regex("\\b(wick|fast|furious|mission|impossible|avengers|batman|spider|top\\s*gun|mad\\s*max|war|fighter|pathaan|jawan|kgf|rrr|pushpa|animal)\\b")
+        private val rxRomance = Regex("\\b(love|romance|dil|pyaar|ishq|notebook|titanic|la\\s*la|before|wedding|heart)\\b")
+        private val rxComedy = Regex("\\b(comedy|office|friends|brooklyn|panchayat|hera\\s*pheri|golmaal|dhamaal|hangover|ted|superbad)\\b")
+        private val rxAnim = Regex("\\b(anime|spider-verse|pixar|disney|toy|shrek|kung\\s*fu|frozen|inside\\s*out|spirited|your\\s*name|arcane)\\b")
+
         private fun pickTheme(rawTitle: String): StoryTheme {
             val t = rawTitle.lowercase()
             return when {
-                Regex("\\b(robot|sci|space|dune|matrix|cyber|alien|interstellar|blade|tron|star|mars|quantum|future|time|love\\s*,?\\s*death)\\b").containsMatchIn(t) -> StoryTheme.SCI_FI
-                Regex("\\b(horror|conjuring|ghost|dead|evil|nightmare|haunt|scream|demon|zombie|bhoot|stree|tumbbad|annabelle|insidious)\\b").containsMatchIn(t) -> StoryTheme.HORROR
-                Regex("\\b(prison|jail|cage|bandar|monkey|gang|mafia|narcos|breaking|crime|murder|detective|mirzapur|sacred|scam|godfather|heist|dark|joker)\\b").containsMatchIn(t) -> StoryTheme.CRIME_NOIR
-                Regex("\\b(harry|potter|lord|ring|dragon|witcher|throne|magic|stranger|arcane|avatar|kingdom|chronicle)\\b").containsMatchIn(t) -> StoryTheme.FANTASY
-                Regex("\\b(wick|fast|furious|mission|impossible|avengers|batman|spider|top\\s*gun|mad\\s*max|war|fighter|pathaan|jawan|kgf|rrr|pushpa|animal)\\b").containsMatchIn(t) -> StoryTheme.ACTION
-                Regex("\\b(love|romance|dil|pyaar|ishq|notebook|titanic|la\\s*la|before|wedding|heart)\\b").containsMatchIn(t) -> StoryTheme.ROMANCE
-                Regex("\\b(comedy|office|friends|brooklyn|panchayat|hera\\s*pheri|golmaal|dhamaal|hangover|ted|superbad)\\b").containsMatchIn(t) -> StoryTheme.COMEDY
-                Regex("\\b(anime|spider-verse|pixar|disney|toy|shrek|kung\\s*fu|frozen|inside\\s*out|spirited|your\\s*name|arcane)\\b").containsMatchIn(t) -> StoryTheme.ANIMATION
+                rxSciFi.containsMatchIn(t) -> StoryTheme.SCI_FI
+                rxHorror.containsMatchIn(t) -> StoryTheme.HORROR
+                rxCrime.containsMatchIn(t) -> StoryTheme.CRIME_NOIR
+                rxFantasy.containsMatchIn(t) -> StoryTheme.FANTASY
+                rxAction.containsMatchIn(t) -> StoryTheme.ACTION
+                rxRomance.containsMatchIn(t) -> StoryTheme.ROMANCE
+                rxComedy.containsMatchIn(t) -> StoryTheme.COMEDY
+                rxAnim.containsMatchIn(t) -> StoryTheme.ANIMATION
                 else -> {
                     val pool = StoryTheme.entries
-                    pool[abs(t.hashCode()) % pool.size]
+                    pool[Math.floorMod(t.hashCode(), pool.size)]
                 }
             }
         }
