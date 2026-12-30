@@ -1,3 +1,4 @@
-- **Unified Top Header & Search Bar Design**: Matched height (42dp), baseline alignment, and 14sp typography across the Time pill, Map `Search destination...`, Media `Music | YouTube | Kino` tabs, and Media `Search Music...` bar, with matching circular Mic & Search buttons.
-- **Music Track Capsule Spacing**: Added crisp horizontal spacing between 2-column track pills so adjacent capsules never touch.
-- **Save Offline — Playlist Picker & Storage Bar**: Added 1-tap **Download Playlist** options (YT Music playlists or quick driving mixes) and a visual **Device Storage Usage Bar** showing % full, free space, and Offline Music usage.
+- **3D Ground-Plane Navigation Arrow**: Rendered flat on the road surface with 3D perspective extrusion in tilted view, single-tone accent fill, and a subtle dim white outline (no distracting glow).
+- **Vibrant Monotone Accents & 6 UI Fonts**: Refreshed monotone accent palette, `VektorTokens` 32dp UI consistency, 6 selectable UI fonts, and an exclusive dock toggle.
+- **JioSaavn 320 kbps & Topway TS9 Tuning**: Added `JioSaavnExtractor` for 320 kbps music streaming alongside Topway TS9 hardware/performance tuning.
+- **Navigation & Route Overview Fixes**: Safe route overview without pan/zoom teleporting, inline custom-origin picker with synced route info & seeded nav banner, restored Add Stop rail, and fixed Map-Only mini-player overlap.
