@@ -822,6 +822,11 @@ object YtExtractor {
 
         val likedTracks = mutableListOf<MediaEntry>()
         parseMusicEntriesAndPlaylists(likedJson, likedTracks, mutableListOf(), HashSet(), HashSet())
+        likedTracks.forEach { t ->
+            if (t.url.isNotBlank() && AppConfig.getTrackReaction(ctx, t.url) == 0) {
+                AppConfig.setTrackReaction(ctx, t.url, 1)
+            }
+        }
         val likedThumb = likedTracks.firstOrNull()?.thumbUrl.orEmpty()
         val likedSub = if (likedTracks.isNotEmpty()) "${likedTracks.size}+ songs" else "Your Music"
         playlists.add(MediaPlaylist("Liked Songs", likedSub, "VLLM", likedThumb, isMusic = true))

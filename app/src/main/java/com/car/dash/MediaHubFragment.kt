@@ -545,7 +545,7 @@ class MediaHubFragment : Fragment() {
                     streamUrlCache[cacheKey] = System.currentTimeMillis() to st
                 }
                 if (audioOnly && nextEntry.sourceType == MediaSourceType.YT_MUSIC) {
-                    LyricsManager.fetchLyrics(appCtx, nextEntry.title, nextEntry.subtitle, nextEntry.url)
+                    LyricsManager.fetchLyrics(appCtx, nextEntry.title, nextEntry.subtitle, nextEntry.url, (nextEntry.durationMs / 1000L).toInt())
                 }
             } catch (_: Exception) {}
         }
@@ -565,6 +565,12 @@ class MediaHubFragment : Fragment() {
     private var playerPanelExpanded = false
     private lateinit var btnCollapseVideo: ImageButton
     private lateinit var btnCollapseMusic: ImageButton
+    private lateinit var btnMusicRadio: ImageButton
+    private lateinit var btnVideoRadio: ImageButton
+    private var isRadioMixActive: Boolean = false
+    private val playBackStack = ArrayList<MediaEntry>()
+    private val playForwardStack = ArrayList<MediaEntry>()
+    private var lyricsFetchedRealDurForUrl: String? = null
     private var kinoProgressiveFallbackAttempted = false
     private var radioFetching = false
     private var lastPeriodicResumeSaveMs = 0L
@@ -727,6 +733,12 @@ class MediaHubFragment : Fragment() {
                             setTrackLoadingState(false)
                             val dur = player.duration
                             val active = currentPlayingEntry
+                            if (isAdded && active != null && dur >= 20_000L && active.sourceType == MediaSourceType.YT_MUSIC) {
+                                active.durationMs = dur
+                                if (isLyricsPanelOpen && lyricsFetchedRealDurForUrl != active.url) {
+                                    fetchAndRenderLyricsForCurrentTrack()
+                                }
+                            }
                             if (isAdded && active != null && dur >= 30_000L) {
                                 if (active.sourceType == MediaSourceType.KINO) {
                                     val activeVer = active.versions.getOrNull(active.activeVersionIdx) ?: active.versions.firstOrNull()
@@ -1169,9 +1181,25 @@ class MediaHubFragment : Fragment() {
             setColorFilter(Color.WHITE)
             setOnClickListener { collapsePlayerPanel(stopVideo = true) }
         }
+        btnVideoRadio = ImageButton(ctx).apply {
+            VektorIcons.set(this, R.drawable.ic_radio)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val rPad = AppConfig.dp(ctx, 6, false)
+            setPadding(rPad, rPad, rPad, rPad)
+            background = AppConfig.roundedBg(ctx, 0x88000000.toInt(), 12)
+            setColorFilter(Color.WHITE)
+            contentDescription = "Start Mix / Radio"
+            setOnClickListener { startRadioMixFromCurrent() }
+        }
 
         videoContainer.addView(playerView, FrameLayout.LayoutParams(-1, -1))
         videoContainer.addView(gestureHudText, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        videoTopRightRow.addView(
+            btnVideoRadio,
+            LinearLayout.LayoutParams(AppConfig.dp(ctx, 34, false), AppConfig.dp(ctx, 34, false)).apply {
+                marginStart = AppConfig.dp(ctx, 6, false)
+            }
+        )
         videoContainer.addView(
             videoTopRightRow,
             FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
@@ -1466,6 +1494,19 @@ class MediaHubFragment : Fragment() {
             btnMusicLyrics,
             FrameLayout.LayoutParams(hdrBtnSz, hdrBtnSz, Gravity.TOP or Gravity.START).apply {
                 marginStart = AppConfig.dp(ctx, 52, false)
+            }
+        )
+        btnMusicRadio = ImageButton(ctx).apply {
+            VektorIcons.set(this, R.drawable.ic_radio)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(hdrPad, hdrPad, hdrPad, hdrPad)
+            contentDescription = "Start Mix / Radio"
+            setOnClickListener { startRadioMixFromCurrent() }
+        }
+        musicTopHeader.addView(
+            btnMusicRadio,
+            FrameLayout.LayoutParams(hdrBtnSz, hdrBtnSz, Gravity.TOP or Gravity.END).apply {
+                marginEnd = hdrBtnSz + AppConfig.dp(ctx, 8, false)
             }
         )
         btnCollapseMusic = ImageButton(ctx).apply {
@@ -2329,6 +2370,7 @@ class MediaHubFragment : Fragment() {
             lastAppliedVideoCapH = capH
             player.trackSelectionParameters = player.trackSelectionParameters
                 .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
                 .setMaxVideoSize(capW, capH)
                 .setViewportSize(vpW, vpH, false)
                 .build()
@@ -2838,8 +2880,67 @@ class MediaHubFragment : Fragment() {
         }
     }
 
+    private fun startRadioMixFromCurrent() {
+        if (!isAdded) return
+        val seed = currentPlayingEntry ?: previewMusicEntry
+        if (seed == null || seed.sourceType == MediaSourceType.KINO) {
+            showTransientStatus("Play a song or video first")
+            return
+        }
+        val ctx = requireContext()
+        val isMusic = (seed.sourceType == MediaSourceType.YT_MUSIC)
+        isRadioMixActive = true
+        activePlaylistBrowseId = null
+        musicShowPlaylistsPanel = false
+        musicShowOfflineMixPanel = false
+        playForwardStack.clear()
+        renderPlaylistChips(if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE)
+        refreshShuffleLyricsBtnStyles()
+        showTransientStatus(if (isMusic) "Starting Radio Mix..." else "Loading Similar Videos Mix...")
+        upNextRadioJob?.cancel()
+        val seedVid = YtExtractor.extractVideoId(seed.url) ?: seed.url
+        upNextRadioJob = lifecycleScope.launch {
+            try {
+                val related = YtExtractor.fetchRelatedSongs(ctx, seed.url, isMusic = isMusic)
+                if (!isAdded || currentPlayingEntry?.url != seed.url) return@launch
+                val seen = HashSet<String>()
+                seen.add(seedVid)
+                val queue = mutableListOf(seed)
+                for (item in related) {
+                    val vid = YtExtractor.extractVideoId(item.url) ?: item.url
+                    if (seen.add(vid)) queue.add(item)
+                }
+                if (queue.size > 1) {
+                    currentPlayingList = queue
+                    currentPlayingIndex = 0
+                    val targetTab = if (isMusic) MediaSourceType.YT_MUSIC else MediaSourceType.YOUTUBE
+                    tabCache[targetTab] = queue
+                    if (currentTab == targetTab) {
+                        listAdapter.submit(queue)
+                    }
+                    showTransientStatus(if (isMusic) "Radio Mix • ${queue.size} songs" else "Video Mix • ${queue.size} videos")
+                } else {
+                    isRadioMixActive = false
+                    refreshShuffleLyricsBtnStyles()
+                    showTransientStatus("No similar tracks found")
+                }
+            } catch (_: Exception) {
+                if (isAdded) {
+                    isRadioMixActive = false
+                    refreshShuffleLyricsBtnStyles()
+                    showTransientStatus("Could not load mix")
+                }
+            }
+        }
+    }
+
     private fun populateUpNextMusicQueue(seed: MediaEntry) {
         if (!isAdded || seed.sourceType != MediaSourceType.YT_MUSIC) return
+        if ((isRadioMixActive || isMusicShuffleEnabled) && currentPlayingList.size > 3 && currentPlayingList.any { it.url == seed.url }) {
+            val idx = currentPlayingList.indexOfFirst { it.url == seed.url }
+            if (idx >= 0) currentPlayingIndex = idx
+            if (idx < currentPlayingList.size - 3) return
+        }
         val ctx = requireContext()
         upNextRadioJob?.cancel()
         val seedVid = YtExtractor.extractVideoId(seed.url) ?: seed.url
@@ -3951,6 +4052,17 @@ class MediaHubFragment : Fragment() {
                 val items = YtExtractor.fetchPlaylistItems(requireContext(), pl.browseId, isMusic = tab == MediaSourceType.YT_MUSIC)
                 if (!isAdded || currentTab != tab) return@launch
                 if (items.isNotEmpty()) {
+                    val isLikedPlaylist = pl.browseId == "VLLM" || pl.browseId == "LM" ||
+                        pl.title.equals("Liked Songs", ignoreCase = true)
+                    if (isLikedPlaylist) {
+                        val c = requireContext()
+                        items.forEach { t ->
+                            if (t.url.isNotBlank() && AppConfig.getTrackReaction(c, t.url) == 0) {
+                                AppConfig.setTrackReaction(c, t.url, 1)
+                            }
+                        }
+                        refreshShuffleLyricsBtnStyles()
+                    }
                     listAdapter.submit(items)
                     showTransientStatus(null)
                 } else if (!AppConfig.isGoogleAuthVerified(requireContext())) {
@@ -5641,7 +5753,7 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    private fun playEntry(entry: MediaEntry, forcedSeekMs: Long? = null, actionLabel: String = "Loading", autoPlay: Boolean = true) {
+    private fun playEntry(entry: MediaEntry, forcedSeekMs: Long? = null, actionLabel: String = "Loading", autoPlay: Boolean = true, recordHistory: Boolean = true) {
         val ctx = context ?: return
         val myGen = ++playRequestGen
         activePlayJob?.cancel()
@@ -5655,6 +5767,14 @@ class MediaHubFragment : Fragment() {
                 player.stop()
             } catch (_: Exception) {}
         }
+        val prevEntry = currentPlayingEntry
+        if (recordHistory && prevEntry != null && prevEntry.url != entry.url && prevEntry.sourceType == entry.sourceType) {
+            if (playBackStack.lastOrNull()?.url != prevEntry.url) {
+                playBackStack.add(prevEntry)
+                if (playBackStack.size > 60) playBackStack.removeAt(0)
+            }
+            if (actionLabel != "Next") playForwardStack.clear()
+        }
         currentPlayingEntry = entry
         upNextDismissedForUrl = null
         if (::kinoUpNextCapsule.isInitialized) kinoUpNextCapsule.isVisible = false
@@ -5665,6 +5785,7 @@ class MediaHubFragment : Fragment() {
         lastKinoIsDash = false
         lastKinoProgHeight = 0
         ytAutoRetryCount = 0
+        if (currentPlayingList.none { it.url == entry.url }) isRadioMixActive = false
 
         val srcHint = if (entry.sourceType == MediaSourceType.YT_MUSIC) "JioSaavn 320 kbps" else "HD"
         if (entry.sourceType == MediaSourceType.YT_MUSIC) {
@@ -5721,6 +5842,7 @@ class MediaHubFragment : Fragment() {
                                 updatePlayerPanelVisibility(animate = true)
                                 btnAudioTrack.isVisible = false
                                 btnVersionSwitch.isVisible = false
+            if (::btnVideoRadio.isInitialized) btnVideoRadio.isVisible = !audioOnly
                                 player.trackSelectionParameters = player.trackSelectionParameters
                                     .buildUpon()
                                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
@@ -5808,6 +5930,7 @@ class MediaHubFragment : Fragment() {
         lastKinoIsDash = resolved.isDash
         lastKinoHeaders = resolved.headers
         lastKinoQualityTag = qTag
+        if (::btnVideoRadio.isInitialized) btnVideoRadio.isVisible = false
         lastKinoProgHeight = when {
             resolved.url.contains("=m18") -> 360
             resolved.url.contains("=m22") -> 720
@@ -5817,6 +5940,13 @@ class MediaHubFragment : Fragment() {
 
         currentPlayingUrl = playUrl
         lastAppliedVideoCapH = -1
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+            .build()
+        if (::playerView.isInitialized && playerView.player !== player) {
+            playerView.player = player
+        }
         applyAdaptiveVideoResolutionCap(allowVariantReload = false)
         player.setMediaSource(mediaSource)
         player.prepare()
@@ -5890,7 +6020,16 @@ class MediaHubFragment : Fragment() {
             }
 
             currentPlayingUrl = entry.url
-            if (!audioOnly) applyAdaptiveVideoResolutionCap(allowVariantReload = false)
+            if (!audioOnly) {
+                player.trackSelectionParameters = player.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                    .build()
+                if (::playerView.isInitialized && playerView.player !== player) {
+                    playerView.player = player
+                }
+                applyAdaptiveVideoResolutionCap(allowVariantReload = false)
+            }
             player.setMediaSource(mediaSource, true)
             val resumeMs = when {
                 forcedSeekMs != null -> forcedSeekMs
@@ -5949,6 +6088,19 @@ class MediaHubFragment : Fragment() {
     }
 
     fun swcNext() {
+        val activeSrc = currentPlayingEntry?.sourceType
+        val fwdIdx = if (activeSrc != null) {
+            playForwardStack.indexOfLast { it.sourceType == activeSrc }
+        } else {
+            playForwardStack.lastIndex
+        }
+        if (fwdIdx >= 0) {
+            val nextFromHistory = playForwardStack.removeAt(fwdIdx)
+            val listIdx = currentPlayingList.indexOfFirst { it.url == nextFromHistory.url }
+            if (listIdx >= 0) currentPlayingIndex = listIdx
+            playEntry(nextFromHistory, actionLabel = "Next", recordHistory = true)
+            return
+        }
         if (currentPlayingList.isEmpty()) {
             val fallback = tabCache[MediaSourceType.YT_MUSIC].orEmpty()
             if (fallback.isEmpty()) {
@@ -5959,10 +6111,17 @@ class MediaHubFragment : Fragment() {
             currentPlayingIndex = 0
         } else {
             currentPlayingIndex = if (isMusicShuffleEnabled && currentPlayingList.size > 2) {
-                var nextIdx = currentPlayingIndex
-                repeat(4) {
+                val recentUrls = playBackStack.takeLast(minOf(6, currentPlayingList.size - 2)).map { it.url }.toSet()
+                var nextIdx = -1
+                repeat(12) {
                     val cand = kotlin.random.Random.nextInt(currentPlayingList.size)
-                    if (cand != currentPlayingIndex) nextIdx = cand
+                    if (cand != currentPlayingIndex && currentPlayingList[cand].url !in recentUrls) {
+                        nextIdx = cand
+                        return@repeat
+                    }
+                }
+                if (nextIdx < 0) {
+                    nextIdx = (currentPlayingIndex + 1 + kotlin.random.Random.nextInt(currentPlayingList.size - 1)) % currentPlayingList.size
                 }
                 nextIdx
             } else {
@@ -5992,6 +6151,16 @@ class MediaHubFragment : Fragment() {
             btnMusicDislike.background = if (disliked) AppConfig.roundedBg(ctx, 0xFFEF4444.toInt(), 999) else AppConfig.floatingSurfaceBg(ctx, p, 999)
             btnMusicDislike.setColorFilter(if (disliked) Color.WHITE else p.textPrimary)
         }
+        if (::btnMusicRadio.isInitialized) {
+            btnMusicRadio.background = if (isRadioMixActive) AppConfig.roundedBg(ctx, p.primary, 999) else AppConfig.floatingSurfaceBg(ctx, p, 999)
+            btnMusicRadio.setColorFilter(if (isRadioMixActive) p.onPrimary else p.textPrimary)
+        }
+        if (::btnVideoRadio.isInitialized) {
+            val showVidRadio = currentPlayingEntry?.sourceType == MediaSourceType.YOUTUBE
+            btnVideoRadio.isVisible = showVidRadio
+            btnVideoRadio.background = if (isRadioMixActive) AppConfig.roundedBg(ctx, p.primary, 12) else AppConfig.roundedBg(ctx, 0x88000000.toInt(), 12)
+            btnVideoRadio.setColorFilter(if (isRadioMixActive) p.onPrimary else Color.WHITE)
+        }
     }
 
     private fun fetchAndRenderLyricsForCurrentTrack() {
@@ -6018,7 +6187,14 @@ class MediaHubFragment : Fragment() {
             textSize = AppConfig.sp(ctx, 12f)
         })
         lyricsFetchJob = lifecycleScope.launch {
-            val res = LyricsManager.fetchLyrics(ctx, entry.title, entry.subtitle, entry.url)
+            val playerReadyForEntry = ::player.isInitialized &&
+                player.playbackState == Player.STATE_READY &&
+                currentPlayingUrl == entry.url &&
+                player.duration in 20_000L..1_800_000L
+            val liveDurMs = if (playerReadyForEntry) player.duration else entry.durationMs
+            val durSec = if (liveDurMs in 20_000L..1_800_000L) (liveDurMs / 1000L).toInt() else 0
+            if (playerReadyForEntry) lyricsFetchedRealDurForUrl = entry.url
+            val res = LyricsManager.fetchLyrics(ctx, entry.title, entry.subtitle, entry.url, durSec)
             if (!isAdded || (currentPlayingEntry?.url != entry.url && previewMusicEntry?.url != entry.url)) return@launch
             currentLyricsResult = res
             lastHighlightedLyricIdx = -1
@@ -6065,7 +6241,7 @@ class MediaHubFragment : Fragment() {
         if (res.synced.isEmpty() || !::lyricsPanelBox.isInitialized) return
         var activeIdx = -1
         for (i in res.synced.indices) {
-            if (res.synced[i].timeMs <= posMs + 220L) activeIdx = i else break
+            if (res.synced[i].timeMs <= posMs + 120L) activeIdx = i else break
         }
         if (activeIdx == lastHighlightedLyricIdx || activeIdx < 0) return
         val ctx = context ?: return
@@ -6494,6 +6670,25 @@ class MediaHubFragment : Fragment() {
     }
 
     fun swcPrev() {
+        val activeSrc = currentPlayingEntry?.sourceType
+        val backIdx = if (activeSrc != null) {
+            playBackStack.indexOfLast { it.sourceType == activeSrc }
+        } else {
+            playBackStack.lastIndex
+        }
+        if (backIdx >= 0) {
+            currentPlayingEntry?.let { cur ->
+                if (playForwardStack.lastOrNull()?.url != cur.url) {
+                    playForwardStack.add(cur)
+                    if (playForwardStack.size > 60) playForwardStack.removeAt(0)
+                }
+            }
+            val prev = playBackStack.removeAt(backIdx)
+            val listIdx = currentPlayingList.indexOfFirst { it.url == prev.url }
+            if (listIdx >= 0) currentPlayingIndex = listIdx
+            playEntry(prev, actionLabel = "Prev", recordHistory = false)
+            return
+        }
         if (currentPlayingList.isEmpty()) {
             val fallback = tabCache[MediaSourceType.YT_MUSIC].orEmpty()
             if (fallback.isEmpty()) {
@@ -6505,7 +6700,7 @@ class MediaHubFragment : Fragment() {
         } else {
             currentPlayingIndex = if (currentPlayingIndex <= 0) currentPlayingList.lastIndex else currentPlayingIndex - 1
         }
-        playEntry(currentPlayingList[currentPlayingIndex], actionLabel = "Prev")
+        playEntry(currentPlayingList[currentPlayingIndex], actionLabel = "Prev", recordHistory = false)
     }
 
     private fun saveCurrentResume() {

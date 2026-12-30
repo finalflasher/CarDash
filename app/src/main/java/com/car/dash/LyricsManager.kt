@@ -9,6 +9,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
 import java.security.MessageDigest
+import kotlin.math.abs
 
 data class LyricLine(val timeMs: Long, val text: String)
 
@@ -19,11 +20,11 @@ data class LyricsResult(
 )
 
 /**
- * Universal Multi-Source Synced Lyrics Engine:
- * 1. Persistent disk cache (filesDir/vektor_lyrics_cache)
- * 2. LRCLIB exact & smart fuzzy search (synced LRC + plain — massive Bollywood, Punjabi & global DB)
- * 3. YouTube TimedText captions (exact videoId fallback for Hindi/English songs)
- * 4. Lyrics.ovh REST fallback
+ * Strict Scored Multi-Source Synced Lyrics Engine:
+ * 1. Persistent v2 disk cache (filesDir/vektor_lyrics_cache_v2) — ignores stale unverified cache
+ * 2. LRCLIB exact get + smart search with strict Title + Artist + Duration scoring
+ * 3. YouTube TimedText captions (exact videoId fallback when video duration matches)
+ * 4. Lyrics.ovh & Lyrist fallbacks (artist-verified only — never random title-only mismatches)
  */
 object LyricsManager {
     private val NOISE_REGEX = Regex(
@@ -36,12 +37,31 @@ object LyricsManager {
         RegexOption.IGNORE_CASE
     )
     private val LRC_LINE_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]""")
+    private val STOP_WORDS = setOf(
+        "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or", "by", "from", "with",
+        "feat", "ft", "song", "official", "video", "audio", "lyrical", "lyrics", "full", "hd", "4k",
+        "music", "version", "original", "prod", "topic", "vevo"
+    )
 
     private fun cacheFile(ctx: Context, key: String): File {
-        val dir = File(ctx.filesDir, "vektor_lyrics_cache").apply { mkdirs() }
+        val dir = File(ctx.filesDir, "vektor_lyrics_cache_v2").apply { mkdirs() }
         val md = MessageDigest.getInstance("SHA-1").digest(key.toByteArray(Charsets.UTF_8))
         val hex = md.joinToString("") { "%02x".format(it) }
         return File(dir, "$hex.json")
+    }
+
+    private fun normalizeText(s: String): String {
+        return s.lowercase()
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private fun tokensOf(s: String): Set<String> {
+        return normalizeText(s)
+            .split(" ")
+            .filter { it.length >= 2 && it !in STOP_WORDS }
+            .toSet()
     }
 
     private fun cleanTitleAndArtist(rawTitle: String, rawArtist: String): Pair<String, String> {
@@ -51,27 +71,119 @@ object LyricsManager {
             .replace(Regex("""\s*-\s*(full\s*video|official|lyrical|audio|song).*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+"""), " ")
             .trim()
-        var a = rawArtist
+        val firstArtistSeg = rawArtist.split("•", "|").firstOrNull { seg ->
+            val tSeg = seg.trim()
+            tSeg.isNotBlank() && !tSeg.matches(Regex("""^\d{1,2}:\d{2}$""")) && !tSeg.contains("views", ignoreCase = true)
+        } ?: rawArtist
+        var a = firstArtistSeg
+            .replace(Regex("""\b\d{1,2}:\d{2}\b"""), "")
             .replace(LABEL_REGEX, "")
             .replace("•", " ")
-            .replace(Regex("""\b(song|video|views|ago|music)\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\b(song|video|views|ago|music|plays|likes|subscribers)\b""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\d+[KMBkmb]?\s*"""), "")
             .replace(Regex("""\s+"""), " ")
-            .trim(' ', '-', ',', '•', '|')
+            .trim(' ', '-', ',', '•', '|', ':')
 
         // Handle "Artist - Song" or "Song - Artist" format in title
         if (t.contains(" - ")) {
             val parts = t.split(" - ", limit = 2).map { it.trim() }
             if (parts[0].isNotBlank() && parts[1].isNotBlank()) {
                 if (a.isBlank()) {
-                    t = parts[0]
-                    a = parts[1]
+                    t = parts[1]
+                    a = parts[0]
                 } else {
-                    t = parts[0]
+                    val aLow = a.lowercase()
+                    if (aLow.contains(parts[0].lowercase()) || parts[0].lowercase().contains(aLow)) {
+                        t = parts[1]
+                    } else {
+                        t = parts[0]
+                    }
                 }
             }
         }
         return t.trim() to a.trim()
+    }
+
+    /**
+     * Scores an LRCLIB JSON candidate against the real playing track.
+     * Returns -1 to hard-reject mismatches (wrong song, wrong artist, or wrong duration edit).
+     */
+    private fun scoreLrcLibCandidate(
+        targetTitle: String,
+        targetArtist: String,
+        targetDurSec: Int,
+        jo: JSONObject,
+        requireStrictDurationForSync: Boolean = true
+    ): Int {
+        val candTitleRaw = jo.optString("trackName").ifBlank { jo.optString("name") }.trim()
+        val candArtistRaw = jo.optString("artistName").trim()
+        if (candTitleRaw.isBlank()) return -1
+
+        val nTargetT = normalizeText(targetTitle)
+        val nCandT = normalizeText(candTitleRaw)
+        val tTokTarget = tokensOf(targetTitle)
+        val tTokCand = tokensOf(candTitleRaw)
+
+        var score = 0
+        if (nTargetT.isNotBlank() && nTargetT == nCandT) {
+            score += 60
+        } else if (tTokTarget.isNotEmpty() && tTokCand.isNotEmpty()) {
+            val common = tTokTarget.intersect(tTokCand).size
+            val recall = common.toDouble() / tTokTarget.size.toDouble()
+            val precision = common.toDouble() / tTokCand.size.toDouble()
+            if (recall < 0.60 || common == 0) return -1
+            if (precision < 0.45 && common < 2) return -1
+            score += ((recall * 30.0) + (precision * 20.0)).toInt()
+        } else {
+            return -1
+        }
+
+        // Artist verification (prevents matching completely different songs with the same short title)
+        val aTokTarget = tokensOf(targetArtist)
+        val aTokCand = tokensOf(candArtistRaw)
+        if (aTokTarget.isNotEmpty()) {
+            val nTargetA = normalizeText(targetArtist)
+            val nCandA = normalizeText(candArtistRaw)
+            val commonA = aTokTarget.intersect(aTokCand).size
+            when {
+                nCandA.isNotBlank() && (nCandA == nTargetA || nCandA.contains(nTargetA) || nTargetA.contains(nCandA)) -> score += 35
+                commonA >= 1 -> score += 25 + minOf(10, (commonA - 1) * 5)
+                else -> {
+                    // Reject wrong artist unless exact multi-word title match with exact duration
+                    if (tTokTarget.size < 2 || nTargetT != nCandT) return -1
+                    score -= 30
+                }
+            }
+        }
+
+        // Duration verification (prevents drifted vocals from remix / radio edit / video-intro mismatches)
+        val candDurSec = jo.optDouble("duration", 0.0).toInt()
+        val hasSynced = jo.optString("syncedLyrics").isNotBlank()
+        if (targetDurSec > 20 && candDurSec > 20) {
+            val diff = abs(candDurSec - targetDurSec)
+            when {
+                diff <= 3 -> score += 25
+                diff <= 8 -> score += 16
+                diff <= 15 -> score += 6
+                diff <= 25 -> score -= 12
+                else -> {
+                    // Reject synced lyrics that are >25s off from playing audio
+                    if (hasSynced && requireStrictDurationForSync) return -1
+                    score -= 35
+                }
+            }
+        }
+
+        // Reject slowed/reverb/lofi/remix/karaoke/live/instrumental edits unless the playing song itself is one
+        val editTagRegex = Regex("""\b(slowed|reverb|lofi|lo-fi|remix|karaoke|instrumental|8d|sped\s*up|nightcore|acoustic|live|unplugged)\b""", RegexOption.IGNORE_CASE)
+        val targetHasEdit = editTagRegex.containsMatchIn(targetTitle)
+        val candHasEdit = editTagRegex.containsMatchIn(candTitleRaw) || editTagRegex.containsMatchIn(jo.optString("albumName"))
+        if (candHasEdit && !targetHasEdit) {
+            score -= 55
+        }
+
+        if (hasSynced) score += 12
+        return score
     }
 
     fun parseLrc(lrc: String): List<LyricLine> {
@@ -189,81 +301,79 @@ object LyricsManager {
         ctx: Context,
         rawTitle: String,
         rawArtist: String,
-        videoUrl: String = ""
+        videoUrl: String = "",
+        durationSec: Int = 0
     ): LyricsResult? = withContext(Dispatchers.IO) {
         val (title, artist) = cleanTitleAndArtist(rawTitle, rawArtist)
         if (title.isBlank()) return@withContext null
 
-        val key = "${title.lowercase()}|${artist.lowercase()}"
+        val durBucket = if (durationSec > 20) (durationSec / 10) * 10 else 0
+        val key = "${normalizeText(title)}|${normalizeText(artist)}|$durBucket"
         val cFile = cacheFile(ctx, key)
         readCache(cFile)?.let { return@withContext it }
 
         val encT = URLEncoder.encode(title, "UTF-8")
         val encA = URLEncoder.encode(artist, "UTF-8")
-        var bestPlain: LyricsResult? = null
 
-        // Stage 1: LRCLIB Exact Get (return immediately ONLY if vocal-synced LRC is present)
-        if (artist.isNotBlank()) {
-            fetchUrlText("https://lrclib.net/api/get?track_name=$encT&artist_name=$encA")?.let { body ->
-                try {
-                    parseLrcLibItem(JSONObject(body))?.let { res ->
-                        if (res.synced.isNotEmpty()) {
-                            writeCache(cFile, res)
-                            return@withContext res
-                        }
-                        if (bestPlain == null) bestPlain = res
-                    }
-                } catch (_: Exception) {}
+        var bestScore = -1
+        var bestResult: LyricsResult? = null
+
+        fun consider(jo: JSONObject) {
+            val sc = scoreLrcLibCandidate(title, artist, durationSec, jo)
+            if (sc < 62) return
+            val parsed = parseLrcLibItem(jo) ?: return
+            if (sc > bestScore) {
+                bestScore = sc
+                bestResult = parsed
             }
         }
 
-        // Stage 2: LRCLIB Smart Search — scan all queries for vocal-synced LRC FIRST
+        // Stage 1: LRCLIB Exact Get (verified via scoreLrcLibCandidate)
+        if (artist.isNotBlank()) {
+            val durParam = if (durationSec > 20) "&duration=$durationSec" else ""
+            fetchUrlText("https://lrclib.net/api/get?track_name=$encT&artist_name=$encA$durParam")?.let { body ->
+                try {
+                    consider(JSONObject(body))
+                } catch (_: Exception) {}
+            }
+            if (bestScore >= 100 && bestResult?.synced?.isNotEmpty() == true) {
+                writeCache(cFile, bestResult!!)
+                return@withContext bestResult
+            }
+        }
+
+        // Stage 2: LRCLIB Smart Search — collect and score ALL candidates (never blindly pick first!)
         val queries = buildList {
             if (artist.isNotBlank()) add("$title $artist")
             add(title)
-            val shortTitle = title.split(" ").take(4).joinToString(" ")
-            if (shortTitle != title && shortTitle.length >= 4) add(shortTitle)
-        }
+            val coreTitle = title
+                .replace(Regex("""\b(full|video|audio|song|lyrical|lyrics|hd|4k|official|remix|slowed|reverb|cover|unplugged|lofi|female|male|version)\b""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (coreTitle.length >= 3 && coreTitle.lowercase() != title.lowercase()) {
+                if (artist.isNotBlank()) add("$coreTitle $artist") else add(coreTitle)
+            }
+        }.distinct()
+
         for (q in queries) {
             val encQ = URLEncoder.encode(q, "UTF-8")
             val body = fetchUrlText("https://lrclib.net/api/search?q=$encQ") ?: continue
             try {
                 val arr = JSONArray(body)
-                for (i in 0 until minOf(arr.length(), 8)) {
+                for (i in 0 until minOf(arr.length(), 15)) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val parsed = parseLrcLibItem(item) ?: continue
-                    if (parsed.synced.isNotEmpty()) {
-                        writeCache(cFile, parsed)
-                        return@withContext parsed
-                    }
-                    if (bestPlain == null) bestPlain = parsed
+                    consider(item)
                 }
             } catch (_: Exception) {}
+            if (bestScore >= 110 && bestResult?.synced?.isNotEmpty() == true) break
         }
 
-        // Stage 3: Aggressive Bollywood/YouTube stripped title search on LRCLIB for vocal-synced LRC
-        val coreTitle = title
-            .replace(Regex("""\b(full|video|audio|song|lyrical|lyrics|hd|4k|official|remix|slowed|reverb|cover|unplugged|lofi|female|male|version)\b""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        if (coreTitle.length >= 3 && coreTitle.lowercase() != title.lowercase()) {
-            val encCore = URLEncoder.encode(coreTitle, "UTF-8")
-            fetchUrlText("https://lrclib.net/api/search?q=$encCore")?.let { body ->
-                try {
-                    val arr = JSONArray(body)
-                    for (i in 0 until minOf(arr.length(), 6)) {
-                        val parsed = parseLrcLibItem(arr.optJSONObject(i) ?: continue) ?: continue
-                        if (parsed.synced.isNotEmpty()) {
-                            writeCache(cFile, parsed)
-                            return@withContext parsed
-                        }
-                        if (bestPlain == null) bestPlain = parsed
-                    }
-                } catch (_: Exception) {}
-            }
+        bestResult?.let {
+            writeCache(cFile, it)
+            return@withContext it
         }
 
-        // Stage 4: YouTube TimedText captions (vocal-timed fallback when videoId present)
+        // Stage 3: YouTube TimedText captions (exact videoId fallback)
         val vid = YtExtractor.extractVideoId(videoUrl).orEmpty()
         if (vid.isNotBlank()) {
             fetchYouTubeTimedText(vid)?.let { res ->
@@ -272,13 +382,7 @@ object LyricsManager {
             }
         }
 
-        // If we already found clean plain lyrics from LRCLIB, return now
-        bestPlain?.let {
-            writeCache(cFile, it)
-            return@withContext it
-        }
-
-        // Stage 5: Lyrics.ovh fallback
+        // Stage 4: Lyrics.ovh fallback (requires artist so we don't grab a random song)
         if (artist.isNotBlank()) {
             val aPath = URLEncoder.encode(artist, "UTF-8").replace("+", "%20")
             val tPath = URLEncoder.encode(title, "UTF-8").replace("+", "%20")
@@ -294,15 +398,17 @@ object LyricsManager {
             }
         }
 
-        // Stage 6: Lyrist (Genius + Musixmatch JSON proxy — great coverage for Bollywood/Punjabi/Indie)
-        val lyristQueries = buildList {
-            if (artist.isNotBlank()) add("${URLEncoder.encode(title, "UTF-8").replace("+", "%20")}/${URLEncoder.encode(artist, "UTF-8").replace("+", "%20")}")
-            add(URLEncoder.encode(title, "UTF-8").replace("+", "%20"))
-        }
-        for (lq in lyristQueries) {
+        // Stage 5: Lyrist fallback (artist + title only — NO risky title-only lookups)
+        if (artist.isNotBlank()) {
+            val lq = "${URLEncoder.encode(title, "UTF-8").replace("+", "%20")}/${URLEncoder.encode(artist, "UTF-8").replace("+", "%20")}"
             fetchUrlText("https://lyrist.vercel.app/api/$lq")?.let { body ->
                 try {
-                    val lyr = JSONObject(body).optString("lyrics").trim()
+                    val jo = JSONObject(body)
+                    val retTitle = jo.optString("title")
+                    if (retTitle.isNotBlank() && tokensOf(retTitle).intersect(tokensOf(title)).isEmpty()) {
+                        return@let
+                    }
+                    val lyr = jo.optString("lyrics").trim()
                     if (lyr.length >= 40) {
                         val res = LyricsResult(emptyList(), lyr, "Lyrist")
                         writeCache(cFile, res)

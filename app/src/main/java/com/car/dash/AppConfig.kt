@@ -485,8 +485,24 @@ object AppConfig {
     fun isTrafficDelayPillEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean("traffic_delay_pill_enabled", false)
     fun setTrafficDelayPillEnabled(ctx: Context, enabled: Boolean) = prefs(ctx).edit().putBoolean("traffic_delay_pill_enabled", enabled).apply()
     // Song Like / Dislike memory (1 = liked, -1 = disliked, 0 = neutral)
-    fun getTrackReaction(ctx: Context, key: String): Int = if (key.isBlank()) 0 else prefs(ctx).getInt("track_react_${key.hashCode()}", 0)
-    fun setTrackReaction(ctx: Context, key: String, valInt: Int) { if (key.isNotBlank()) prefs(ctx).edit().putInt("track_react_${key.hashCode()}", valInt).apply() }
+    private val ytVidIdRegex = Regex("(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})")
+    private fun normTrackReactKey(key: String): String =
+        ytVidIdRegex.find(key)?.groupValues?.get(1) ?: key.trim()
+    fun getTrackReaction(ctx: Context, key: String): Int {
+        if (key.isBlank()) return 0
+        val nk = normTrackReactKey(key)
+        val p = prefs(ctx)
+        val v = p.getInt("track_react_${nk.hashCode()}", 0)
+        return if (v != 0) v else p.getInt("track_react_${key.hashCode()}", 0)
+    }
+    fun setTrackReaction(ctx: Context, key: String, valInt: Int) {
+        if (key.isBlank()) return
+        val nk = normTrackReactKey(key)
+        prefs(ctx).edit()
+            .putInt("track_react_${nk.hashCode()}", valInt)
+            .putInt("track_react_${key.hashCode()}", valInt)
+            .apply()
+    }
 
     fun getVoiceGuidanceMode(ctx: Context): VoiceGuidanceMode {
         val raw = prefs(ctx).getInt("voice_guidance_mode", -1)

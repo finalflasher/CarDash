@@ -66,6 +66,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
     @Volatile var isUserExploring: Boolean = false
         private set
     private var isOverviewMode: Boolean = false
+    private var isNavigatingMode: Boolean = false
     private var autoRecenterBlocked: Boolean = false
     private val autoRecenterRunnable = Runnable {
         if (!isOverviewMode && !autoRecenterBlocked && isUserExploring) {
@@ -687,7 +688,20 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         if (visibility == VISIBLE) invalidate()
     }
 
+    fun setNavigatingMode(active: Boolean) {
+        if (isNavigatingMode != active) {
+            isNavigatingMode = active
+            if (visibility == VISIBLE) invalidate()
+        }
+    }
+
+    fun updateNextTurnPoint(nextTurn: Pair<Double, Double>?) {
+        nextTurnPoint = nextTurn
+        if (visibility == VISIBLE) invalidate()
+    }
+
     fun clearRoute() {
+        isNavigatingMode = false
         routePoints = emptyList()
         trafficRouteSegments = emptyList()
         altRoutePolylines = emptyList()
@@ -1440,18 +1454,70 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         val pts = routePoints
         val tSegs = trafficRouteSegments
         if (pts.size >= 2) {
+            // Google Maps-style live route trimming: while navigating (non-overview), start route ribbon at car's snapped GPS point
+            var trimStartIdx = 0
+            var snapLat = pts[0].first
+            var snapLon = pts[0].second
+            var hasSnapTrim = false
+            if (isNavigatingMode && !isOverviewMode) {
+                val mPerDegLat = 111_132.92
+                val mPerDegLon = 111_412.84 * kotlin.math.cos(Math.toRadians(dispLat))
+                var bestD = Double.MAX_VALUE
+                var bestSeg = 0
+                var bestLat = dispLat
+                var bestLon = dispLon
+                for (i in 0 until pts.size - 1) {
+                    val ax = (pts[i].second - dispLon) * mPerDegLon
+                    val ay = (pts[i].first - dispLat) * mPerDegLat
+                    val bx = (pts[i + 1].second - dispLon) * mPerDegLon
+                    val by = (pts[i + 1].first - dispLat) * mPerDegLat
+                    val dx = bx - ax
+                    val dy = by - ay
+                    val lenSq = dx * dx + dy * dy
+                    val t = if (lenSq > 1e-6) (-(ax * dx + ay * dy) / lenSq).coerceIn(0.0, 1.0) else 0.0
+                    val px = ax + t * dx
+                    val py = ay + t * dy
+                    val d = kotlin.math.sqrt(px * px + py * py)
+                    if (d < bestD) {
+                        bestD = d
+                        bestSeg = i
+                        bestLat = pts[i].first + t * (pts[i + 1].first - pts[i].first)
+                        bestLon = pts[i].second + t * (pts[i + 1].second - pts[i].second)
+                    }
+                }
+                if (bestD <= 75.0) {
+                    trimStartIdx = bestSeg + 1
+                    snapLat = bestLat
+                    snapLon = bestLon
+                    hasSnapTrim = true
+                }
+            }
+
             // Fixed semantic navigation route color (never altered by media monotone accent)
             val navRouteBlue = if (isDark) 0xFF2589FF.toInt() else 0xFF0066CC.toInt()
             routePath.reset()
             var lastRx = 0f; var lastRy = 0f
-            for (k in pts.indices) {
-                projectFast(pts[k].first, pts[k].second)
-                if (k == 0) {
-                    routePath.moveTo(projX, projY)
-                    lastRx = projX; lastRy = projY
-                } else if (k == pts.lastIndex || abs(projX - lastRx) + abs(projY - lastRy) >= 1.5f) {
-                    routePath.lineTo(projX, projY)
-                    lastRx = projX; lastRy = projY
+            if (hasSnapTrim) {
+                projectFast(snapLat, snapLon)
+                routePath.moveTo(projX, projY)
+                lastRx = projX; lastRy = projY
+                for (k in trimStartIdx until pts.size) {
+                    projectFast(pts[k].first, pts[k].second)
+                    if (k == pts.lastIndex || abs(projX - lastRx) + abs(projY - lastRy) >= 1.5f) {
+                        routePath.lineTo(projX, projY)
+                        lastRx = projX; lastRy = projY
+                    }
+                }
+            } else {
+                for (k in pts.indices) {
+                    projectFast(pts[k].first, pts[k].second)
+                    if (k == 0) {
+                        routePath.moveTo(projX, projY)
+                        lastRx = projX; lastRy = projY
+                    } else if (k == pts.lastIndex || abs(projX - lastRx) + abs(projY - lastRy) >= 1.5f) {
+                        routePath.lineTo(projX, projY)
+                        lastRx = projX; lastRy = projY
+                    }
                 }
             }
             roadBasePaint.strokeWidth = 22f * dp1
@@ -1461,16 +1527,33 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             if (isTrafficVisible && tSegs.isNotEmpty()) {
                 // Semantic live traffic segments: Nav Blue (smooth), Amber (slow), Red (jam)
                 roadGlowPaint.strokeWidth = 12.5f * dp1
+                var runningVertIdx = 0
                 for ((segPts, segColor) in tSegs) {
-                    if (segPts.size < 2) continue
-                    roadPath.reset()
-                    for (k in segPts.indices) {
-                        projectFast(segPts[k].first, segPts[k].second)
-                        if (k == 0) roadPath.moveTo(projX, projY) else roadPath.lineTo(projX, projY)
+                    val segLen = (segPts.size - 1).coerceAtLeast(0)
+                    val segEndIdx = runningVertIdx + segLen
+                    if (segPts.size >= 2 && (!hasSnapTrim || segEndIdx >= trimStartIdx)) {
+                        val localStart = if (hasSnapTrim && runningVertIdx < trimStartIdx) {
+                            (trimStartIdx - runningVertIdx).coerceIn(0, segPts.lastIndex)
+                        } else 0
+                        roadPath.reset()
+                        if (hasSnapTrim && runningVertIdx < trimStartIdx) {
+                            projectFast(snapLat, snapLon)
+                            roadPath.moveTo(projX, projY)
+                            for (k in localStart until segPts.size) {
+                                projectFast(segPts[k].first, segPts[k].second)
+                                roadPath.lineTo(projX, projY)
+                            }
+                        } else {
+                            for (k in segPts.indices) {
+                                projectFast(segPts[k].first, segPts[k].second)
+                                if (k == 0) roadPath.moveTo(projX, projY) else roadPath.lineTo(projX, projY)
+                            }
+                        }
+                        val isDefaultBlue = (segColor and 0xFFFFFF) == 0x1A73E8 || (segColor and 0xFFFFFF) == 0x0A84FF
+                        roadGlowPaint.color = if (isDefaultBlue) navRouteBlue else segColor
+                        canvas.drawPath(roadPath, roadGlowPaint)
                     }
-                    val isDefaultBlue = (segColor and 0xFFFFFF) == 0x1A73E8 || (segColor and 0xFFFFFF) == 0x0A84FF
-                    roadGlowPaint.color = if (isDefaultBlue) navRouteBlue else segColor
-                    canvas.drawPath(roadPath, roadGlowPaint)
+                    runningVertIdx = segEndIdx
                 }
             } else {
                 roadGlowPaint.strokeWidth = 12.5f * dp1

@@ -729,6 +729,16 @@ object VektorIcons {
                     canvas.drawLine(12f, 12f, 12f, 20.8f, strokePaint)
                 }
 
+                R.drawable.ic_radio -> {
+                    // Center broadcast dot + symmetric radio waves (Mix / Radio)
+                    fillPaint.color = fgColor
+                    canvas.drawCircle(12f, 12f, 2.0f, fillPaint)
+                    canvas.drawArc(RectF(7.2f, 7.2f, 16.8f, 16.8f), 135f, 90f, false, strokePaint)
+                    canvas.drawArc(RectF(7.2f, 7.2f, 16.8f, 16.8f), -45f, 90f, false, strokePaint)
+                    canvas.drawArc(RectF(3.2f, 3.2f, 20.8f, 20.8f), 135f, 90f, false, strokePaint)
+                    canvas.drawArc(RectF(3.2f, 3.2f, 20.8f, 20.8f), -45f, 90f, false, strokePaint)
+                }
+
                 else -> {
                     drawCircleShape(12f, 12f, 6f)
                 }

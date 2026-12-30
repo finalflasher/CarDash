@@ -324,6 +324,10 @@ class OsmMapFragment : Fragment(), LocationListener {
     private var activeStepIdx = 0
     private var lastSpokenKey = ""
     private var lastRerouteMs = 0L
+    private var routeBuiltOriginLat: Double = Double.NaN
+    private var routeBuiltOriginLon: Double = Double.NaN
+    private var lastPreviewAutoRefreshMs: Long = 0L
+    private var routePreviewJob: Job? = null
 
     // Live Road Speed Limit (OSM Overpass maxspeed + MoRTH India road-class fallback)
     @Volatile private var detectedRoadLimitKmh: Int = 60
@@ -370,6 +374,9 @@ class OsmMapFragment : Fragment(), LocationListener {
     @Volatile private var currentLon: Double = 77.4290
     @Volatile private var currentBearing: Float = 0f
     @Volatile private var currentSpeedKmh: Int = 0
+    private var speedAnchorLat: Double = Double.NaN
+    private var speedAnchorLon: Double = Double.NaN
+    private var speedAnchorMs: Long = 0L
     @Volatile private var bearingAnchorLat: Double = Double.NaN
     @Volatile private var bearingAnchorLon: Double = Double.NaN
     @Volatile private var currentLocSource: String = "GPS Locking..."
@@ -673,9 +680,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         speedText = TextView(ctx).apply {
             text = "0"
+            gravity = Gravity.CENTER
+            includeFontPadding = false
             VektorTokens.applyTabularDigits(this)
         }
-        unitText = TextView(ctx).apply { text = "km/h" }
+        unitText = TextView(ctx).apply {
+            text = "km/h"
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+        }
         gpsStatusDot = View(ctx).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -1805,8 +1818,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         val p = AppConfig.getPalette(ctx)
         val activeLimit = getActiveSpeedLimitKmh(ctx)
 
-        // Show speedometer only when moving (non-zero >= 2 km/h); show speed limit only when driving >= 15 km/h
-        val showSpeedo = speedKmh >= 2
+        // Show speedometer only when moving (>= 5 km/h to prevent parked GPS drift); show speed limit only when driving >= 15 km/h
+        val showSpeedo = speedKmh >= 5
         if (speedCard.isVisible != showSpeedo) speedCard.isVisible = showSpeedo
 
         val showLimit = activeLimit > 0 && speedKmh >= 15
@@ -3557,8 +3570,8 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
     }
 
-    private fun previewRouteToPoint(destPt: MapPt, destName: String, destSubtitle: String, autoResumeNav: Boolean = false) {
-        if (!autoResumeNav) {
+    private fun previewRouteToPoint(destPt: MapPt, destName: String, destSubtitle: String, autoResumeNav: Boolean = false, silentOriginRefresh: Boolean = false) {
+        if (!autoResumeNav && !silentOriginRefresh) {
             previewCard.isVisible = true
         syncRightRailOverlayVisibility()
             updateOriginPillUi()
@@ -3570,8 +3583,9 @@ class OsmMapFragment : Fragment(), LocationListener {
             btnStartNav.isEnabled = false
         }
 
-        lifecycleScope.launch {
-            val origin = customOriginPt ?: MapPt(currentLat, currentLon)
+        routePreviewJob?.cancel()
+        routePreviewJob = lifecycleScope.launch {
+            val origin = if (autoResumeNav && isNavigating) MapPt(currentLat, currentLon) else (customOriginPt ?: MapPt(currentLat, currentLon))
             val waypoints = activeStops.map { it.point }
             val useGoogleRoutes = isAdded && AppConfig.getNavApiProvider(requireContext()) == "google" && AppConfig.getGoogleMapsApiKey(requireContext()).isNotBlank()
             val googleRoutes = if (useGoogleRoutes) fetchGoogleRoutesWithSteps(origin, waypoints, destPt, destName, destSubtitle) else emptyList()
@@ -3582,6 +3596,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 previewRoutes = routes
                 selectedRouteIndex = 0
                 pendingRoute = routes[0]
+                routeBuiltOriginLat = origin.latitude
+                routeBuiltOriginLon = origin.longitude
+                lastPreviewAutoRefreshMs = System.currentTimeMillis()
 
                 if (autoResumeNav && isNavigating) {
                     renderActiveRouteOnMap()
@@ -3596,11 +3613,13 @@ class OsmMapFragment : Fragment(), LocationListener {
                     previewCard.isVisible = true
         syncRightRailOverlayVisibility()
                     selectPreviewRoute(0)
-                    val allPts = routes.flatMap { it.points } + origin + destPt
-                    val b = computeBounds(allPts)
-                    previewCard.postDelayed({
-                        dispatchDynamicRouteOverview(b, destPt)
-                    }, 95L)
+                    if (!silentOriginRefresh) {
+                        val allPts = routes.flatMap { it.points } + origin + destPt
+                        val b = computeBounds(allPts)
+                        previewCard.postDelayed({
+                            dispatchDynamicRouteOverview(b, destPt)
+                        }, 95L)
+                    }
                 }
             } else {
                 val directKm = haversineKm(origin.latitude, origin.longitude, destPt.latitude, destPt.longitude)
@@ -4106,7 +4125,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         addStopPanel.isVisible = false
         updateViaStopBar()
 
+        liteNavView?.setNavigatingMode(customOriginPt == null)
         renderActiveRouteOnMap()
+        if (customOriginPt == null && route.points.isNotEmpty()) {
+            val startGapM = haversineKm(currentLat, currentLon, route.points[0].latitude, route.points[0].longitude) * 1000.0
+            if (startGapM > 60.0) {
+                lastRerouteMs = System.currentTimeMillis()
+                previewRouteToPoint(route.destPoint, route.destName, route.destSubtitle, autoResumeNav = true)
+            }
+        }
 
         activeCamPresetIdx = 0
         liteNavView?.setCameraPreset(0)
@@ -4493,6 +4520,50 @@ class OsmMapFragment : Fragment(), LocationListener {
         webMapView?.evaluateJavascript("window.clearTrafficRoute && window.clearTrafficRoute(); window.resumeChaseCamera && window.resumeChaseCamera($rz, $rp, $currentLat, $currentLon, $currentBearing);", null)
     }
 
+    private fun distanceToPolylineMeters(cur: MapPt, pts: List<MapPt>): Double {
+        if (pts.isEmpty()) return 0.0
+        if (pts.size == 1) return haversineKm(cur.latitude, cur.longitude, pts[0].latitude, pts[0].longitude) * 1000.0
+        val latRad = Math.toRadians(cur.latitude)
+        val mPerDegLat = 111_132.92
+        val mPerDegLon = 111_412.84 * kotlin.math.cos(latRad)
+        var best = Double.MAX_VALUE
+        for (i in 0 until pts.size - 1) {
+            val a = pts[i]
+            val b = pts[i + 1]
+            val ax = (a.longitude - cur.longitude) * mPerDegLon
+            val ay = (a.latitude - cur.latitude) * mPerDegLat
+            val bx = (b.longitude - cur.longitude) * mPerDegLon
+            val by = (b.latitude - cur.latitude) * mPerDegLat
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            val t = if (lenSq > 1e-6) (-(ax * dx + ay * dy) / lenSq).coerceIn(0.0, 1.0) else 0.0
+            val px = ax + t * dx
+            val py = ay + t * dy
+            val d = kotlin.math.sqrt(px * px + py * py)
+            if (d < best) best = d
+        }
+        return best
+    }
+
+    private fun remainingPolylineKm(cur: MapPt, pts: List<MapPt>): Double {
+        if (pts.size < 2) return 0.0
+        var bestIdx = 0
+        var bestD = Double.MAX_VALUE
+        for (i in pts.indices) {
+            val d = haversineKm(cur.latitude, cur.longitude, pts[i].latitude, pts[i].longitude)
+            if (d < bestD) {
+                bestD = d
+                bestIdx = i
+            }
+        }
+        var total = bestD
+        for (i in bestIdx until pts.size - 1) {
+            total += haversineKm(pts[i].latitude, pts[i].longitude, pts[i + 1].latitude, pts[i + 1].longitude)
+        }
+        return total
+    }
+
     private fun updateTurnByTurnProgress(curPt: MapPt) {
         val route = pendingRoute ?: return
         if (customOriginPt != null) {
@@ -4544,11 +4615,15 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         val now = System.currentTimeMillis()
-        if (route.points.size >= 2 && now - lastRerouteMs > 12_000L) {
-            val minOffRouteM = route.points.minOf { pt ->
-                haversineKm(curPt.latitude, curPt.longitude, pt.latitude, pt.longitude) * 1000.0
-            }
-            if (minOffRouteM > 65.0) {
+        if (route.points.size >= 2 && now - lastRerouteMs > 5_000L) {
+            val minOffRouteM = distanceToPolylineMeters(curPt, route.points)
+            val offRouteThresholdM = if (lastGpsAccuracyM > 20f) 70.0 else 45.0
+            val driftedFromStartM = if (!routeBuiltOriginLat.isNaN() && !routeBuiltOriginLon.isNaN()) {
+                haversineKm(routeBuiltOriginLat, routeBuiltOriginLon, curPt.latitude, curPt.longitude) * 1000.0
+            } else 0.0
+            val needsReroute = (minOffRouteM > offRouteThresholdM) ||
+                (now - lastRerouteMs > 10_000L && activeStepIdx == 0 && driftedFromStartM > 100.0 && minOffRouteM > 25.0)
+            if (needsReroute) {
                 lastRerouteMs = now
                 navBannerText.text = "Rerouting..."
                 speakAlert("Rerouting")
@@ -4558,6 +4633,7 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
 
         if (route.steps.isNotEmpty()) {
+            val prevStepIdx = activeStepIdx
             while (activeStepIdx < route.steps.lastIndex) {
                 val dStepM = haversineKm(
                     curPt.latitude, curPt.longitude,
@@ -4566,12 +4642,15 @@ class OsmMapFragment : Fragment(), LocationListener {
                 if (dStepM < 35.0) activeStepIdx++ else break
             }
             val nextStep = route.steps[activeStepIdx]
+            if (activeStepIdx != prevStepIdx) {
+                liteNavView?.updateNextTurnPoint(nextStep.point.latitude to nextStep.point.longitude)
+            }
             val distM = (haversineKm(curPt.latitude, curPt.longitude, nextStep.point.latitude, nextStep.point.longitude) * 1000.0).roundToInt()
             val distLabel = if (distM >= 1000) String.format(Locale.US, "%.1f km", distM / 1000.0) else "$distM m"
             navBannerText.text = "$distLabel • ${nextStep.instruction}"
 
             if (currentSpeedKmh > navTripMaxKmh) navTripMaxKmh = currentSpeedKmh
-            val remKm = distToDestM / 1000.0
+            val remKm = remainingPolylineKm(curPt, route.points).coerceAtLeast(distToDestM / 1000.0)
             val estMin = ((remKm / (currentSpeedKmh.coerceAtLeast(25).toDouble())) * 60.0).roundToInt().coerceAtLeast(1)
             val etaClock = java.text.SimpleDateFormat("h:mm a", Locale.US).format(java.util.Date(System.currentTimeMillis() + estMin * 60_000L))
             val durLabel = if (estMin >= 60) "${estMin / 60}h ${estMin % 60}m" else "$estMin min"
@@ -4748,7 +4827,27 @@ class OsmMapFragment : Fragment(), LocationListener {
         if (source == "GPS") lastHardwareGpsMs = now else if (source != "NMEA GPS") lastNonHwGpsMs = now
         lastGpsAccuracyM = accuracyM
 
-        val cleanSpeedKmh = speedKmh?.let { if (it < 3) 0 else it }
+        val minMoveM = (accuracyM * 0.45f).toDouble().coerceIn(6.0, 14.0)
+        if (speedAnchorLat.isNaN()) {
+            speedAnchorLat = lat
+            speedAnchorLon = lon
+            speedAnchorMs = now
+        }
+        val anchorMoveM = haversineKm(speedAnchorLat, speedAnchorLon, lat, lon) * 1000.0
+        val brokeOutOfJitter = anchorMoveM >= minMoveM
+        if (brokeOutOfJitter) {
+            speedAnchorLat = lat
+            speedAnchorLon = lon
+            speedAnchorMs = now
+        }
+        val cleanSpeedKmh = speedKmh?.let { raw ->
+            when {
+                raw < 5 -> 0
+                accuracyM > 22f && raw < 12 -> 0
+                raw < 15 && !brokeOutOfJitter && (now - speedAnchorMs) < 20_000L -> 0
+                else -> raw
+            }
+        }
 
         val prevLat = currentLat
         val prevLon = currentLon
@@ -4846,6 +4945,21 @@ class OsmMapFragment : Fragment(), LocationListener {
         }
         if (isNavigating) {
             updateTurnByTurnProgress(MapPt(lat, lon))
+        } else {
+            val prevRoute = pendingRoute
+            if (prevRoute != null && customOriginPt == null && !routeBuiltOriginLat.isNaN() && !routeBuiltOriginLon.isNaN()) {
+                val movedFromOriginM = haversineKm(routeBuiltOriginLat, routeBuiltOriginLon, lat, lon) * 1000.0
+                if ((now - lastPreviewAutoRefreshMs >= 6_000L && movedFromOriginM >= 60.0) || (now - lastPreviewAutoRefreshMs >= 2_000L && movedFromOriginM >= 150.0)) {
+                    lastPreviewAutoRefreshMs = now
+                    previewRouteToPoint(
+                        prevRoute.destPoint,
+                        prevRoute.destName,
+                        prevRoute.destSubtitle,
+                        autoResumeNav = false,
+                        silentOriginRefresh = true
+                    )
+                }
+            }
         }
     }
 
@@ -6188,7 +6302,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             }
         }
 
-        speedCard.setPadding(AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false), AppConfig.dp(ctx, 12), AppConfig.dp(ctx, 6, false))
+        speedCard.setPadding(AppConfig.dp(ctx, 12), 0, AppConfig.dp(ctx, 12), 0)
 
         speedLimitSign.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -6292,10 +6406,14 @@ class OsmMapFragment : Fragment(), LocationListener {
         searchInput.includeFontPadding = false
         searchInput.gravity = Gravity.CENTER_VERTICAL
 
-        speedText.textSize = AppConfig.sp(ctx, 17f)
+        speedText.textSize = AppConfig.sp(ctx, 15.5f)
         speedText.typeface = tfBold
+        speedText.includeFontPadding = false
+        speedText.gravity = Gravity.CENTER
         unitText.textSize = AppConfig.sp(ctx, 10.5f)
         unitText.typeface = tf
+        unitText.includeFontPadding = false
+        unitText.gravity = Gravity.CENTER
 
         val railSz = railButtonSizePx(ctx)
         val iconScale = AppConfig.getIconScale(ctx)
@@ -6518,7 +6636,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 val maxGpsAcc = if (location.hasSpeed() && location.speed > 1.2f) 300f else 150f
                 if (acc > maxGpsAcc) return
                 val rawKmh = if (location.hasSpeed()) (location.speed * 3.6f).roundToInt().coerceAtLeast(0) else 0
-                val kmh = if (rawKmh < 3) 0 else rawKmh
+                val kmh = if (rawKmh < 5) 0 else rawKmh
                 applyCapturedLocation(
                     location.latitude, location.longitude, kmh,
                     if (location.hasBearing()) location.bearing else null,
@@ -6529,7 +6647,7 @@ class OsmMapFragment : Fragment(), LocationListener {
                 if (acc > netCap) return
                 val kmh = if (location.hasSpeed()) {
                     val r = (location.speed * 3.6f).roundToInt().coerceAtLeast(0)
-                    if (r < 3) 0 else r
+                    if (r < 5) 0 else r
                 } else null
                 val prio = if (acc <= 80f) 3 else 2
                 applyCapturedLocation(
