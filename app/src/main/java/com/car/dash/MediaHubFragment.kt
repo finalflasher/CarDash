@@ -5842,7 +5842,7 @@ class MediaHubFragment : Fragment() {
                                 updatePlayerPanelVisibility(animate = true)
                                 btnAudioTrack.isVisible = false
                                 btnVersionSwitch.isVisible = false
-            if (::btnVideoRadio.isInitialized) btnVideoRadio.isVisible = !audioOnly
+                                if (::btnVideoRadio.isInitialized) btnVideoRadio.isVisible = false
                                 player.trackSelectionParameters = player.trackSelectionParameters
                                     .buildUpon()
                                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
@@ -6002,6 +6002,7 @@ class MediaHubFragment : Fragment() {
             updatePlayerPanelVisibility(animate = false)
             btnAudioTrack.isVisible = false
             btnVersionSwitch.isVisible = false
+            if (::btnVideoRadio.isInitialized) btnVideoRadio.isVisible = !audioOnly
 
             val dsf = buildDataSourceFactory(stream.headers, stream.userAgent)
             val mediaSource = when {
