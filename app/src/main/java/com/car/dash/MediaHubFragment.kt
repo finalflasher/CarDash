@@ -3,6 +3,8 @@ package com.car.dash
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
+import android.content.Intent
+import android.view.KeyEvent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -55,6 +57,7 @@ import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -821,7 +824,57 @@ class MediaHubFragment : Fragment() {
             }
 
         try {
-            mediaSession = MediaSession.Builder(ctx, player).build()
+            val swcPlayer = object : ForwardingPlayer(player) {
+                override fun getAvailableCommands(): Player.Commands {
+                    return super.getAvailableCommands().buildUpon()
+                        .addAll(
+                            Player.COMMAND_SEEK_TO_NEXT,
+                            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                            Player.COMMAND_SEEK_TO_PREVIOUS,
+                            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                            Player.COMMAND_SEEK_FORWARD,
+                            Player.COMMAND_SEEK_BACK
+                        )
+                        .build()
+                }
+
+                override fun isCommandAvailable(command: Int): Boolean {
+                    return when (command) {
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_FORWARD,
+                        Player.COMMAND_SEEK_BACK -> true
+                        else -> super.isCommandAvailable(command)
+                    }
+                }
+
+                override fun hasNextMediaItem(): Boolean = true
+                override fun hasPreviousMediaItem(): Boolean = true
+                override fun seekToNext() { uiHandler.post { swcNext() } }
+                override fun seekToNextMediaItem() { uiHandler.post { swcNext() } }
+                override fun seekToPrevious() { uiHandler.post { swcPrev() } }
+                override fun seekToPreviousMediaItem() { uiHandler.post { swcPrev() } }
+                override fun seekForward() { uiHandler.post { swcSeekBy(swcSeekStepMs()) } }
+                override fun seekBack() { uiHandler.post { swcSeekBy(-swcSeekStepMs()) } }
+            }
+            mediaSession = MediaSession.Builder(ctx, swcPlayer)
+                .setCallback(object : MediaSession.Callback {
+                    @Suppress("DEPRECATION")
+                    override fun onMediaButtonEvent(
+                        session: MediaSession,
+                        controllerInfo: MediaSession.ControllerInfo,
+                        intent: Intent
+                    ): Boolean {
+                        val ev = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                        if (ev != null && handleSwcMediaKeyEvent(ev)) {
+                            return true
+                        }
+                        return super.onMediaButtonEvent(session, controllerInfo, intent)
+                    }
+                })
+                .build()
         } catch (_: Exception) {
         }
 
@@ -6088,6 +6141,154 @@ class MediaHubFragment : Fragment() {
         notifyMiniPlayerState()
     }
 
+    private var swcHeldKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN
+    private var swcDidHoldSeek: Boolean = false
+    private var swcSeekDir: Int = 0
+    private var lastSwcKeySig: String = ""
+    private var lastSwcKeyWallMs: Long = 0L
+
+    private fun swcSeekStepMs(): Long {
+        return when (currentPlayingEntry?.sourceType) {
+            MediaSourceType.YOUTUBE, MediaSourceType.KINO -> 10_000L
+            else -> 5_000L
+        }
+    }
+
+    private val swcRepeatSeekRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!isAdded || swcSeekDir == 0) return
+            swcSeekBy(swcSeekDir * swcSeekStepMs())
+            uiHandler.postDelayed(this, 180L)
+        }
+    }
+
+    private val swcHoldTriggerRunnable = Runnable {
+        if (!isAdded || swcHeldKeyCode == KeyEvent.KEYCODE_UNKNOWN) return@Runnable
+        swcDidHoldSeek = true
+        swcSeekDir = when (swcHeldKeyCode) {
+            KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> 1
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            KeyEvent.KEYCODE_MEDIA_REWIND,
+            KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> -1
+            else -> 0
+        }
+        if (swcSeekDir != 0) {
+            swcSeekBy(swcSeekDir * swcSeekStepMs())
+            uiHandler.removeCallbacks(swcRepeatSeekRunnable)
+            uiHandler.postDelayed(swcRepeatSeekRunnable, 180L)
+        }
+    }
+
+    private fun stopSwcHoldSeek() {
+        uiHandler.removeCallbacks(swcHoldTriggerRunnable)
+        uiHandler.removeCallbacks(swcRepeatSeekRunnable)
+        swcSeekDir = 0
+        swcHeldKeyCode = KeyEvent.KEYCODE_UNKNOWN
+    }
+
+    fun swcSeekBy(deltaMs: Long) {
+        if (!isAdded || !::player.isInitialized) return
+        val dur = player.duration
+        val cur = player.currentPosition.coerceAtLeast(0L)
+        val maxPos = if (dur > 1000L) dur - 500L else (cur + deltaMs).coerceAtLeast(0L)
+        val target = (cur + deltaMs).coerceIn(0L, maxPos.coerceAtLeast(0L))
+        player.seekTo(target)
+        val posSec = (target / 1000L).toInt()
+        val timeStr = formatTimeMs(target)
+        if (currentPlayingEntry?.sourceType == MediaSourceType.YT_MUSIC) {
+            if (::musicSeek.isInitialized) musicSeek.progress = posSec
+            if (::compactSeek.isInitialized) compactSeek.progress = posSec
+            if (::musicTimeCur.isInitialized) musicTimeCur.text = timeStr
+            if (::compactTimeCur.isInitialized) compactTimeCur.text = timeStr
+            val arrow = if (deltaMs > 0L) "⏩" else "⏪"
+            showTransientStatus("$arrow $timeStr")
+        } else {
+            val secDelta = kotlin.math.abs(deltaMs / 1000L)
+            val hud = if (deltaMs > 0L) "+${secDelta}s ⏩  $timeStr" else "⏪ -${secDelta}s  $timeStr"
+            showGestureHud(hud)
+        }
+    }
+
+    fun handleSwcMediaKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        val isSupported = when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_REWIND,
+            KeyEvent.KEYCODE_MEDIA_STEP_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> true
+            else -> false
+        }
+        if (!isSupported) return false
+
+        // Deduplicate identical events delivered via both MediaSession and Activity.dispatchKeyEvent
+        val now = android.os.SystemClock.uptimeMillis()
+        val sig = "$code:${event.action}:${event.eventTime}:${event.repeatCount}"
+        if (sig == lastSwcKeySig && (now - lastSwcKeyWallMs) < 40L) return true
+        lastSwcKeySig = sig
+        lastSwcKeyWallMs = now
+
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    swcPlayPause()
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_STEP_FORWARD,
+            KeyEvent.KEYCODE_MEDIA_REWIND,
+            KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> {
+                val dir = if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD || code == KeyEvent.KEYCODE_MEDIA_STEP_FORWARD) 1 else -1
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    if (event.repeatCount == 0) {
+                        stopSwcHoldSeek()
+                        swcHeldKeyCode = code
+                        swcDidHoldSeek = true
+                        swcSeekDir = dir
+                        swcSeekBy(dir * swcSeekStepMs())
+                        uiHandler.postDelayed(swcRepeatSeekRunnable, 180L)
+                    }
+                    return true
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    stopSwcHoldSeek()
+                    return true
+                }
+            }
+            KeyEvent.KEYCODE_MEDIA_NEXT,
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    if (event.repeatCount == 0) {
+                        stopSwcHoldSeek()
+                        swcHeldKeyCode = code
+                        swcDidHoldSeek = false
+                        uiHandler.postDelayed(swcHoldTriggerRunnable, 380L)
+                    } else if (!swcDidHoldSeek && event.repeatCount >= 2) {
+                        uiHandler.removeCallbacks(swcHoldTriggerRunnable)
+                        swcHoldTriggerRunnable.run()
+                    }
+                    return true
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    val wasHoldSeek = swcDidHoldSeek
+                    stopSwcHoldSeek()
+                    if (!wasHoldSeek) {
+                        if (code == KeyEvent.KEYCODE_MEDIA_NEXT) swcNext() else swcPrev()
+                    }
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     fun swcNext() {
         val activeSrc = currentPlayingEntry?.sourceType
         val fwdIdx = if (activeSrc != null) {
@@ -6785,6 +6986,7 @@ class MediaHubFragment : Fragment() {
             try { audioManager?.abandonAudioFocusRequest(req) } catch (_: Exception) {}
         }
         saveCurrentResume()
+        stopSwcHoldSeek()
         try { mediaSession?.release() } catch (_: Exception) {}
         if (::player.isInitialized) player.release()
     }

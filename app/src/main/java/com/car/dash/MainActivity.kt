@@ -838,15 +838,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            val media = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                KeyEvent.KEYCODE_MEDIA_PLAY,
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> { media?.swcPlayPause(); return true }
-                KeyEvent.KEYCODE_MEDIA_NEXT -> { media?.swcNext(); return true }
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { media?.swcPrev(); return true }
-            }
+        val media = supportFragmentManager.findFragmentByTag("MEDIA") as? MediaHubFragment
+        if (media != null && media.handleSwcMediaKeyEvent(event)) {
+            return true
         }
         return super.dispatchKeyEvent(event)
     }
