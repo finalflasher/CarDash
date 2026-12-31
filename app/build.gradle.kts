@@ -11,8 +11,8 @@ android {
         applicationId = "com.car.dash"
         minSdk = 28
         targetSdk = 34
-        versionCode = 120
-        versionName = "10.6.16"
+        versionCode = 121
+        versionName = "10.6.17"
     }
 
     val fixedKeystore = file("cardash.p12")

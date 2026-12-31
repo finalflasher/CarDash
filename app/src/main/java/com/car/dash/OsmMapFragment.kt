@@ -3584,6 +3584,8 @@ class OsmMapFragment : Fragment(), LocationListener {
 
         routePreviewJob?.cancel()
         routePreviewJob = lifecycleScope.launch {
+            val isLiveOrigin = (autoResumeNav && isNavigating) || customOriginPt == null
+            liteNavView?.setCustomRouteOrigin(!isLiveOrigin)
             val origin = if (autoResumeNav && isNavigating) MapPt(currentLat, currentLon) else (customOriginPt ?: MapPt(currentLat, currentLon))
             val waypoints = activeStops.map { it.point }
             val useGoogleRoutes = isAdded && AppConfig.getNavApiProvider(requireContext()) == "google" && AppConfig.getGoogleMapsApiKey(requireContext()).isNotBlank()
@@ -3632,6 +3634,9 @@ class OsmMapFragment : Fragment(), LocationListener {
                 previewMeta.isVisible = true
                 selectedRouteIndex = 0
                 pendingRoute = fallback
+                routeBuiltOriginLat = origin.latitude
+                routeBuiltOriginLon = origin.longitude
+                lastPreviewAutoRefreshMs = System.currentTimeMillis()
                 routeOptionsScroll.isVisible = false
                 previewTitle.text = destName
                 previewMeta.text = "${String.format(Locale.US, "%.1f", directKm)} km (direct)"
@@ -4618,18 +4623,18 @@ class OsmMapFragment : Fragment(), LocationListener {
         val now = System.currentTimeMillis()
         if (route.points.size >= 2 && now - lastRerouteMs > 5_000L) {
             val minOffRouteM = distanceToPolylineMeters(curPt, route.points)
-            val offRouteThresholdM = if (lastGpsAccuracyM > 20f) 70.0 else 45.0
+            val offRouteThresholdM = if (lastGpsAccuracyM > 25f) 45.0 else 30.0
             val driftedFromStartM = if (!routeBuiltOriginLat.isNaN() && !routeBuiltOriginLon.isNaN()) {
                 haversineKm(routeBuiltOriginLat, routeBuiltOriginLon, curPt.latitude, curPt.longitude) * 1000.0
             } else 0.0
             val isOffThisFix = (minOffRouteM > offRouteThresholdM) ||
-                (now - lastRerouteMs > 10_000L && activeStepIdx == 0 && driftedFromStartM > 100.0 && minOffRouteM > 25.0)
+                (now - lastRerouteMs > 8_000L && activeStepIdx == 0 && driftedFromStartM > 60.0 && minOffRouteM > 20.0)
             if (isOffThisFix) {
                 consecutiveOffRouteFixes++
             } else {
                 consecutiveOffRouteFixes = 0
             }
-            if (consecutiveOffRouteFixes >= 2 || minOffRouteM > 110.0) {
+            if (consecutiveOffRouteFixes >= 2 || minOffRouteM > 65.0) {
                 consecutiveOffRouteFixes = 0
                 lastRerouteMs = now
                 navBannerText.text = "Rerouting..."
@@ -4956,7 +4961,7 @@ class OsmMapFragment : Fragment(), LocationListener {
             val prevRoute = pendingRoute
             if (prevRoute != null && customOriginPt == null && !routeBuiltOriginLat.isNaN() && !routeBuiltOriginLon.isNaN()) {
                 val movedFromOriginM = haversineKm(routeBuiltOriginLat, routeBuiltOriginLon, lat, lon) * 1000.0
-                if ((now - lastPreviewAutoRefreshMs >= 6_000L && movedFromOriginM >= 60.0) || (now - lastPreviewAutoRefreshMs >= 2_000L && movedFromOriginM >= 150.0)) {
+                if ((now - lastPreviewAutoRefreshMs >= 4_000L && movedFromOriginM >= 25.0) || (now - lastPreviewAutoRefreshMs >= 1_500L && movedFromOriginM >= 80.0)) {
                     lastPreviewAutoRefreshMs = now
                     previewRouteToPoint(
                         prevRoute.destPoint,

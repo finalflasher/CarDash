@@ -67,6 +67,14 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
         private set
     private var isOverviewMode: Boolean = false
     private var isNavigatingMode: Boolean = false
+    private var hasCustomRouteOrigin: Boolean = false
+
+    fun setCustomRouteOrigin(isCustom: Boolean) {
+        if (hasCustomRouteOrigin != isCustom) {
+            hasCustomRouteOrigin = isCustom
+            invalidate()
+        }
+    }
     private var autoRecenterBlocked: Boolean = false
     private val autoRecenterRunnable = Runnable {
         if (!isOverviewMode && !autoRecenterBlocked && isUserExploring) {
@@ -1460,7 +1468,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
             var snapLat = pts[0].first
             var snapLon = pts[0].second
             var hasSnapTrim = false
-            if (isNavigatingMode && !isOverviewMode) {
+            if (!hasCustomRouteOrigin) {
                 val mPerDegLat = 111_132.92
                 val mPerDegLon = 111_412.84 * kotlin.math.cos(Math.toRadians(dispLat))
                 var bestD = Double.MAX_VALUE
@@ -1486,7 +1494,7 @@ class LiteNavCanvasView(private val ctx: Context) : View(ctx) {
                         bestLon = pts[i].second + t * (pts[i + 1].second - pts[i].second)
                     }
                 }
-                if (bestD <= 75.0) {
+                if (bestD <= 120.0) {
                     trimStartIdx = bestSeg + 1
                     snapLat = bestLat
                     snapLon = bestLon

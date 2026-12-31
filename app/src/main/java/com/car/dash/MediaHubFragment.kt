@@ -6160,38 +6160,27 @@ class MediaHubFragment : Fragment() {
         }
     }
 
-    private val swcRepeatSeekRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (!isAdded || swcSeekDir == 0) return
-            swcSeekBy(swcSeekDir * swcSeekStepMs())
-            uiHandler.postDelayed(this, 180L)
-        }
-    }
+    private var lastSwcSeekStepWallMs: Long = 0L
 
-    private val swcHoldTriggerRunnable = Runnable {
-        if (!isAdded || swcHeldKeyCode == KeyEvent.KEYCODE_UNKNOWN) return@Runnable
-        swcDidHoldSeek = true
-        swcSeekDir = when (swcHeldKeyCode) {
-            KeyEvent.KEYCODE_MEDIA_NEXT,
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
-            KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> 1
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS,
-            KeyEvent.KEYCODE_MEDIA_REWIND,
-            KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> -1
-            else -> 0
-        }
-        if (swcSeekDir != 0) {
-            swcSeekBy(swcSeekDir * swcSeekStepMs())
-            uiHandler.removeCallbacks(swcRepeatSeekRunnable)
-            uiHandler.postDelayed(swcRepeatSeekRunnable, 180L)
+    // Topway TS9 SWC learning systems often emit ACTION_DOWN without ACTION_UP on single taps.
+    // Never start an infinite seek loop waiting for ACTION_UP; instead fire Next/Prev after 240ms
+    // if no UP and no hardware repeat arrives, and only seek while real repeat/FF/RW events arrive.
+    private val swcTapFallbackRunnable = Runnable {
+        val code = swcHeldKeyCode
+        val didSeek = swcDidHoldSeek
+        stopSwcHoldSeek()
+        if (!isAdded || didSeek) return@Runnable
+        when (code) {
+            KeyEvent.KEYCODE_MEDIA_NEXT -> swcNext()
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> swcPrev()
         }
     }
 
     private fun stopSwcHoldSeek() {
-        uiHandler.removeCallbacks(swcHoldTriggerRunnable)
-        uiHandler.removeCallbacks(swcRepeatSeekRunnable)
+        uiHandler.removeCallbacks(swcTapFallbackRunnable)
         swcSeekDir = 0
         swcHeldKeyCode = KeyEvent.KEYCODE_UNKNOWN
+        swcDidHoldSeek = false
     }
 
     fun swcSeekBy(deltaMs: Long) {
@@ -6255,13 +6244,10 @@ class MediaHubFragment : Fragment() {
             KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> {
                 val dir = if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD || code == KeyEvent.KEYCODE_MEDIA_STEP_FORWARD) 1 else -1
                 if (event.action == KeyEvent.ACTION_DOWN) {
-                    if (event.repeatCount == 0) {
-                        stopSwcHoldSeek()
-                        swcHeldKeyCode = code
-                        swcDidHoldSeek = true
-                        swcSeekDir = dir
+                    uiHandler.removeCallbacks(swcTapFallbackRunnable)
+                    if (event.repeatCount == 0 || (now - lastSwcSeekStepWallMs) >= 180L) {
+                        lastSwcSeekStepWallMs = now
                         swcSeekBy(dir * swcSeekStepMs())
-                        uiHandler.postDelayed(swcRepeatSeekRunnable, 180L)
                     }
                     return true
                 } else if (event.action == KeyEvent.ACTION_UP) {
@@ -6271,21 +6257,28 @@ class MediaHubFragment : Fragment() {
             }
             KeyEvent.KEYCODE_MEDIA_NEXT,
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                val dir = if (code == KeyEvent.KEYCODE_MEDIA_NEXT) 1 else -1
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     if (event.repeatCount == 0) {
                         stopSwcHoldSeek()
                         swcHeldKeyCode = code
                         swcDidHoldSeek = false
-                        uiHandler.postDelayed(swcHoldTriggerRunnable, 380L)
-                    } else if (!swcDidHoldSeek && event.repeatCount >= 2) {
-                        uiHandler.removeCallbacks(swcHoldTriggerRunnable)
-                        swcHoldTriggerRunnable.run()
+                        uiHandler.postDelayed(swcTapFallbackRunnable, 240L)
+                    } else {
+                        uiHandler.removeCallbacks(swcTapFallbackRunnable)
+                        swcHeldKeyCode = code
+                        swcDidHoldSeek = true
+                        if ((now - lastSwcSeekStepWallMs) >= 180L) {
+                            lastSwcSeekStepWallMs = now
+                            swcSeekBy(dir * swcSeekStepMs())
+                        }
                     }
                     return true
                 } else if (event.action == KeyEvent.ACTION_UP) {
+                    val wasPending = swcHeldKeyCode == code
                     val wasHoldSeek = swcDidHoldSeek
                     stopSwcHoldSeek()
-                    if (!wasHoldSeek) {
+                    if (wasPending && !wasHoldSeek) {
                         if (code == KeyEvent.KEYCODE_MEDIA_NEXT) swcNext() else swcPrev()
                     }
                     return true
