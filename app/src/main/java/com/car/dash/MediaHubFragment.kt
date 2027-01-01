@@ -525,6 +525,7 @@ class MediaHubFragment : Fragment() {
             wasPlayingBeforeAccOff = player.isPlaying
             saveCurrentResume()
             if (player.isPlaying) player.pause()
+            context?.let { VektorPlaybackService.stop(it) }
         } else if (wasPlayingBeforeAccOff) {
             wasPlayingBeforeAccOff = false
             requestMediaAudioFocus()
@@ -794,7 +795,16 @@ class MediaHubFragment : Fragment() {
                         val iconRes = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_media
                         if (::btnMusicPlayPause.isInitialized) VektorIcons.set(btnMusicPlayPause, iconRes)
                         if (::btnCompactPlayPause.isInitialized) VektorIcons.set(btnCompactPlayPause, iconRes)
-                        if (!isPlaying) saveCurrentResume()
+                        context?.let { c ->
+                            if (isPlaying) {
+                                val e = currentPlayingEntry
+                                val title = e?.title?.takeIf { it.isNotBlank() } ?: "Vektor Media"
+                                val sub = e?.subtitle?.takeIf { it.isNotBlank() } ?: "Playing in background"
+                                VektorPlaybackService.startOrUpdate(c, title, sub)
+                            } else {
+                                saveCurrentResume()
+                            }
+                        }
                         notifyMiniPlayerState()
                     }
 
@@ -1980,12 +1990,28 @@ class MediaHubFragment : Fragment() {
         }
 
         applyAppearance()
-        val restoredTab = when (AppConfig.getLastMediaTab(ctx)) {
-            "YT_MUSIC" -> MediaSourceType.YT_MUSIC
-            "YOUTUBE" -> MediaSourceType.YOUTUBE
-            else -> MediaSourceType.KINO
+        // Always open Audio Music tab first in compact mini panel with last played playlist below
+        switchTab(MediaSourceType.YT_MUSIC)
+        val savedPlId = AppConfig.getLastMusicPlaylistId(ctx)
+        val savedPlTitle = AppConfig.getLastMusicPlaylistTitle(ctx).ifBlank { "Playlist" }
+        mediaRoot.post {
+            if (!isAdded || currentTab != MediaSourceType.YT_MUSIC) return@post
+            setFeedCompactMode(true, fromScroll = false)
+            if (savedPlId == "__OFFLINE_DOWNLOADS__") {
+                activePlaylistBrowseId = "__OFFLINE_DOWNLOADS__"
+                musicShowPlaylistsPanel = false
+                musicShowOfflineMixPanel = false
+                val dlItems = OfflineMusicManager.listDownloadedEntries(ctx)
+                if (dlItems.isNotEmpty()) {
+                    listAdapter.submit(dlItems)
+                    if (currentPlayingList.isEmpty()) currentPlayingList = dlItems
+                    renderPlaylistChips(MediaSourceType.YT_MUSIC)
+                    showTransientStatus(null)
+                }
+            } else if (savedPlId.isNotBlank()) {
+                openAccountPlaylist(MediaSourceType.YT_MUSIC, MediaPlaylist(title = savedPlTitle, subtitle = "", browseId = savedPlId))
+            }
         }
-        switchTab(restoredTab)
         uiHandler.removeCallbacks(seekTick)
         uiHandler.post(seekTick)
         if (AppConfig.isAutoResumeEnabled(ctx)) {
@@ -1995,10 +2021,26 @@ class MediaHubFragment : Fragment() {
                 val last = AppConfig.getLastPlayedMedia(c) ?: return@postDelayed
                 val savedPosMs = AppConfig.getLastMediaPosMs(c)
                 val wasPlaying = AppConfig.getLastMediaWasPlaying(c)
-                if (currentTab != last.sourceType) switchTab(last.sourceType)
-                currentPlayingList = listOf(last)
-                currentPlayingIndex = 0
-                playEntry(last, forcedSeekMs = savedPosMs.takeIf { it > 2000L }, autoPlay = wasPlaying)
+                if (last.sourceType == MediaSourceType.YT_MUSIC) {
+                    val idxInCur = currentPlayingList.indexOfFirst { it.url == last.url }
+                    if (idxInCur >= 0) {
+                        currentPlayingIndex = idxInCur
+                    } else if (currentPlayingList.isEmpty()) {
+                        currentPlayingList = listOf(last)
+                        currentPlayingIndex = 0
+                    }
+                    playEntry(last, forcedSeekMs = savedPosMs.takeIf { it > 2000L }, autoPlay = wasPlaying)
+                    mediaRoot.post {
+                        if (isAdded && currentTab == MediaSourceType.YT_MUSIC) {
+                            setFeedCompactMode(true, fromScroll = false)
+                        }
+                    }
+                } else if (savedPlId.isBlank() && wasPlaying) {
+                    if (currentTab != last.sourceType) switchTab(last.sourceType)
+                    currentPlayingList = listOf(last)
+                    currentPlayingIndex = 0
+                    playEntry(last, forcedSeekMs = savedPosMs.takeIf { it > 2000L }, autoPlay = true)
+                }
             }, 900L)
         }
         return mediaRoot
@@ -3398,6 +3440,8 @@ class MediaHubFragment : Fragment() {
 
             val dlChip = makeChip(dlLabel, dlSelected) {
                 activePlaylistBrowseId = "__OFFLINE_DOWNLOADS__"
+                AppConfig.setLastMusicPlaylistId(ctx, "__OFFLINE_DOWNLOADS__")
+                AppConfig.setLastMusicPlaylistTitle(ctx, "Downloads")
                 musicShowPlaylistsPanel = false
                 musicShowOfflineMixPanel = false
                 setFeedCompactMode(true, fromScroll = false)
@@ -4093,7 +4137,13 @@ class MediaHubFragment : Fragment() {
 
     private fun openAccountPlaylist(tab: MediaSourceType, pl: MediaPlaylist) {
         activePlaylistBrowseId = pl.browseId
-        if (tab == MediaSourceType.YT_MUSIC) setFeedCompactMode(true, fromScroll = false)
+        if (tab == MediaSourceType.YT_MUSIC) {
+            context?.let { c ->
+                AppConfig.setLastMusicPlaylistId(c, pl.browseId)
+                AppConfig.setLastMusicPlaylistTitle(c, pl.title)
+            }
+            setFeedCompactMode(true, fromScroll = false)
+        }
         musicShowHistoryChip = false
         activePlaylistHeaderRow.isVisible = false
         if (tab == MediaSourceType.YT_MUSIC) {
@@ -4121,6 +4171,18 @@ class MediaHubFragment : Fragment() {
                         refreshShuffleLyricsBtnStyles()
                     }
                     listAdapter.submit(items)
+                    if (tab == MediaSourceType.YT_MUSIC) {
+                        val activeUrl = currentPlayingEntry?.url
+                        if (activeUrl == null) {
+                            currentPlayingList = items
+                        } else {
+                            val idx = items.indexOfFirst { it.url == activeUrl }
+                            if (idx >= 0) {
+                                currentPlayingList = items
+                                currentPlayingIndex = idx
+                            }
+                        }
+                    }
                     showTransientStatus(null)
                 } else if (!AppConfig.isGoogleAuthVerified(requireContext())) {
                     showTransientStatus("Not signed in — Sign in via Settings to view ${pl.title}")
@@ -4379,16 +4441,19 @@ class MediaHubFragment : Fragment() {
                     tabPersonalizedState[tab] = false
                 }
 
-                val finalItems = when {
+                val rawFinalItems = when {
+                    isMusic && personalizedItems.isNotEmpty() -> prioritizeAudioSongs(personalizedItems)
                     personalizedItems.isNotEmpty() -> personalizedItems
+                    isMusic && history.isNotEmpty() -> history
                     history.isNotEmpty() -> YtExtractor.fetchRelatedSongs(ctx, history.first().url, isMusic = isMusic)
                     else -> emptyList()
                 }.ifEmpty {
-                    val q = if (isMusic) "Arijit Singh Bollywood top hits" else "Trending India 4K videos"
+                    val q = if (isMusic) "Arijit Singh Bollywood top hits audio" else "Trending India 4K videos"
                     YtExtractor.search(ctx, q, isMusic = isMusic).take(14)
                 }.ifEmpty {
                     history
                 }
+                val finalItems = if (isMusic) prioritizeAudioSongs(rawFinalItems) else rawFinalItems
 
                 if (!isAdded) return@launch
                 if (finalItems.isNotEmpty()) {
@@ -5385,7 +5450,7 @@ class MediaHubFragment : Fragment() {
         feedLoadJob = lifecycleScope.launch {
             try {
                 val items = when (activeTab) {
-                    MediaSourceType.YT_MUSIC -> YtExtractor.search(requireContext(), query, isMusic = true)
+                    MediaSourceType.YT_MUSIC -> prioritizeAudioSongs(YtExtractor.search(requireContext(), query, isMusic = true))
                     MediaSourceType.YOUTUBE -> YtExtractor.search(requireContext(), query, isMusic = false)
                     MediaSourceType.KINO -> emptyList()
                 }
@@ -6965,9 +7030,48 @@ class MediaHubFragment : Fragment() {
         }
     }
 
+    private val videoSongHintRx = Regex(
+        "\\b(official\\s+video|full\\s+video|music\\s+video|video\\s+song|lyrical\\s+video|4k\\s+video|hd\\s+video|teaser|trailer)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun prioritizeAudioSongs(items: List<MediaEntry>): List<MediaEntry> {
+        if (items.size <= 1) return items
+        val audioFirst = ArrayList<MediaEntry>(items.size)
+        val videoLater = ArrayList<MediaEntry>()
+        for (item in items) {
+            val hay = "${item.title} ${item.subtitle}"
+            if (videoSongHintRx.containsMatchIn(hay)) {
+                videoLater.add(item)
+            } else {
+                audioFirst.add(item)
+            }
+        }
+        if (audioFirst.isEmpty() || videoLater.isEmpty()) return items
+        audioFirst.addAll(videoLater)
+        return audioFirst
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Seamlessly re-attach video surface when returning from Home or another app
+        if (::playerView.isInitialized && ::player.isInitialized && playerView.player !== player) {
+            playerView.player = player
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         saveCurrentResume()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Detach only the video surface (NEVER pause ExoPlayer!) so both Music & Videos
+        // continue playing smoothly in the background on Android 9 / Topway TS9.
+        if (::playerView.isInitialized && ::player.isInitialized && player.isPlaying) {
+            playerView.player = null
+        }
     }
 
     private fun attachSwcMediaSession(ctx: Context, targetPlayer: ExoPlayer) {
@@ -7046,6 +7150,7 @@ class MediaHubFragment : Fragment() {
             try { audioManager?.abandonAudioFocusRequest(req) } catch (_: Exception) {}
         }
         saveCurrentResume()
+        context?.let { VektorPlaybackService.stop(it) }
         stopSwcHoldSeek()
         releaseShadowPlayer()
         try { mediaSession?.release() } catch (_: Exception) {}

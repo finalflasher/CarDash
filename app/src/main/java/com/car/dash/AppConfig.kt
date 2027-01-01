@@ -1623,7 +1623,19 @@ object AppConfig {
         prefs(ctx).edit().putString("last_dock_mode_v1", mode).apply()
 
     fun getLastMediaTab(ctx: Context): String =
-        prefs(ctx).getString("last_media_tab_v1", "KINO").orEmpty().ifBlank { "KINO" }
+        prefs(ctx).getString("last_media_tab_v1", "YT_MUSIC").orEmpty().ifBlank { "YT_MUSIC" }
+
+    fun getLastMusicPlaylistId(ctx: Context): String =
+        prefs(ctx).getString("last_music_playlist_id", "") ?: ""
+
+    fun setLastMusicPlaylistId(ctx: Context, browseId: String) =
+        prefs(ctx).edit().putString("last_music_playlist_id", browseId.trim()).apply()
+
+    fun getLastMusicPlaylistTitle(ctx: Context): String =
+        prefs(ctx).getString("last_music_playlist_title", "") ?: ""
+
+    fun setLastMusicPlaylistTitle(ctx: Context, title: String) =
+        prefs(ctx).edit().putString("last_music_playlist_title", title.trim()).apply()
 
     fun setLastMediaTab(ctx: Context, tabName: String) =
         prefs(ctx).edit().putString("last_media_tab_v1", tabName).apply()
